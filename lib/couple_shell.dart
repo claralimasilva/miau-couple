@@ -632,6 +632,7 @@ class _CoupleShellState extends State<CoupleShell> {
                   if (!history) ...[
                     const SizedBox(height: 10),
                     TextFormField(
+                      key: const ValueKey('questions-search'),
                       initialValue: query,
                       onChanged: (value) => setState(() => query = value),
                       decoration: const InputDecoration(

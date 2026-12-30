@@ -51,6 +51,22 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
+// The questions header is a lazy SliverList. Return to its controls before
+// acting rather than depending on an unrelated mounted TextFormField.
+Future<void> revealQuestionHeader(WidgetTester tester, Finder control) async {
+  final questions = find.byKey(const PageStorageKey('questions'));
+  final scrollable = find
+      .descendant(of: questions, matching: find.byType(Scrollable))
+      .first;
+  expect(scrollable, findsOneWidget);
+  if (control.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(control, -200, scrollable: scrollable);
+  }
+  await tester.ensureVisible(control);
+  await tester.pumpAndSettle();
+  expect(control.hitTestable(), findsOneWidget);
+}
+
 Future<void> enter(WidgetTester tester, TestVault vault) async {
   await tester.pumpWidget(MiauCouple(vault: vault, clock: () => date));
   await tester.pumpAndSettle();
@@ -71,8 +87,6 @@ void main() {
     tester,
   ) async {
     screen(tester, const Size(320, 711), textScale: 1.35);
-    final handle = tester.ensureSemantics();
-    addTearDown(handle.dispose);
     final vault = TestVault()
       ..raw = (CoupleData()..start = '2026-12-25').encode();
     await enter(tester, vault);
@@ -101,8 +115,6 @@ void main() {
     '20:9 e offline, pergunta personalizada, falha de escrita e reabertura',
     (tester) async {
       screen(tester, const Size(360, 800));
-      final handle = tester.ensureSemantics();
-      addTearDown(handle.dispose);
       final vault = TestVault()..offline = true;
       await enter(tester, vault);
       await tap(tester, find.bySemanticsLabel('Perguntas'));
@@ -126,15 +138,16 @@ void main() {
         CoupleData.decode(vault.raw!).customQuestions.single.text,
         'Qual fotografia sintética?',
       );
-      await tester.enterText(
-        find.byType(TextFormField).first,
-        'fotografia sintetica',
-      );
+      final search = find.byKey(const ValueKey('questions-search'));
+      await revealQuestionHeader(tester, search);
+      await tester.enterText(search, 'fotografia sintetica');
       await tester.pumpAndSettle();
       await tap(tester, find.text('Qual fotografia sintética?'));
       await tester.enterText(find.byType(TextField).last, 'A foto da fixture.');
       await tap(tester, find.text('Salvar resposta'));
-      await tap(tester, find.text('Meu histórico'));
+      final history = find.text('Meu histórico');
+      await revealQuestionHeader(tester, history);
+      await tap(tester, history);
       expect(find.text('A foto da fixture.'), findsOneWidget);
       await tap(tester, find.byTooltip('Bloquear cantinho'));
       expect(find.text('A foto da fixture.'), findsNothing);
@@ -143,7 +156,8 @@ void main() {
       await tester.pumpAndSettle();
       await enter(tester, vault);
       await tap(tester, find.bySemanticsLabel('Perguntas'));
-      await tap(tester, find.text('Meu histórico'));
+      await revealQuestionHeader(tester, history);
+      await tap(tester, history);
       expect(find.text('A foto da fixture.'), findsOneWidget);
     },
   );
@@ -152,25 +166,37 @@ void main() {
     'saída em segundo plano bloqueia e exportação exige confirmação explícita',
     (tester) async {
       screen(tester, const Size(360, 800));
-      final handle = tester.ensureSemantics();
-      addTearDown(handle.dispose);
       final vault = TestVault()..offline = true;
       await enter(tester, vault);
       await tap(tester, find.bySemanticsLabel('Nós'));
       final export = find.text('Exportar cópia criptografada');
       await tester.scrollUntilVisible(export, 300);
       await tap(tester, export);
+      final recoveryCode = find.byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            widget.data == 'FixtureDeCodigoDeCopia000000001',
+      );
+      expect(recoveryCode, findsOneWidget);
       final save = find.widgetWithText(FilledButton, 'Escolher onde salvar');
       expect(tester.widget<FilledButton>(save).onPressed, isNull);
       await tap(tester, find.text('Guardei o código'));
       await tap(tester, save);
       expect(vault.exportCount, 1);
+      expect(find.text('Código da cópia'), findsNothing);
+      expect(recoveryCode, findsNothing);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       await tester.pumpAndSettle();
+      // Hidden lifecycle suppresses frames, but the vault must close now.
       expect(vault.open, isFalse);
-      expect(find.text('Desbloquear'), findsOneWidget);
       expect(find.text('Código da cópia'), findsNothing);
+      expect(recoveryCode, findsNothing);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Desbloquear').hitTestable(), findsOneWidget);
+      expect(find.text('Código da cópia'), findsNothing);
+      expect(recoveryCode, findsNothing);
+      expect(vault.open, isFalse);
     },
   );
 }
