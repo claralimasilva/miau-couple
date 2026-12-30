@@ -165,3 +165,63 @@ coordenado, histórico e divergência de pool; prova física em dois aparelhos
 na mesma rede. Só então alterar o texto público das funções. Não usar o
 termo "funciona pela internet" até existir e ser aprovado outro projeto de
 sinalização/relay com privacidade e custo real analisados.
+
+
+## Etapa candidata de interface tipada (gate OFF)
+
+- MethodChannel próprio `br.com.miauapps.miau_couple/shared-v2`, separado do v1.
+  `SharedBridge.ENABLED=false`. A única resposta acessível nesta etapa é
+  `capabilities` com versão 2, disabled e lista vazia. Os demais métodos são
+  recusados antes de consultar cofre, pareamento, câmera ou transporte. Nenhuma
+  tela ativa importa o novo serviço. **O APK atual continua v1 humor.**
+- Contrato nativo: `connection` devolve somente status/QR v2 e contadores por
+  categoria; `records` devolve projeção de autoria do peer, por categoria,
+  paginada até 32 registros, com cursor vinculado às revisões/consentimentos
+  atuais. A revogação invalida a projeção e cursores antigos. Não existe
+  método de exportar journal, vault, contatos, chave, token pessoal,
+  perfil inteiro ou snapshot de registros próprios.
+- `allow` recebe seleção explícita de categorias, grava uma alteração atômica
+  e encerra socket antes de alterar consentimentos. `allowAnswer` e
+  `queueAnswer` recebem prompt exato da pergunta local exibida, autor e ID
+  estável; o native deriva a referência q2 e verifica ambos os grants. Não
+  aceita digest vindo do peer como autorização. `queueRecord` aceita apenas
+  uma categoria e estrutura exata de um item, com UUID e scope época/peer.
+  Tombstone não contém texto anterior. Nome é somente nome exibido.
+- `dailyPool` calcula localmente SHA-256 do catálogo explícito elegível,
+  escopo de autoria + ID qualificado + digest do prompt UTF-8 exato, ordenados
+  canonicamente. `queueDaily` revalida o mesmo pool/digest/ID escolhido no
+  momento da fila, não transmite texto do pool. Native continua verificando
+  coordenador, dia e identidade imutável do evento. Custom só pode ser
+  incluída se localmente conhecida e autorizada; no outro aparelho, um pool
+  divergente não deve revelar respostas nem inventar uma pergunta.
+- Flutter `shared_link.dart`, `shared_model.dart` e `daily_schedule.dart`
+  são serviço/modelos candidatos sem UI. O modelo de origem→UUID e sorteio
+  são decisões imutáveis, com persistência **requerida antes** de enfileirar.
+  Ainda não foram gravados no cofre Android, não modificam CoupleData,
+  backups ou telas existentes. A integração deve guardar reservas, tombstones
+  de identidade e calendário de sorteio em armazenamento local cifrado
+  não exportável, com o SharedJournal como autoridade de consentimento,
+  projeção e recibos: nunca criar uma segunda fila em Flutter.
+- A futura UI precisa verificar o item escolhido no contexto local (inclusive
+  perguntar sobre importação explícita de histórico; não capturar dados por
+  ativar categoria), gravar a reserva de identidade antes do enqueue, preservar
+  a identidade de edição/remoção, e manter autoria e conflitos em separado.
+  Respostas antigas não possuem ID local próprio; atribuir identidade estável
+  à resposta selecionada e persistir antes de qualquer compartilhamento,
+  não derivá-la por título/horário ambíguos. Nenhum botão de revelar deve
+  derivar sua autorização de conteúdo/subject informado pelo peer.
+- Sorteio: `DailySchedule.assign` escolhe uniformemente entre IDs ainda não
+  usados, persiste data/id/digest, não rerrola um dia e reinicia ciclo somente
+  ao esgotar o pool elegível. Não-coordenador não sorteia; offline aguarda a
+  atribuição real do dia. O armazenamento durável dessa agenda e a projeção
+  de pergunta diária para ambos ainda precisam ser ligados; não afirmar
+  paridade antes disso. O teste Dart é candidato, sem Flutter SDK no
+  ambiente desta etapa; formatação/análise/widget física não comprovadas.
+
+**Gates faltantes para ativação**: revisão de bridge/modelo, integração completa
+de Welcome + configuração bilateral de categorias, IDs estáveis e exclusões
+por recurso, UI de calendário/intimidade/respostas/memórias/listas/datas/nomes
+com conflitos e autoria, atualização diária persistente e divergência de catálogo
+(sem repetir), UX de reconexão local e pendência real, QA Android Keystore/AtomicFile,
+todos os testes Dart e nativos, QR físico em dois aparelhos. Só depois autorização
+explícita para ligar o flag. Nenhuma integração remota ou cobrança introduzida.

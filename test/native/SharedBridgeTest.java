@@ -1,0 +1,173 @@
+package br.com.miauapps.miau_couple;
+
+import java.io.IOException;
+import java.util.*;
+
+/** Typed channel gate/schema test, pure JVM; no Android or real profiles. */
+final class SharedBridgeTest {
+    static final String EPOCH="141e388e-9ccf-43d6-8016-a9039c3c2787";
+    static final String OWN="1".repeat(64),PEER="2".repeat(64);
+    static final String ID="a5deec40-8131-4c7e-9fb8-747eb406bd14";
+    static final String ID2="9f6b8679-10ce-44fd-9dd8-e603b965e4db";
+    static final String ID3="05968b54-b594-4f21-a67a-47762cc33b05";
+    static int checks;
+    static void check(boolean v,String why) { if(!v) throw new AssertionError(why); checks++; }
+    interface Throwing { void run() throws Exception; }
+    static void reject(Throwing r,String why) {
+        try { r.run(); }
+        catch(Exception expected) { checks++; return; }
+        throw new AssertionError("Expected rejection: "+why);
+    }
+    private static Map<String,Object> args(Object... pairs) {
+        Map<String,Object> m=new HashMap<>();m.put("epoch",EPOCH);m.put("peer",PEER);
+        for(int i=0;i<pairs.length;i+=2) m.put((String)pairs[i],pairs[i+1]);
+        return m;
+    }
+    static final class Fixture implements SharedBridge.Session {
+        SharedJournal own=new SharedJournal(EPOCH,OWN,PEER), peer=new SharedJournal(EPOCH,PEER,OWN);
+        int calls,mutations;
+        public SharedBridge.Connection sharedConnection() {
+            calls++;return new SharedBridge.Connection("offline","","","","","",false,
+                    "READY",EPOCH,PEER,true);
+        }
+        public SharedJournal sharedProjection() { calls++;return own; }
+        public void inviteShared(){calls++;}
+        public void connectShared(String qr){calls++;}
+        public void confirmShared(String proof){calls++;}
+        public void cancelShared(){calls++;}
+        private void bound(String epoch,String peer) throws IOException {
+            if(!EPOCH.equals(epoch)||!PEER.equals(peer)) throw new IOException("Wrong scope");
+        }
+        public void forgetShared(String epoch,String peer) throws Exception { bound(epoch,peer);mutations++; }
+        public void allowSharedCategories(String epoch,String remote,Map<SharedJournal.Category,Boolean> values) throws Exception {
+            bound(epoch,remote); for(var e:values.entrySet()) own=own.allow(e.getKey(),e.getValue());mutations++;
+        }
+        public void allowSharedAnswer(String epoch,String remote,String author,String id,String prompt,boolean enabled) throws Exception {
+            bound(epoch,remote);own=own.allowReveal(SharedJournal.answerSubject(author,id,prompt),enabled);mutations++;
+        }
+        public void queueShared(String epoch,String remote,String id,SharedJournal.Category c,String subject,boolean deleted,List<String> fields) throws Exception {
+            bound(epoch,remote);own=own.queue(id,c,subject,deleted,fields);mutations++;
+        }
+        public void queueSharedAnswer(String epoch,String remote,String id,String author,String stable,String prompt,String response,String when,boolean deleted) throws Exception {
+            bound(epoch,remote);own=own.queue(id,SharedJournal.Category.ANSWER,SharedJournal.answerSubject(author,stable,prompt),
+                    deleted,deleted?List.of():List.of(prompt,response,when));mutations++;
+        }
+        void syncControls() {
+            for(var c:own.consentFrames()) peer=peer.accept(c);
+            for(var c:peer.consentFrames()) own=own.accept(c);
+            for(var c:own.revealFrames()) peer=peer.accept(c);
+            for(var c:peer.revealFrames()) own=own.accept(c);
+        }
+        void mutually(SharedJournal.Category c) throws Exception {
+            call(this,"allow",args("selection",Map.of(c.name(),true)));
+            peer=peer.allow(c,true);syncControls();
+        }
+        void provide(String id,SharedJournal.Category c,List<String> fields) {
+            peer=peer.queue(id,c,"",false,fields);
+            var frame=peer.pending().stream().filter(r->r.id().equals(id)).findFirst().orElseThrow();
+            var applied=own.accept(frame);own=applied.next();peer=peer.accept(applied.receipt());
+        }
+    }
+    private static Object call(Fixture f,String method,Object args) throws Exception {
+        return SharedBridge.dispatch(true,method,args,f);
+    }
+    @SuppressWarnings("unchecked") private static Map<String,Object> map(Object value) { return (Map<String,Object>)value; }
+    @SuppressWarnings("unchecked") private static List<Map<String,Object>> records(Map<String,Object> page) {
+        return (List<Map<String,Object>>)page.get("records");
+    }
+    static void gate() throws Exception {
+        Fixture f=new Fixture();
+        check(!SharedBridge.ENABLED,"production gate OFF");
+        check(map(SharedBridge.dispatch(false,"capabilities",null,f)).equals(Map.of("version",2,"enabled",false,"resources",List.of())),
+                "disabled capability exact and no private state");
+        for(String operation:List.of("connection","invite","connect","confirm","cancel","forget","allow","allowAnswer",
+                "queueRecord","queueAnswer","dailyPool","queueDaily","records"))
+            reject(()->SharedBridge.dispatch(false,operation,null,f),"disabled "+operation);
+        check(f.calls==0&&f.mutations==0,"disabled gate untouched session");
+    }
+    static void recordsAndScope() throws Exception {
+        Fixture f=new Fixture(); f.mutually(SharedJournal.Category.MEMORY);
+        call(f,"queueRecord",args("id",ID,"category","MEMORY","deleted",false,"payload",
+                Map.of("title","Meu item","note","Texto sintético","day","2026-12-30","done",false,"listCategory","general")));
+        check(f.own.pending().size()==1,"single explicit owned item");
+        int previous=f.mutations;
+        reject(()->call(f,"queueRecord",args("id",ID,"category","MEMORY","deleted",false,"payload",
+                Map.of("title","x","note","y","day","","done",false,"listCategory","general","vault","snapshot"))),
+                "extra private payload field");
+        var stale=args("id",ID,"category","MEMORY","deleted",true,"payload",Map.of());
+        stale.put("peer","f".repeat(64));
+        reject(()->call(f,"queueRecord",stale),"wrong scope");
+        reject(()->call(f,"queueRecord",args("id",ID,"category","MEMORY","deleted",true,"payload",Map.of("note","private"))),
+                "deletion never sends original text");
+        check(f.mutations==previous,"failed schema/scope untouched");
+        f.provide(ID2,SharedJournal.Category.MEMORY,List.of("Par A","one","2026-12-30","0","general"));
+        f.provide(ID3,SharedJournal.Category.MEMORY,List.of("Par B","two","2026-12-30","0","general"));
+        Map<String,Object> page=map(call(f,"records",args("category","MEMORY","offset",0,"limit",1,"token","")));
+        check(records(page).size()==1&&page.get("nextOffset").equals(1),"bounded first page");
+        var record=records(page).get(0);
+        check(record.get("author").equals(PEER)&&!record.toString().contains("Meu item"),"only peer projection");
+        String token=(String)page.get("token");
+        var second=map(call(f,"records",args("category","MEMORY","offset",1,"limit",1,"token",token)));
+        check(records(second).size()==1&&second.get("nextOffset").equals(-1),"exact next page");
+        f.provide(ID2,SharedJournal.Category.MEMORY,List.of("Par A","edit","2026-12-30","0","general"));
+        reject(()->call(f,"records",args("category","MEMORY","offset",1,"limit",1,"token",token)),"stale cursor");
+        call(f,"allow",args("selection",Map.of("MEMORY",false)));
+        var empty=map(call(f,"records",args("category","MEMORY","offset",0,"limit",32,"token","")));
+        check(records(empty).isEmpty(),"revoked projection immediately hidden");
+        reject(()->call(f,"records",args("category","MEMORY","offset",0,"limit",100,"token","")),"page bound");
+        var status=map(call(f,"connection",null));
+        check(!status.toString().contains("Texto sintético")&&!status.toString().contains("Par A"),"status no payload");
+        var forget=args();forget.put("epoch","341e388e-9ccf-43d6-8016-a9039c3c2787");
+        reject(()->call(f,"forget",forget),"stale forget");
+        f.mutually(SharedJournal.Category.NAME);
+        reject(()->call(f,"queueRecord",args("id",ID2,"category","NAME","deleted",false,
+                "payload",Map.of("displayName","Clara","orientation","private"))),"private profile not accepted");
+        call(f,"queueRecord",args("id",ID2,"category","NAME","deleted",false,"payload",Map.of("displayName","Pessoa")));
+        check(f.own.pending().stream().anyMatch(r->r.category()==SharedJournal.Category.NAME&&r.fields().equals(List.of("Pessoa"))),
+                "only display name");
+    }
+    static void answersAndDaily() throws Exception {
+        Fixture f=new Fixture(); f.mutually(SharedJournal.Category.ANSWER);
+        String prompt="Pergunta sintética?";
+        call(f,"allowAnswer",args("authorScope","builtin","questionId","q1","prompt",prompt,"enabled",true));
+        reject(()->call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt",prompt,
+                "response","um texto","when","2026-12-30T01:01:00Z","deleted",false)),"no mutual reveal");
+        f.peer=f.peer.allowReveal(SharedJournal.answerSubject("builtin","q1",prompt),true); f.syncControls();
+        reject(()->call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt","Pergunta editada?",
+                "response","um texto","when","2026-12-30T01:01:00Z","deleted",false)),"exact displayed revision");
+        call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt",prompt,
+                "response","um texto","when","2026-12-30T01:01:00Z","deleted",false));
+        check(f.own.pending().get(0).subject().equals(SharedJournal.answerSubject("builtin","q1",prompt)),
+                "native independently derives reveal digest");
+        call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt",prompt,
+                "response","","when","","deleted",true));
+        check(f.own.pending().get(0).deleted(),"explicit answer tombstone");
+
+        f.mutually(SharedJournal.Category.DAILY);
+        var q1=Map.of("authorScope","builtin","questionId","q1","prompt",prompt);
+        var q2=Map.of("authorScope",OWN,"questionId","custom1","prompt","Outra pergunta?");
+        var p=map(call(f,"dailyPool",args("pool",List.of(q1,q2))));
+        var reversed=map(call(f,"dailyPool",args("pool",List.of(q2,q1))));
+        check(p.equals(reversed),"canonical stable digest independent of order");
+        var edited=map(call(f,"dailyPool",args("pool",List.of(Map.of("authorScope","builtin","questionId","q1",
+                "prompt","Pergunta editada?"),q2))));
+        check(!p.get("digest").equals(edited.get("digest")),"exact prompt pool digest");
+        reject(()->call(f,"dailyPool",args("pool",List.of(q1,q1))),"duplicate ID");
+        reject(()->call(f,"dailyPool",args("pool",List.of(Map.of("authorScope","f".repeat(64),"questionId","id",
+                "prompt","unpaired custom")))),"unpaired custom author");
+        reject(()->call(f,"queueDaily",args("day","2026-12-30","questionId","builtin:q1","poolDigest",edited.get("digest"),
+                "pool",List.of(q1,q2))),"wrong catalog digest");
+        reject(()->call(f,"queueDaily",args("day","2026-12-30","questionId","builtin:missing","poolDigest",p.get("digest"),
+                "pool",List.of(q1,q2))),"unknown daily question");
+        call(f,"queueDaily",args("day","2026-12-30","questionId","builtin:q1","poolDigest",p.get("digest"),
+                "pool",List.of(q2,q1)));
+        check(f.own.pending().stream().anyMatch(r->r.category()==SharedJournal.Category.DAILY
+                &&r.fields().get(0).equals("builtin:q1")&&r.fields().get(1).equals(p.get("digest"))),"one authoritative daily assignment");
+        reject(()->call(f,"queueDaily",args("day","2026-12-30","questionId",OWN+":custom1","poolDigest",p.get("digest"),
+                "pool",List.of(q2,q1))),"no reroll");
+    }
+    public static void main(String[] args) throws Exception {
+        gate();recordsAndScope();answersAndDaily();
+        System.out.println("Typed shared bridge synthetic checks: "+checks+" passed");
+    }
+}

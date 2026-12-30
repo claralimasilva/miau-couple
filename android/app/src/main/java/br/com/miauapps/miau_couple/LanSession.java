@@ -396,9 +396,10 @@ final class LanSession implements SharedBridge.Session {
         requireAccess();
         LanState state = vault.readLan();
         boolean orphan = !state.sharedRequired() && vault.hasSharedArtifact();
-        return new SharedBridge.Connection(phase, message, qr, matrix, code,
-            confirmation == null ? "" : confirmation.display().token(),
-            activeProtocol == LanPairing.Protocol.SHARED,
+        boolean isShared = activeProtocol == LanPairing.Protocol.SHARED;
+        return new SharedBridge.Connection(phase, message, isShared ? qr : "", isShared ? matrix : "",
+            isShared ? code : "", isShared && confirmation != null ? confirmation.display().token() : "",
+            isShared,
             orphan ? "ORPHAN" : state.sharedPhase().name(),
             state.epoch(), state.pin(), state.sharedReady() && !orphan);
     }

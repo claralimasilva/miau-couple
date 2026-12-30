@@ -76,11 +76,19 @@ final class SharedBridge {
                 session.queueSharedAnswer(scope.epoch(),scope.peer(),uuid(text(m,"id",36)),text(m,"authorScope",64),
                         text(m,"questionId",160),text(m,"prompt",1600),response,when,removed); return null;
             }
+            case "dailyPool" -> {
+                var m=exact(arguments,"epoch","peer","pool"); var scope=bound(session,m);
+                Pool pool=pool(scope.journal(),m.get("pool"));
+                return Map.of("digest",pool.digest(),"ids",pool.ids());
+            }
             case "queueDaily" -> {
-                var m=exact(arguments,"epoch","peer","day","questionId","poolDigest"); var scope=bound(session,m);
-                String day=text(m,"day",10);
+                var m=exact(arguments,"epoch","peer","day","questionId","poolDigest","pool"); var scope=bound(session,m);
+                String day=text(m,"day",10), question=text(m,"questionId",160);
+                Pool pool=pool(scope.journal(),m.get("pool"));
+                if(!pool.digest().equals(text(m,"poolDigest",64))||!pool.ids().contains(question))
+                    throw invalid("Question pool changed");
                 session.queueShared(scope.epoch(),scope.peer(),SharedJournal.dailyId(scope.epoch(),day),
-                        SharedJournal.Category.DAILY,day,false,List.of(text(m,"questionId",160),text(m,"poolDigest",64)));
+                        SharedJournal.Category.DAILY,day,false,List.of(question,pool.digest()));
                 return null;
             }
             case "records" -> {
@@ -136,6 +144,29 @@ final class SharedBridge {
         }
         return Map.of("token",revision,"nextOffset",end==records.size()?-1:end,"records",out);
     }
+    private record Pool(String digest,List<String> ids) {}
+    /** Local catalog only. No free-form custom text is sent over the wire. */
+    private static Pool pool(SharedJournal j,Object raw) throws Exception {
+        if(!(raw instanceof List<?> questions)||questions.isEmpty()||questions.size()>512)
+            throw invalid("Question pool size");
+        TreeMap<String,String> rows=new TreeMap<>();
+        for(Object item:questions) {
+            var q=exact(item,"authorScope","questionId","prompt");
+            String author=text(q,"authorScope",64),id=text(q,"questionId",160),prompt=text(q,"prompt",1600);
+            if(!author.equals("builtin")&&!author.equals(j.own())&&!author.equals(j.peer()))
+                throw invalid("Question author");
+            String qualified=author+":"+id;
+            if(!qualified.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Daily ID limit");
+            String ref=SharedJournal.answerSubject(author,id,prompt);
+            if(rows.put(qualified,ref)!=null) throw invalid("Duplicate question");
+        }
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        digest.update("miau-daily-pool-v2\n".getBytes(StandardCharsets.US_ASCII));
+        for(var row:rows.entrySet())
+            digest.update((row.getKey()+"="+row.getValue()+"\n").getBytes(StandardCharsets.US_ASCII));
+        return new Pool(LanState.hex(digest.digest(),32),new ArrayList<>(rows.keySet()));
+    }
+
     private static List<String> typedFields(SharedJournal.Category c,Object raw) {
         return switch(c) {
             case MOOD -> { var x=exact(raw,"day","mood");yield List.of(text(x,"day",10),text(x,"mood",16)); }

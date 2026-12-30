@@ -14,15 +14,16 @@ done
 src="$root/android/app/src/main/java/br/com/miauapps/miau_couple"
 if command -v javac >/dev/null; then
   javac -encoding UTF-8 -d "$work/classes" "$src/LanState.java" "$src/LanTls.java" "$src/LanPairing.java" \
-    "$src/SharedJournal.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" \
-    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java"
+    "$src/SharedJournal.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" "$src/SharedBridge.java" \
+    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java" "$root/test/native/SharedBridgeTest.java"
 else
   java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$work/classes" \
     "$src/LanState.java" "$src/LanTls.java" "$src/LanPairing.java" \
-    "$src/SharedJournal.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" \
-    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java"
+    "$src/SharedJournal.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" "$src/SharedBridge.java" \
+    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java" "$root/test/native/SharedBridgeTest.java"
 fi
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedPairPersistenceTest
 java -cp "$work/classes" br.com.miauapps.miau_couple.LanContractTest "$work/A.p12" "$work/B.p12"
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedJournalTest
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedExchangeTest "$work/A.p12" "$work/B.p12"
+java -cp "$work/classes" br.com.miauapps.miau_couple.SharedBridgeTest
