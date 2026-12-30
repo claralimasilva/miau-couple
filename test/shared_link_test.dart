@@ -20,6 +20,18 @@ void main() {
   final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(()=>messenger.setMockMethodCallHandler(channel,null));
 
+  test('every shared category retains the exact native wire spelling', () {
+    const expected = [
+      'MOOD', 'CALENDAR', 'INTIMACY', 'ANSWER', 'MEMORY', 'PLAN',
+      'LIST', 'GIFT', 'DATES', 'NAME', 'DAILY', 'QUESTION',
+    ];
+    expect(SharedCategory.values.map((category) => category.wire), expected);
+    for (final category in SharedCategory.values) {
+      expect(SharedCategory.fromWire(category.wire), same(category));
+    }
+    expect(() => SharedCategory.fromWire('name'), throwsFormatException);
+  });
+
   test('disabled capability cannot access journal or send typed item',() async {
     final calls=<String>[];
     messenger.setMockMethodCallHandler(channel,(call) async {

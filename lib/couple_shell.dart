@@ -1956,12 +1956,12 @@ class _CoupleShellState extends State<CoupleShell> {
     if(sharedQuestion!=null&&sharedQuestion.authorScope!='builtin'&&
       (scope==null||(sharedQuestion.authorScope!=scope.peer&&sharedQuestion.authorScope!=sharedConnection?.own)))return;
     final peerOrigin=sharedQuestion!=null&&scope!=null&&sharedQuestion.authorScope==scope.peer;
-    bool currentQuestion()=>!peerOrigin||(sharedCurrent&&sharedConnection?.scope?.same(scope!)==true&&
-      sharedCustomCatalog.any((row)=>row.authorScope==sharedQuestion!.authorScope&&row.stableId==q.id&&row.prompt==q.text));
+    bool currentQuestion()=>!peerOrigin||(sharedCurrent&&sharedConnection?.scope?.same(scope)==true&&
+      sharedCustomCatalog.any((row)=>row.authorScope==sharedQuestion.authorScope&&row.stableId==q.id&&row.prompt==q.text));
     if(!currentQuestion())return;
     final auto=visibleAutoAnswerChoice?.allowed==true;
     final builtinQuestion=!peerOrigin&&builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text);
-    final author=peerOrigin?scope?.peer:sharedConnection?.own;
+    final author=peerOrigin?scope.peer:sharedConnection?.own;
     final autoEligible=builtinQuestion||sharedCustomCatalog.any((row)=>
       row.authorScope==author&&row.stableId==q.id&&row.prompt==q.text);
     await edit(
@@ -1979,7 +1979,7 @@ class _CoupleShellState extends State<CoupleShell> {
         final expectedNext=data.nextId;
         final id='local-$expectedNext';
         if(sharedEnabled&&sharedConnection?.ready==true) {
-          final author=peerOrigin?scope!.peer:builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text)
+          final author=peerOrigin?scope.peer:builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text)
               ?'builtin':sharedConnection!.own;
           if(!await reserveForLocalSave(SharedCategory.answer,'answer:$id',
             question:SharedQuestion(author,q.id,q.text)))return false;
@@ -1987,7 +1987,7 @@ class _CoupleShellState extends State<CoupleShell> {
         if(!mounted||data.nextId!=expectedNext||!currentQuestion())return false;
         return widget.save((d)=>d.answers.add(
           Answer(q.id,q.text,text,now.toUtc().toIso8601String(),localId:d.newId(),
-            peerQuestion:peerOrigin,questionPeer:peerOrigin?scope!.peer:null,questionEpoch:peerOrigin?scope!.epoch:null),
+            peerQuestion:peerOrigin,questionPeer:peerOrigin?scope.peer:null,questionEpoch:peerOrigin?scope.epoch:null),
         ),inlineError:true);
       },
     );

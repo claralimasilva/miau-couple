@@ -3,7 +3,22 @@ import 'dart:math';
 enum SharedCategory {
   mood, calendar, intimacy, answer, memory, plan, list, gift, dates, name, daily, question;
 
-  String get wire => name.toUpperCase();
+  // Explicit protocol names avoid the SharedCategory.name enum member
+  // shadowing the EnumName.name extension on the enum instance.
+  String get wire => switch (this) {
+    SharedCategory.mood => 'MOOD',
+    SharedCategory.calendar => 'CALENDAR',
+    SharedCategory.intimacy => 'INTIMACY',
+    SharedCategory.answer => 'ANSWER',
+    SharedCategory.memory => 'MEMORY',
+    SharedCategory.plan => 'PLAN',
+    SharedCategory.list => 'LIST',
+    SharedCategory.gift => 'GIFT',
+    SharedCategory.dates => 'DATES',
+    SharedCategory.name => 'NAME',
+    SharedCategory.daily => 'DAILY',
+    SharedCategory.question => 'QUESTION',
+  };
   static SharedCategory fromWire(Object? value) =>
       values.firstWhere((c) => c.wire == value, orElse: () =>
           throw const FormatException('Categoria compartilhada inválida'));
