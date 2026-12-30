@@ -1,0 +1,485 @@
+name: Official Android release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miau-couple-official-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    env:
+      MIAU_COUPLE_OFFICIAL: 'false'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      code: ${{ steps.version.outputs.code }}
+      tag: ${{ steps.version.outputs.tag }}
+      unsigned_sha: ${{ steps.unsigned.outputs.sha256 }}
+      unsigned_artifact: ${{ steps.unsigned_artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release version and protected branch
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+
+          def parse(pubspec):
+              matches = re.findall(r"^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$", pubspec, re.M)
+              if len(matches) != 1:
+                  raise SystemExit("Expected one stable semver and positive Android versionCode")
+              version, code = matches[0]
+              parts = tuple(map(int, version.split(".")))
+              if version != ".".join(map(str, parts)):
+                  raise SystemExit("Noncanonical release version")
+              return version, parts, int(code)
+
+          version, parts, code = parse(pathlib.Path("pubspec.yaml").read_text())
+          tag = "miau-couple-v" + version
+          tags = subprocess.check_output(["git", "tag", "--list", "miau-couple-v*"], text=True).splitlines()
+          for previous in tags:
+              if not re.fullmatch(r"miau-couple-v[0-9]+\.[0-9]+\.[0-9]+", previous):
+                  raise SystemExit("Unexpected official tag; review manually")
+              old = parse(subprocess.check_output(["git", "show", previous + ":pubspec.yaml"], text=True))
+              if previous != "miau-couple-v" + old[0] or parts <= old[1] or code <= old[2]:
+                  raise SystemExit("Version or versionCode does not advance the official release history")
+          if subprocess.check_output(["git", "tag", "--list", "v" + version], text=True).strip():
+              raise SystemExit("Conflicting alternate version tag already exists")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("COUPLE_VERSION=" + version, file=env)
+              print("COUPLE_VERSION_CODE=" + str(code), file=env)
+              print("COUPLE_TAG=" + tag, file=env)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("version=" + version, file=output)
+              print("code=" + str(code), file=output)
+              print("tag=" + tag, file=output)
+          PY
+      - name: Check for existing release before preparing the APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s --arg tag "$COUPLE_TAG" '[.[][] | select(.tag_name == $tag)] | length')"
+          [[ "$count" == 0 ]]
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+      - name: Restore and verify Flutter once
+        run: |
+          flutter pub get
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Verify synthetic native contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mvn -B --no-transfer-progress dependency:get -Dartifact=net.lingala.zip4j:zip4j:2.11.5 -Dtransitive=false
+          zip4j="$HOME/.m2/repository/net/lingala/zip4j/zip4j/2.11.5/zip4j-2.11.5.jar"
+          classes="$RUNNER_TEMP/couple-native-test"
+          mkdir -p "$classes"
+          javac -encoding UTF-8 -cp "$zip4j" -d "$classes" \
+            android/app/src/main/java/br/com/miauapps/miau_couple/BackupArchive.java \
+            test/native/BackupArchiveTest.java
+          java -cp "$classes:$zip4j" br.com.miauapps.miau_couple.BackupArchiveTest
+          # The official distribution remains on hold until the pairing contract
+          # exists and the same synthetic LAN proof passes for this checkout.
+          bash scripts/test-native-lan.sh
+      - name: Provision Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdk=/usr/local/lib/android/sdk
+          fi
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          if [[ ! -s "$sdk/platforms/android-36/android.jar" ||
+                ! -x "$sdk/build-tools/36.0.0/aapt2" ||
+                ! -x "$sdk/build-tools/36.0.0/apksigner" ]]; then
+            "$sdkmanager" --sdk_root="$sdk" --install "platforms;android-36" "build-tools;36.0.0"
+          fi
+          test -s "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/36.0.0/aapt2"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          test -x "$sdk/build-tools/36.0.0/zipalign"
+          test -x "$sdk/cmdline-tools/latest/bin/apkanalyzer"
+          printf '%s\n' "ANDROID_HOME=$sdk" "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Build one official unsigned universal APK
+        shell: bash
+        env:
+          MIAU_COUPLE_OFFICIAL: 'true'
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+        run: |
+          set -euo pipefail
+          flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --no-pub
+      - name: Align and verify unsigned official identity and privacy
+        id: unsigned
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p unsigned "$RUNNER_TEMP/couple-unsigned-evidence"
+          # Flutter's copied APK is the single output of the universal build.
+          source_apk=build/app/outputs/flutter-apk/app-release.apk
+          test -s "$source_apk"
+          if "$tools/apksigner" verify "$source_apk" >/dev/null 2>&1; then
+            echo "::error::Official build unexpectedly produced a signed APK"
+            exit 1
+          fi
+          "$tools/zipalign" -P 16 -f 4 "$source_apk" unsigned/app.apk
+          "$tools/zipalign" -c -P 16 4 unsigned/app.apk
+          "$tools/aapt2" dump badging unsigned/app.apk > "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
+          grep -Fq "package: name='br.com.miauapps.miau_couple' versionCode='$COUPLE_VERSION_CODE' versionName='$COUPLE_VERSION'" "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
+          grep -Fxq "application-label:'Miau Couple'" "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
+          python3 scripts/verify-android-privacy.py \
+            --aapt2 "$tools/aapt2" --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" \
+            --apk unsigned/app.apk --package br.com.miauapps.miau_couple \
+            --output "$RUNNER_TEMP/couple-unsigned-evidence" --local-pairing
+          (cd unsigned && sha256sum app.apk > SHA256SUMS)
+          printf 'sha256=%s\n' "$(sha256sum unsigned/app.apk | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Retain immutable unsigned input
+        id: unsigned_artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: miau-couple-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: unsigned/
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+
+  sign:
+    if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: miau-couple-release
+    permissions:
+      contents: read
+    outputs:
+      signed_sha: ${{ steps.sign.outputs.sha256 }}
+      signed_artifact: ${{ steps.signed_artifact.outputs.artifact-id }}
+    env:
+      EXPECTED_CERT_SHA256: 70dc93969b1fd886fabee1dcf65a6a9fa1664e88c19a46873ea8ac132d832cca
+      CONFIGURED_CERT_SHA256: ${{ vars.MIAU_COUPLE_CERT_SHA256 }}
+      COUPLE_VERSION: ${{ needs.build.outputs.version }}
+      COUPLE_VERSION_CODE: ${{ needs.build.outputs.code }}
+      COUPLE_TAG: ${{ needs.build.outputs.tag }}
+      EXPECTED_UNSIGNED_SHA: ${{ needs.build.outputs.unsigned_sha }}
+    steps:
+      - name: Recheck main and approved certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "${CONFIGURED_CERT_SHA256,,}" == "$EXPECTED_CERT_SHA256" ]]
+          [[ "$COUPLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$COUPLE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          [[ "$COUPLE_TAG" == "miau-couple-v$COUPLE_VERSION" && "$EXPECTED_UNSIGNED_SHA" =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.unsigned_artifact }}
+          path: unsigned
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Provision Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdk=/usr/local/lib/android/sdk
+          fi
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          if [[ ! -s "$sdk/platforms/android-36/android.jar" ||
+                ! -x "$sdk/build-tools/36.0.0/aapt2" ||
+                ! -x "$sdk/build-tools/36.0.0/apksigner" ]]; then
+            "$sdkmanager" --sdk_root="$sdk" --install "platforms;android-36" "build-tools;36.0.0"
+          fi
+          test -s "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/36.0.0/aapt2"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          test -x "$sdk/build-tools/36.0.0/zipalign"
+          test -x "$sdk/cmdline-tools/latest/bin/apkanalyzer"
+          printf '%s\n' "ANDROID_HOME=$sdk" "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Verify exact unsigned artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          [[ "$(find unsigned -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" == $'SHA256SUMS\napp.apk' ]]
+          test -f unsigned/app.apk
+          test ! -L unsigned/app.apk
+          [[ "$(sha256sum unsigned/app.apk | cut -d ' ' -f 1)" == "$EXPECTED_UNSIGNED_SHA" ]]
+          [[ "$(cat unsigned/SHA256SUMS)" == "$EXPECTED_UNSIGNED_SHA  app.apk" ]]
+          "$tools/zipalign" -c -P 16 4 unsigned/app.apk
+          if "$tools/apksigner" verify unsigned/app.apk >/dev/null 2>&1; then
+            echo "::error::Unsigned input unexpectedly bears a valid signature"
+            exit 1
+          fi
+      - name: Sign only the verified artifact with the protected permanent key
+        id: sign
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" &&
+             -n "$ANDROID_KEYSTORE_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]
+          umask 077
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          key="$(mktemp "$RUNNER_TEMP/miau-couple-release.XXXXXX.p12")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key"
+          test -s "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          export LC_ALL=C
+          digest="$(keytool -list -v -storetype PKCS12 -keystore "$key" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEYSTORE_ALIAS" |
+            awk '/^[[:space:]]*SHA256:/ {gsub(/:/,"",$2); print tolower($2)}')"
+          [[ "$digest" == "$EXPECTED_CERT_SHA256" ]]
+          [[ "$(sha256sum unsigned/app.apk | cut -d ' ' -f 1)" == "$EXPECTED_UNSIGNED_SHA" ]]
+          mkdir -p official
+          apk="official/Miau-Couple-$COUPLE_VERSION.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 \
+            --ks-key-alias "$ANDROID_KEYSTORE_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD --v4-signing-enabled false \
+            --out "$apk" unsigned/app.apk
+          rm -f "$key"
+          unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEYSTORE_ALIAS ANDROID_KEY_PASSWORD
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/couple-signature.txt"
+          digest="$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' "$RUNNER_TEMP/couple-signature.txt")"
+          [[ "$digest" == "$EXPECTED_CERT_SHA256" ]]
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          (cd official && sha256sum "Miau-Couple-$COUPLE_VERSION.apk" > SHA256SUMS)
+          printf 'sha256=%s\n' "$(sha256sum "$apk" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Confirm signing changed no application payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import re
+          import zipfile
+
+          def payload(path):
+              with zipfile.ZipFile(path) as archive:
+                  entries = archive.infolist()
+                  names = [entry.filename for entry in entries]
+                  if len(names) != len(set(names)):
+                      raise SystemExit("Duplicate APK ZIP entry")
+                  result = {}
+                  for entry in entries:
+                      if entry.is_dir():
+                          continue
+                      # APK v2/v3 blocks are outside ZIP entries; v1 signature
+                      # metadata, if present, is the sole permitted addition.
+                      if re.fullmatch(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))",
+                                      entry.filename, re.I):
+                          continue
+                      digest = hashlib.sha256()
+                      with archive.open(entry) as content:
+                          for chunk in iter(lambda: content.read(1024 * 1024), b""):
+                              digest.update(chunk)
+                      result[entry.filename] = (entry.file_size, digest.hexdigest())
+                  return result
+
+          version = os.environ["COUPLE_VERSION"]
+          signed = pathlib.Path("official") / ("Miau-Couple-" + version + ".apk")
+          if payload("unsigned/app.apk") != payload(signed):
+              raise SystemExit("Signing changed APK payload")
+          PY
+      - name: Retain immutable signed output
+        id: signed_artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: miau-couple-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: official/
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      EXPECTED_CERT_SHA256: 70dc93969b1fd886fabee1dcf65a6a9fa1664e88c19a46873ea8ac132d832cca
+      COUPLE_VERSION: ${{ needs.build.outputs.version }}
+      COUPLE_VERSION_CODE: ${{ needs.build.outputs.code }}
+      COUPLE_TAG: ${{ needs.build.outputs.tag }}
+      EXPECTED_SIGNED_SHA: ${{ needs.sign.outputs.signed_sha }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed_artifact }}
+          path: official
+      - name: Require preinstalled Android verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -x "$sdk/build-tools/36.0.0/apksigner" ]]; then
+            sdk=/usr/local/lib/android/sdk
+          fi
+          test -x "$sdk/build-tools/36.0.0/aapt2"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          test -x "$sdk/build-tools/36.0.0/zipalign"
+          printf '%s\n' "ANDROID_HOME=$sdk" "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Independently verify signed artifact before any release write
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$COUPLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$COUPLE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          [[ "$COUPLE_TAG" == "miau-couple-v$COUPLE_VERSION" && "$EXPECTED_SIGNED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          name="Miau-Couple-$COUPLE_VERSION.apk"
+          apk="official/$name"
+          [[ "$(find official -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" == "$name"$'\nSHA256SUMS' ]]
+          test -f "$apk"
+          test ! -L "$apk"
+          [[ "$(sha256sum "$apk" | cut -d ' ' -f 1)" == "$EXPECTED_SIGNED_SHA" ]]
+          [[ "$(cat official/SHA256SUMS)" == "$EXPECTED_SIGNED_SHA  $name" ]]
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/couple-signature.txt"
+          digest="$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' "$RUNNER_TEMP/couple-signature.txt")"
+          [[ "$digest" == "$EXPECTED_CERT_SHA256" ]]
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/couple-apk-info.txt"
+          grep -Fq "package: name='br.com.miauapps.miau_couple' versionCode='$COUPLE_VERSION_CODE' versionName='$COUPLE_VERSION'" "$RUNNER_TEMP/couple-apk-info.txt"
+          grep -Fxq "application-label:'Miau Couple'" "$RUNNER_TEMP/couple-apk-info.txt"
+          if grep -Fq 'application-debuggable' "$RUNNER_TEMP/couple-apk-info.txt"; then exit 1; fi
+      - name: Publish only after verifying draft asset digests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          # A failed lookup is accepted only for HTTP 404, not for access,
+          # transport or rate-limit errors.
+          for tag in "$COUPLE_TAG" "v$COUPLE_VERSION"; do
+            error_file="$(mktemp "$RUNNER_TEMP/couple-tag-error.XXXXXX")"
+            if gh api --silent "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>"$error_file"; then
+              echo "::error::Release tag already exists"
+              exit 1
+            fi
+            grep -Fq '(HTTP 404)' "$error_file"
+            rm -f "$error_file"
+          done
+          count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s --arg tag "$COUPLE_TAG" '[.[][] | select(.tag_name == $tag)] | length')"
+          [[ "$count" == 0 ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          # Create-only exact commit reference. No force/update/delete fallback.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$COUPLE_TAG" -f "sha=$GITHUB_SHA" > "$RUNNER_TEMP/couple-tag.json"
+          jq -e --arg ref "refs/tags/$COUPLE_TAG" --arg sha "$GITHUB_SHA" \
+            '.ref == $ref and .object.type == "commit" and .object.sha == $sha' "$RUNNER_TEMP/couple-tag.json" >/dev/null
+          verify_main_and_tag() {
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$COUPLE_TAG" |
+              jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          }
+          verify_main_and_tag
+          mkdir -p evidence
+          apk="official/Miau-Couple-$COUPLE_VERSION.apk"
+          notes="$RUNNER_TEMP/couple-release-notes.md"
+          printf '%s\n' 'APK Android oficial do Miau Couple, assinado com a chave permanente.' \
+            'Instalação separada da versão de teste; nenhum dado do cofre é migrado automaticamente.' \
+            'Pareamento em beta, conforme a versão aprovada.' > "$notes"
+          gh release create "$COUPLE_TAG" "$apk" official/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Miau Couple $COUPLE_VERSION" \
+            --notes-file "$notes" --draft --verify-tag
+          # Listing releases with the authenticated workflow token also
+          # exposes drafts; require exactly one matching tag.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s --arg tag "$COUPLE_TAG" '[.[][] | select(.tag_name == $tag)] | if length == 1 then .[0] else error("Ambiguous draft release") end' \
+              > "$RUNNER_TEMP/couple-draft.json"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+
+          data = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "couple-draft.json").read_text())
+          if (not data["draft"] or data["prerelease"] or data["tag_name"] != os.environ["COUPLE_TAG"]
+                  or data["target_commitish"] != os.environ["GITHUB_SHA"]):
+              raise SystemExit("Unexpected draft release state")
+          files = sorted(pathlib.Path("official").iterdir())
+          assets = {a["name"]: a for a in data["assets"]}
+          if set(assets) != {p.name for p in files}:
+              raise SystemExit("Unexpected draft assets")
+          for path in files:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              asset = assets[path.name]
+              if asset["size"] != path.stat().st_size or asset.get("digest") != "sha256:" + digest:
+                  raise SystemExit("Draft asset size or digest mismatch")
+          PY
+          # Never make the draft public if main or the exact tag changed.
+          verify_main_and_tag
+          gh release edit "$COUPLE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$COUPLE_TAG" --jq \
+            '{tag:.tag_name,draft,prerelease,assets:[.assets[]|{name,size,digest}]}' > evidence/release.json
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          release = json.loads(pathlib.Path("evidence/release.json").read_text())
+          if release["draft"] or release["prerelease"] or release["tag"] != os.environ["COUPLE_TAG"]:
+              raise SystemExit("Official release not published as stable")
+          files = sorted(pathlib.Path("official").iterdir())
+          assets = {a["name"]: a for a in release["assets"]}
+          if set(assets) != {p.name for p in files}:
+              raise SystemExit("Unexpected published assets")
+          for path in files:
+              asset = assets[path.name]
+              if asset["size"] != path.stat().st_size or asset["digest"] != "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest():
+                  raise SystemExit("Published asset digest mismatch")
+          PY
+          verify_main_and_tag
+          cat evidence/release.json
