@@ -22,16 +22,19 @@ const own='1111111111111111111111111111111111111111111111111111111111111111';
 Map<String,Object> capability(bool enabled)=>{'version':2,'enabled':enabled,
   'resources':enabled?[for(final c in SharedCategory.values)c.wire]:<String>[]};
 
-Map<String,Object> status({bool intimacy=false,bool confirm=false})=>{
+Map<String,Object> status({bool intimacy=false,bool confirm=false,bool answerLocal=false,bool answerPeer=false,int memoryReceived=0,bool memoryRevoked=false})=>{
   'phase':confirm?'confirm':'offline','message':'','qr':'','matrix':'',
   'code':confirm?'ABCDE 12345':'','confirmationToken':confirm?token:'',
   'sharedTransport':confirm,'pairingPhase':confirm?'NONE':'READY','ready':!confirm,
   'epoch':confirm?'':epoch,'peer':confirm?'':peer,'own':confirm?'':own,
   'dailyCoordinator':!confirm,'reconnectAvailable':!confirm,'reconnectPaused':false,'grants':confirm?<Object>[]:[
     for(final c in SharedCategory.values){
-      'category':c.wire,'localAllowed':c==SharedCategory.intimacy&&intimacy,
-      'peerAllowed':c==SharedCategory.intimacy,'localRevision':c==SharedCategory.intimacy&&intimacy?1:0,
-      'peerRevision':c==SharedCategory.intimacy?1:0,'pending':0,'received':0,
+      'category':c.wire,
+      'localAllowed':c==SharedCategory.intimacy?intimacy:c==SharedCategory.answer?answerLocal:c==SharedCategory.memory?memoryReceived>0:false,
+      'peerAllowed':c==SharedCategory.intimacy||c==SharedCategory.answer&&answerPeer||c==SharedCategory.memory&&(memoryReceived>0||memoryRevoked),
+      'localRevision':c==SharedCategory.memory&&memoryRevoked?2:(c==SharedCategory.intimacy&&intimacy||c==SharedCategory.answer&&answerLocal||c==SharedCategory.memory&&memoryReceived>0)?1:0,
+      'peerRevision':(c==SharedCategory.intimacy||c==SharedCategory.answer&&answerPeer||c==SharedCategory.memory&&(memoryReceived>0||memoryRevoked))?1:0,
+      'pending':0,'received':c==SharedCategory.memory?memoryReceived:0,
     },
   ],
 };
@@ -129,6 +132,86 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('new answer grant places one explicit automatic reveal confirmation in context',(tester) async {
+    screen(tester,const Size(320,711),textScale:2);
+    var local=false,automatic=false;
+    final actions=<MethodCall>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return status(answerLocal:local,answerPeer:true);
+      if(call.method=='autoAnswerState')return {
+        'allowed':automatic,'revision':automatic?1:0,'localConsent':1,'peerConsent':1,'waiting':0,
+      };
+      actions.add(call);
+      if(call.method=='allow'){local=true;return null;}
+      if(call.method=='selectAutoAnswers'){automatic=true;return null;}
+      throw StateError('Unexpected answer action');
+    });
+    await tester.pumpWidget(MaterialApp(home:SharedPairPanel(link:link,camera:TestLan(),current:()=>true)));
+    await tester.pumpAndSettle();
+    final answers=find.widgetWithText(SwitchListTile,'Respostas');
+    await revealOnPage(tester,answers);
+    await tap(tester,answers);
+    expect(find.text('Autorizar Respostas?'),findsOneWidget);
+    await tap(tester,find.widgetWithText(FilledButton,'Autorizar'));
+    expect(actions.single.method,'allow');
+    expect(find.text('Revelar novas respostas quando os dois responderem?'),findsOneWidget);
+    expect(automatic,isFalse);
+    await tap(tester,find.widgetWithText(FilledButton,'Autorizar novas respostas'));
+    expect(actions.length,2);
+    expect(actions.last.method,'selectAutoAnswers');
+    expect(actions.last.arguments,{'epoch':epoch,'peer':peer,'expectedAllowed':false,
+      'expectedRevision':0,'localConsent':1,'peerConsent':1,'enabled':true});
+    final preference=find.widgetWithText(SwitchListTile,'Revelar novas respostas quando os dois responderem');
+    await revealOnPage(tester,preference);
+    expect(tester.widget<SwitchListTile>(preference).value,isTrue);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('confirmed peer memory is inline, read-only, never local history',(tester) async {
+    screen(tester,const Size(320,711),textScale:2);
+    final data=CoupleData()..start='2020-01-01';
+    final vault=TestVault()..raw=data.encode();
+    var received=1;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return status(memoryReceived:received,memoryRevoked:received==0);
+      if(call.method=='records'){
+        expect((call.arguments as Map)['category'],'MEMORY');
+        return {'token':'3'.padLeft(64,'3'),'nextOffset':-1,'records':[{
+          'id':token,'author':peer,'category':'MEMORY','revision':1,'subject':'',
+          'payload':{'title':'Memória recebida','note':'Nota do par','day':dayKey(date),'done':false,'listCategory':'general'},
+        }]};
+      }
+      throw StateError('Inline projection should not send or import');
+    });
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:link));
+    await tester.pumpAndSettle();
+    await tap(tester,find.bySemanticsLabel('Memórias'));
+    await tester.pump(const Duration(seconds:1));
+    await tester.pumpAndSettle();
+    final memory=find.text('Memória recebida');
+    final page=find.byType(ListView);
+    final scrollable=find.descendant(of:page,matching:find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(memory,220,scrollable:scrollable);
+    await tester.ensureVisible(memory);
+    await tester.pumpAndSettle();
+    expect(memory,findsOneWidget);
+    expect(tester.getRect(memory).overlaps(const Rect.fromLTWH(0,0,320,711)),isTrue);
+    expect(find.text('Do meu par'),findsOneWidget);
+    expect(find.text('Nota do par'),findsOneWidget);
+    expect(CoupleData.decode(vault.raw!).entries,isEmpty);
+    expect(find.text('Compartilhar'),findsNothing);
+    received=0;
+    await tester.pump(const Duration(seconds:1));
+    await tester.pumpAndSettle();
+    expect(find.text('Memória recebida'),findsNothing);
+    expect(CoupleData.decode(vault.raw!).entries,isEmpty);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('solo daily is random without replacement, persists exact day and text', (){
     var data=CoupleData()..mode=RelationshipMode.together;
     final first=data.ensureSoloDaily(DateTime(2026,12,28),choose:(n)=>n-1);
@@ -171,9 +254,10 @@ void main(){
     await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:link));
     await tester.pumpAndSettle();
     await tap(tester,find.bySemanticsLabel('Calendário'));
-    final share=find.widgetWithText(TextButton,'Compartilhar dia');
-    await revealOnPage(tester,share);
-    final oldShare=tester.widget<TextButton>(share).onPressed!;
+    final add=find.ancestor(of:find.text('Adicionar evento'),matching:find.byWidgetPredicate((w)=>w is FilledButton));
+    await revealOnPage(tester,add);
+    final oldAdd=tester.widget<FilledButton>(add).onPressed!;
+    expect(find.text('Compartilhar dia'),findsNothing);
     final remove=find.widgetWithText(FilledButton,'Remover registro');
     await tester.ensureVisible(remove);
     await tester.pumpAndSettle();
@@ -181,8 +265,12 @@ void main(){
     await tester.tap(remove.hitTestable());
     await tester.pumpAndSettle();
     expect(lookupCount,1);
-    expect(tester.widget<TextButton>(share).onPressed,isNull);
-    oldShare(); // callback from the previous frame must not acquire a second lease
+    final scrollable=find.descendant(of:find.byType(ListView),matching:find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(add,220,scrollable:scrollable);
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(add).onPressed,isNull);
+    oldAdd(); // callback from the previous frame must not start another local mutation
     await tester.pump();
     expect(actions,['lookupRecord']);
     firstLookup.complete({'found':false});

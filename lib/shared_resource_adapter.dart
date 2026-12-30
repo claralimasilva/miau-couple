@@ -274,6 +274,59 @@ class SharedPeerView {
   }
 }
 
+/// A single category's read-only, confirmed peer rows. This is a transient
+/// presentation cache, never part of CoupleData or a backup. A count, scope
+/// or consent revision change invalidates it immediately; periodic reloads
+/// also catch edits that keep the same row count.
+class SharedVisibleProjection {
+  SharedVisibleProjection._(this.scope,this.category,this._grant,this._rows);
+  final SharedScope scope;
+  final SharedCategory category;
+  final SharedGrant _grant;
+  final List<SharedRecord> _rows;
+
+  static bool _same(SharedGrant before,SharedGrant? after) =>
+    after!=null&&before.category==after.category&&before.mutual&&after.mutual&&
+    before.localRevision==after.localRevision&&before.peerRevision==after.peerRevision&&
+    before.received==after.received;
+
+  bool matches(SharedConnection? state) =>
+    state!=null&&state.ready&&state.scope?.same(scope)==true&&_same(_grant,state.grants[category]);
+
+  List<SharedRecord> visible(SharedConnection? state) =>
+    matches(state)?_rows:const <SharedRecord>[];
+
+  static Future<SharedVisibleProjection?> load(SharedLink link,SharedConnection displayed,
+      SharedCategory category,{required bool Function() stillUnlocked}) async {
+    if(!const {SharedCategory.memory,SharedCategory.plan,SharedCategory.list,
+        SharedCategory.gift,SharedCategory.answer}.contains(category)) {
+      throw const FormatException('Categoria de apresentação inválida');
+    }
+    final scope=displayed.scope,grant=displayed.grants[category];
+    if(!displayed.ready||scope==null||grant==null||!grant.mutual||!stillUnlocked())return null;
+    if(grant.received==0)return SharedVisibleProjection._(scope,category,grant,const []);
+    final view=await SharedPeerView.load(link,displayed,category,stillUnlocked:stillUnlocked);
+    final latest=await link.connection();
+    if(!stillUnlocked()||view.records.length!=grant.received||!latest.ready||
+        latest.scope?.same(scope)!=true||!_same(grant,latest.grants[category]))return null;
+    return SharedVisibleProjection._(scope,category,grant,List.unmodifiable(view.records));
+  }
+
+  /// The native journal binds q2 scope/id/digest to exact prompt bytes before
+  /// projection. Never associate a peer answer with another question by text
+  /// similarity, ID alone, or a locally stored historical answer.
+  List<SharedRecord> answersFor(SharedConnection? state,SharedQuestion question) {
+    if(category!=SharedCategory.answer)return const [];
+    return visible(state).where((row) {
+      final payload=row.payload;
+      final parts=row.subject.split('/');
+      return payload is SharedAnswerPayload&&payload.prompt==question.prompt&&
+        parts.length==4&&parts[0]=='q2'&&parts[1]==question.authorScope&&
+        parts[2]==question.stableId&&RegExp(r'^[0-9a-f]{64}$').hasMatch(parts[3]);
+    }).toList(growable:false);
+  }
+}
+
 /// Read-only calendar projection of the confirmed peer. Its category fences
 /// are checked again after loading both categories; a failed/obsolete category
 /// never substitutes or alters any local record or metric.

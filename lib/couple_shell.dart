@@ -138,6 +138,8 @@ class _CoupleShellState extends State<CoupleShell> {
   String? peerDisplayName;
   SharedCalendarProjection? peerCalendar;
   DateTime? calendarReadAt;
+  final peerResources=<SharedCategory,SharedVisibleProjection>{};
+  final peerReadAt=<SharedCategory,DateTime>{};
   SharedAutoAnswerState? autoAnswerChoice;
   List<SharedQuestion> sharedCustomCatalog=const [];
   bool sharedCatalogVerified=false;
@@ -202,6 +204,24 @@ class _CoupleShellState extends State<CoupleShell> {
   bool get sharedCurrent => mounted && sharedEnabled && widget.shared != null;
   bool get localMutationBlocked=>widget.saving||(sharedEnabled&&(lanBusy||lanPanelOpen));
 
+  Set<SharedCategory> get visibleResourceCategories {
+    if(lanPanelOpen)return const {};
+    if(tab==2)return const {SharedCategory.answer};
+    if(tab==3)return const {SharedCategory.memory};
+    final kind=openKind;
+    if(tab==4&&kind!=null)return {itemCategory(kind),if(showLists)SharedCategory.list};
+    return const {};
+  }
+
+  List<SharedRecord> visiblePeerRows(SharedCategory category) =>
+    peerResources[category]?.visible(sharedConnection)??const [];
+
+  void clearPeerResources() {
+    peerResources.clear();
+    peerReadAt.clear();
+  }
+
+
   Future<void> refreshShared({bool afterAction = false}) async {
     final link = widget.shared;
     if (!sharedCurrent || link==null || (!afterAction&&(lanBusy||lanReading))) return;
@@ -216,6 +236,13 @@ class _CoupleShellState extends State<CoupleShell> {
       }
       if(autoAnswerChoice!=null&&!autoAnswerChoice!.matches(next))
         setState(()=>autoAnswerChoice=null);
+      final shownCategories=visibleResourceCategories;
+      final invalidResources=peerResources.entries.where((e)=>
+        !shownCategories.contains(e.key)||!e.value.matches(next)).map((e)=>e.key).toList();
+      if(invalidResources.isNotEmpty)setState((){
+        for(final c in invalidResources){peerResources.remove(c);peerReadAt.remove(c);}
+      });
+      peerReadAt.removeWhere((c,_)=>!shownCategories.contains(c)||next.grants[c]?.mutual!=true);
       final oldNameGrant=sharedConnection?.grants[SharedCategory.name];
       final newNameGrant=next.grants[SharedCategory.name];
       final oldScope=sharedConnection?.scope;
@@ -286,7 +313,30 @@ class _CoupleShellState extends State<CoupleShell> {
         }
       } else { calendar=null;calendarReadAt=null; }
       if(!sharedCurrent||revision!=lanRevision) return;
+      final projections=<SharedCategory,SharedVisibleProjection>{};
+      for(final category in shownCategories) {
+        if(!sharedCurrent||revision!=lanRevision||!visibleResourceCategories.contains(category))continue;
+        final saved=peerResources[category];
+        final readNow=DateTime.now(),last=peerReadAt[category];
+        if(next.grants[category]?.mutual!=true)continue;
+        if(saved!=null&&saved.matches(next)&&last!=null&&readNow.difference(last).inMilliseconds<3000) {
+          projections[category]=saved;
+          continue;
+        }
+        // Throttle unsuccessful reads too. A same-count edit is refreshed.
+        if(saved==null&&last!=null&&readNow.difference(last).inMilliseconds<3000)continue;
+        peerReadAt[category]=readNow;
+        try {
+          final projection=await SharedVisibleProjection.load(link,next,category,
+            stillUnlocked:()=>sharedCurrent&&revision==lanRevision&&visibleResourceCategories.contains(category));
+          if(projection!=null&&projection.matches(next))projections[category]=projection;
+        } catch (_) { /* unavailable stays hidden until a verified retry */ }
+      }
+      if(!sharedCurrent||revision!=lanRevision)return;
       setState(() {
+        peerResources
+          ..clear()
+          ..addEntries(projections.entries.where((e)=>visibleResourceCategories.contains(e.key)));
         sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;peerDisplayName=peerName;
         sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified;
         autoAnswerChoice=answerChoice;
@@ -298,7 +348,7 @@ class _CoupleShellState extends State<CoupleShell> {
       unawaited(refreshDaily());
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
-        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;peerDisplayName=null;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;});
+        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;peerDisplayName=null;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;clearPeerResources();});
         lanStatus.value=unavailableLanStatus;
       }
     } finally { if(mounted&&revision==lanRevision) lanReading=false; }
@@ -766,7 +816,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   void go(int value) => setState(() {
-    if (tab != value) { peerCalendar=null;calendarReadAt=null; }
+    if (tab != value) { peerCalendar=null;calendarReadAt=null;clearPeerResources(); }
     tab = value;
     if (value == 4) {
       openKind = null;
@@ -1543,10 +1593,6 @@ class _CoupleShellState extends State<CoupleShell> {
                   icon: const Icon(Icons.event_outlined),
                   label: const Text('Escolher data'),
                 ),
-                if(registered&&canShare(SharedCategory.intimacy))
-                  TextButton.icon(onPressed:lanBusy?null:()=>shareLocalItem(
-                    (d)=>LocalShareSelection.intimacy(d,dateKey),'Compartilhar este registro?'),
-                    icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar dia')),
               ],
             ),
             const SizedBox(height: 10),
@@ -1568,8 +1614,10 @@ class _CoupleShellState extends State<CoupleShell> {
         ),
       ),
       if(sharedEnabled) ...[
+        sharedDeliveryStatus(SharedCategory.intimacy),
         peerButton(SharedCategory.intimacy,label:'Todos os dias compartilhados pelo meu par'),
         const Section('Eventos do calendário'),
+        sharedDeliveryStatus(SharedCategory.calendar),
         FilledButton.tonalIcon(onPressed:localMutationBlocked?null:()=>editCalendarEvent(),
           icon:const Icon(Icons.add),label:const Text('Adicionar evento')),
         for(final event in (data.calendarEvents.where((e)=>e.day==dateKey||e.day.compareTo(dayKey(now))>=0).toList()..sort((a,b)=>a.day.compareTo(b.day))))
@@ -1578,12 +1626,10 @@ class _CoupleShellState extends State<CoupleShell> {
             trailing:PopupMenuButton<String>(enabled:!localMutationBlocked,tooltip:'Opções de ${event.title}',
               onSelected:(value)async{
                 if(value=='edit')await editCalendarEvent(event:event);
-                else if(value=='share')await shareLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Compartilhar evento?');
                 else await removeLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Remover evento?',
                   ()=>widget.save((d)=>d.calendarEvents.removeWhere((row)=>row.id==event.id)));
               },itemBuilder:(_)=>[
                 const PopupMenuItem(value:'edit',child:Text('Editar')),
-                if(canShare(SharedCategory.calendar))const PopupMenuItem(value:'share',child:Text('Compartilhar')),
                 PopupMenuItem(value:'remove',child:Text('Remover',style:TextStyle(color:colors.error))),
               ]),
           ))),
@@ -1652,12 +1698,58 @@ class _CoupleShellState extends State<CoupleShell> {
     final choice=autoAnswerChoice,state=sharedConnection;
     return sharedEnabled&&choice!=null&&state!=null&&choice.matches(state)?choice:null;
   }
+  Widget sharedDeliveryStatus(SharedCategory category) {
+    if(!sharedEnabled)return const SizedBox.shrink();
+    final state=sharedConnection,grant=sharedConnection?.grants[category];
+    final pending=grant?.pending??0;
+    final reconnectPaused=state?.reconnectPaused??false;
+    final String text;
+    if(state?.ready!=true) {
+      text='Conecte seu par para autorizar o compartilhamento automático.';
+    } else if(grant?.mutual!=true) {
+      text=grant?.localAllowed==true
+        ?'Aguardando a autorização do seu par. Novos registros ficam somente neste aparelho até os dois autorizarem.'
+        :'Esta categoria está privada. Autorize em Conexão e privacidade.';
+    } else if(category==SharedCategory.answer&&visibleAutoAnswerChoice?.allowed!=true) {
+      text='As respostas continuam privadas até você autorizar a revelação automática.';
+    } else if(reconnectPaused) {
+      text='Conexão automática pausada. Os registros ficam no aparelho e na fila autorizada até retomar.';
+    } else if(pending>0) {
+      text='$pending registro(s) na fila. A entrega ocorre automaticamente com os dois apps abertos na mesma rede Wi-Fi.';
+    } else {
+      text='Compartilhamento automático ativo. Nenhum envio pendente; histórico anterior à autorização continua privado.';
+    }
+    return Padding(padding:const EdgeInsets.only(top:6,bottom:4),child:Text(text,
+      style:Theme.of(context).textTheme.bodySmall));
+  }
+
   Widget automaticAnswerNotice() {
+    if(!sharedEnabled)return const SizedBox.shrink();
     final choice=visibleAutoAnswerChoice;
-    if(choice==null||!choice.allowed)return const SizedBox.shrink();
+    final grant=sharedConnection?.grants[SharedCategory.answer];
+    if(grant?.mutual!=true)return sharedDeliveryStatus(SharedCategory.answer);
+    if(choice==null)return const Text('Verificando a autorização de revelação das respostas…');
+    if(!choice.allowed)return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('As respostas estão privadas. Autorize a revelação automática uma única vez para novas respostas; o texto só será recebido quando os dois responderem à mesma pergunta.'),
+      TextButton(onPressed:lanBusy?null:showLanPanel,child:const Text('Configurar revelação automática')),
+    ]);
     return Padding(padding:const EdgeInsets.symmetric(vertical:5),child:Text(choice.waiting>0
         ?'${choice.waiting} resposta(s) aguardando seu par. O texto fica cifrado até a autorização exata.'
-        :'Novas respostas são reveladas automaticamente quando os dois responderem.'));
+        :'Novas respostas serão reveladas automaticamente quando os dois responderem à mesma pergunta.'));
+  }
+
+  Widget peerAnswerCard(SharedRecord row) {
+    final payload=row.payload;
+    if(payload is! SharedAnswerPayload)return const SizedBox.shrink();
+    final when=DateTime.tryParse(payload.when)?.toLocal();
+    return Padding(key:ValueKey('peer-answer:${row.id}:${row.revision}'),padding:const EdgeInsets.only(top:8),
+      child:Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('Resposta do meu par',style:Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height:4),
+        Text(payload.prompt,style:Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height:5),Text(payload.response),
+        if(when!=null)Text(MaterialLocalizations.of(context).formatShortDate(when),style:Theme.of(context).textTheme.bodySmall),
+      ])));
   }
 
   Widget dailyQuestionPage() {
@@ -1667,11 +1759,15 @@ class _CoupleShellState extends State<CoupleShell> {
       TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=false;}),child:const Text('100 perguntas')),
       TextButton(onPressed:createQuestion,child:const Text('Criar pergunta')),
       TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=true;}),child:const Text('Meu histórico')),
-      if(sharedEnabled)peerButton(SharedCategory.answer,label:'Respostas do meu par'),
+      if(sharedEnabled)TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=true;}),
+        child:const Text('Ver respostas do meu par')),
     ]);
     final key=dailyKey;
     final skipped = data.skippedDailyKey == key;
     final answered = dailyAnswered(daily);
+    final exactQuestion=wantsSharedDaily?resolvedSharedQuestion:null;
+    final sharedReplies=exactQuestion==null?const <SharedRecord>[]:
+      peerResources[SharedCategory.answer]?.answersFor(sharedConnection,exactQuestion)??const [];
     return page([
       const Section('Perguntas a dois'),
       automaticAnswerNotice(),
@@ -1735,6 +1831,10 @@ class _CoupleShellState extends State<CoupleShell> {
           ],
         ),
       ),
+      for(final row in sharedReplies.take(20))peerAnswerCard(row),
+      if(sharedReplies.length>20)peerButton(SharedCategory.answer,label:'Ver mais respostas do meu par'),
+      if(sharedEnabled&&exactQuestion!=null&&sharedReplies.isEmpty&&visibleAutoAnswerChoice?.allowed==true)
+        const Padding(padding:EdgeInsets.only(top:8),child:Text('A resposta do seu par aparece aqui quando for recebida e revelada para esta pergunta.')),
       const SizedBox(height: 10),
       responsivePair(
         OutlinedButton(
@@ -1757,7 +1857,8 @@ class _CoupleShellState extends State<CoupleShell> {
         }),
         child: const Text('Meu histórico'),
       ),
-      if(sharedEnabled) peerButton(SharedCategory.answer,label:'Respostas reveladas pelo meu par'),
+      if(sharedEnabled) TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=true;}),
+        child:const Text('Ver respostas do meu par')),
     ]);
   }
 
@@ -1862,10 +1963,17 @@ class _CoupleShellState extends State<CoupleShell> {
                     const SizedBox(height: 8),
                     const Text('Respostas salvas neste aparelho.'),
                     automaticAnswerNotice(),
-                    if(sharedEnabled&&data.answers.any((a)=>a.localId==null))
-                      TextButton(onPressed:widget.saving?null:()=>widget.save((d)=>d.assignAnswerIds()),
-                        child:const Text('Permitir selecionar respostas antigas')),
-                    if(sharedEnabled) peerButton(SharedCategory.answer,label:'Respostas do meu par'),
+                    if(sharedEnabled) ...[
+                      sharedDeliveryStatus(SharedCategory.answer),
+                      const Section('Respostas do meu par'),
+                      if(visiblePeerRows(SharedCategory.answer).isEmpty)
+                        const Text('Nenhuma resposta revelada aparece aqui ainda.'),
+                      for(final row in visiblePeerRows(SharedCategory.answer).take(20))peerAnswerCard(row),
+                      if(visiblePeerRows(SharedCategory.answer).length>20)
+                        peerButton(SharedCategory.answer,label:'Ver todas as respostas do meu par'),
+                      const SizedBox(height:12),
+                      const Section('Minhas respostas'),
+                    ],
                     if (data.answers.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 16),
@@ -1903,14 +2011,6 @@ class _CoupleShellState extends State<CoupleShell> {
                             ),
                             const SizedBox(height: 5),
                             Text(entry.text),
-                            if(entry.localId!=null&&canShare(SharedCategory.answer)) ...[
-                              Wrap(spacing:6,children:[
-                                TextButton.icon(onPressed:lanBusy?null:()=>toggleAnswerReveal(entry),
-                                  icon:const Icon(Icons.shield_outlined),label:const Text('Autorizar manualmente')),
-                                TextButton.icon(onPressed:lanBusy?null:()=>shareAnswerEntry(entry),
-                                  icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar histórico')),
-                              ]),
-                            ],
                           ],
                         ),
                       ),
@@ -1921,10 +2021,7 @@ class _CoupleShellState extends State<CoupleShell> {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                     title: Text(q.text),
                     subtitle: Text(q.theme),
-                    trailing: data.customQuestions.any((row)=>row.id==q.id&&row.text==q.text)&&canShare(SharedCategory.question)
-                      ?IconButton(tooltip:'Compartilhar pergunta existente',icon:const Icon(Icons.send_outlined),
-                        onPressed:localMutationBlocked?null:()=>shareLocalItem((d)=>LocalShareSelection.customQuestion(d,q.id),'Compartilhar pergunta personalizada?'))
-                      :const Icon(Icons.chevron_right),
+                    trailing: const Icon(Icons.chevron_right),
                     onTap: () => answer(q),
                   );
                 },
@@ -1969,9 +2066,9 @@ class _CoupleShellState extends State<CoupleShell> {
       initial: initial,
       introduction: auto
         ?autoEligible
-          ?'${q.text}\n\nSua resposta só será compartilhada quando seu par também responder ou autorizar esta pergunta.'
+          ?'${q.text}\n\nSua resposta aguarda o seu par responder à mesma pergunta com a revelação autorizada.'
           :'${q.text}\n\nEsta edição ainda não está compartilhada. A resposta ficará somente neste aparelho.'
-        :q.text,
+        :sharedEnabled?'${q.text}\n\nA revelação automática está desativada. Confira sua preferência em Conexão e privacidade.':q.text,
       label: 'Sua resposta',
       limit: 4000,
       action: 'Salvar resposta',
@@ -1993,59 +2090,6 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
-  LocalShareSelection answerSelection(CoupleData d,Answer entry) {
-    final id=entry.localId;
-    if(id==null)throw const FormatException('Resposta ainda sem identidade');
-    final connection=sharedConnection;
-    if(connection==null||!connection.ready)throw const FormatException('Pergunta não verificada');
-    if(entry.peerQuestion) {
-      final exact=sharedCustomCatalog.where((q)=>q.authorScope==entry.questionPeer&&q.stableId==entry.questionId&&q.prompt==entry.question).toList();
-      if(exact.length!=1)throw const FormatException('Pergunta do par indisponível');
-      return LocalShareSelection.answer(d,id,Question(entry.questionId,'Personalizadas do meu par',entry.question),connection.own,scope:connection.scope);
-    }
-    final matches=[...builtInQuestions,...d.customQuestions].where((q)=>q.id==entry.questionId&&q.text==entry.question).toList();
-    if(matches.length!=1)throw const FormatException('Pergunta não verificada');
-    return LocalShareSelection.answer(d,id,matches.single,connection.own);
-  }
-
-  Future<void> shareAnswerEntry(Answer entry) async =>
-      shareLocalItem((d)=>answerSelection(d,entry),'Compartilhar esta resposta?');
-
-  Future<void> toggleAnswerReveal(Answer entry) async {
-    final link=widget.shared;
-    final scope=sharedConnection?.scope;
-    if(link==null||scope==null||!canShare(SharedCategory.answer)||lanBusy)return;
-    setState(()=>lanBusy=true);
-    try {
-      final selected=answerSelection(data,entry);
-      final q=selected.question!;
-      final grant=await link.answerGrant(scope,q);
-      if(!mounted||!sharedCurrent)return;
-      final allow=!grant.localAllowed;
-      final ok=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
-        scrollable:true,title:Text(allow?'Autorizar esta pergunta?':'Revogar revelação?'),
-        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(q.prompt),const SizedBox(height:8),
-          Text(allow?'A resposta continua privada até os dois autorizarem esta versão da pergunta. Depois escolha qual resposta deseja compartilhar.':'As respostas recebidas e pendentes desta pergunta deixam de aparecer neste vínculo. Seu histórico pessoal permanece salvo.'),
-          Text(grant.peerAllowed?'Seu par autorizou.':'Seu par ainda não autorizou.'),
-        ]),actions:[
-          TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
-          FilledButton(onPressed:()=>Navigator.pop(context,true),child:Text(allow?'Autorizar':'Revogar')),
-        ],
-      ));
-      if(ok!=true||!sharedCurrent||!selected.same(answerSelection(data,entry)))return;
-      final revision=++lanRevision;
-      lanReading=false;
-      await link.allowAnswer(grant,allow,stillCurrent:()=>sharedCurrent&&revision==lanRevision&&selected.same(answerSelection(data,entry)));
-      if(sharedCurrent) {
-        widget.notify(allow?'Autorização guardada neste vínculo. Abra a conexão para trocá-la com seu par.':'Revelação revogada neste aparelho.');
-        await refreshShared(afterAction:true);
-      }
-    } catch (_) {
-      if(sharedCurrent)widget.notify('A pergunta ou autorização mudou. Confira novamente.');
-    } finally {if(mounted)setState(()=>lanBusy=false);}
-  }
-
   ItemKind? openKind;
   bool showLists = false;
 
@@ -2054,6 +2098,7 @@ class _CoupleShellState extends State<CoupleShell> {
     bool includeLists = false,
     bool fromHome = false,
   }) => setState(() {
+    clearPeerResources();
     tab = 4;
     openKind = kind;
     showLists = includeLists;
@@ -2061,6 +2106,7 @@ class _CoupleShellState extends State<CoupleShell> {
   });
 
   void closeEntries() => setState(() {
+    clearPeerResources();
     openKind = null;
     if (returnHome) tab = 0;
     returnHome = false;
@@ -2233,9 +2279,6 @@ class _CoupleShellState extends State<CoupleShell> {
               icon: const Icon(Icons.person_outline),
               label: const Text('Editar meu perfil'),
             ),
-            if(data.profile.name.isNotEmpty&&canShare(SharedCategory.name))
-              TextButton.icon(onPressed:lanBusy?null:()=>shareLocalItem((d)=>LocalShareSelection.name(d),'Compartilhar meu nome exibido?'),
-                icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar nome exibido')),
             if(sharedEnabled)peerButton(SharedCategory.name,label:'Nome exibido pelo meu par'),
             if (widget.lan != null)
               TextButton.icon(
@@ -2255,7 +2298,32 @@ class _CoupleShellState extends State<CoupleShell> {
     ]);
   }
 
+  Widget peerEntryCard(SharedRecord row) {
+    final payload=row.payload;
+    if(payload is! SharedEntryPayload)return const SizedBox.shrink();
+    final day=DateTime.tryParse(payload.day);
+    return Padding(key:ValueKey('peer-entry:${row.id}:${row.revision}'),padding:const EdgeInsets.only(top:8),
+      child:Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('Do meu par',style:Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height:4),
+        Text(payload.title,style:Theme.of(context).textTheme.titleMedium),
+        if(day!=null)Text(MaterialLocalizations.of(context).formatShortDate(day)),
+        if(payload.note.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(payload.note)),
+        if(payload.done&&(payload.category==SharedCategory.plan||payload.category==SharedCategory.list))
+          const Text('Concluído pelo meu par'),
+      ])));
+  }
+
   Widget entryGroup(ItemKind kind, {ListCategory? category}) {
+    final sharedCategory=itemCategory(kind);
+    final peerRows=visiblePeerRows(sharedCategory).where((row) {
+      final payload=row.payload;
+      return payload is SharedEntryPayload&&(category==null||payload.listCategory==category.name);
+    }).toList()..sort((a,b){
+      final left=a.payload as SharedEntryPayload,right=b.payload as SharedEntryPayload;
+      final date=right.day.compareTo(left.day);
+      return date!=0?date:a.id.compareTo(b.id);
+    });
     final entries = data.entries
         .where(
           (e) => e.kind == kind && (category == null || e.category == category),
@@ -2275,7 +2343,7 @@ class _CoupleShellState extends State<CoupleShell> {
                   : kind.label),
         ),
 
-        if (entries.isEmpty && category == null)
+        if (entries.isEmpty && peerRows.isEmpty && category == null)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Text(switch (kind) {
@@ -2303,6 +2371,15 @@ class _CoupleShellState extends State<CoupleShell> {
             icon: const Icon(Icons.add),
             label: Text('Adicionar ${kind.singular}'),
           ),
+        if(sharedEnabled&&(category==null||category==ListCategory.values.first))
+          sharedDeliveryStatus(sharedCategory),
+        for(final row in peerRows.take(20))peerEntryCard(row),
+        if(peerRows.length>20)peerButton(sharedCategory,listCategory:category,label:'Ver todos os registros do meu par'),
+        if(sharedEnabled&&peerRows.isEmpty&&(category==null||category==ListCategory.values.first)&&
+            (sharedConnection?.grants[sharedCategory]?.received??0)>0&&peerResources[sharedCategory]==null)
+          const Text('Atualizando os registros recebidos…'),
+        if(peerRows.isNotEmpty&&entries.isNotEmpty)
+          const Padding(padding:EdgeInsets.only(top:12),child:Section('Meus registros')),
         for (final entry in entries)
           Padding(
             key: ValueKey('entry:${entry.id}'),
@@ -2346,8 +2423,6 @@ class _CoupleShellState extends State<CoupleShell> {
                         onSelected: (value) async {
                           if (value == 'edit') {
                             await editEntry(kind, entry: entry);
-                          } else if(value=='share') {
-                            await shareLocalItem((d)=>LocalShareSelection.entry(d,entry.id),'Compartilhar este item?');
                           } else {
                             await removeLocalItem(
                               (d)=>LocalShareSelection.entry(d,entry.id),'Remover “${entry.title}”?',
@@ -2360,8 +2435,6 @@ class _CoupleShellState extends State<CoupleShell> {
                             value: 'edit',
                             child: Text('Editar'),
                           ),
-                          if(canShare(itemCategory(kind)))
-                            const PopupMenuItem(value:'share',child:Text('Compartilhar')),
                           PopupMenuItem(
                             value: 'remove',
                             child: Text(
@@ -2390,9 +2463,7 @@ class _CoupleShellState extends State<CoupleShell> {
               ),
             ),
           ),
-        if(sharedEnabled)
-          peerButton(itemCategory(kind),listCategory:category,
-            label:category==null?null:'${category.label} do meu par'),
+
       ],
     );
   }

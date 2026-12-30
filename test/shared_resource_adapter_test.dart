@@ -360,6 +360,70 @@ void main() {
     expect((request!['selection'] as Map).values.every((r)=>(r as Map)['allowed']==false),isTrue);
   });
 
+  test('confirmed memory and answer projections are read-only, exact and revoked immediately',() async {
+    final local=CoupleData();
+    local.entries.add(Entry(local.newId(),ItemKind.memory,'Minha memória','Privada',day));
+    final before=local.encode();
+    var allowed=true,swapped=false,locked=false,edited=false,badCount=false;
+    String rowToken()=>edited?'4'.padLeft(64,'4'):digest;
+    Map<String,Object> confirmed()=> {
+      ...connection(),
+      if(swapped) 'epoch':'341e388e-9ccf-43d6-8016-a9039c3c2787',
+      'grants':[
+        for(final c in SharedCategory.values){
+          'category':c.wire,'localAllowed':allowed,'peerAllowed':true,
+          'localRevision':allowed?1:2,'peerRevision':1,'pending':0,
+          'received':allowed?(c==SharedCategory.memory?(badCount?2:1):c==SharedCategory.answer?2:0):0,
+        },
+      ],
+    };
+    const question='Pergunta idêntica em dois IDs?';
+    final exact=SharedQuestion('builtin','q1',question);
+    messenger.setMockMethodCallHandler(channel,(call)async {
+      if(call.method=='capabilities')return capabilities();
+      if(call.method=='connection')return confirmed();
+      if(call.method=='records'){
+        final args=call.arguments as Map;
+        final category=args['category'];
+        final rows=category=='MEMORY'?[
+          {'id':network,'author':peer,'category':'MEMORY','revision':edited?2:1,'subject':'',
+            'payload':{'title':'Memória do meu par','note':edited?'Nota editada':'Nota do par',
+              'day':day,'done':false,'listCategory':'general'}},
+        ]:[
+          {'id':network,'author':peer,'category':'ANSWER','revision':1,'subject':'q2/builtin/q1/$digest',
+            'payload':{'prompt':question,'response':'Resposta correta','when':'2026-12-30T00:00:00Z'}},
+          {'id':'b5deec40-8131-4c7e-9fb8-747eb406bd14','author':peer,'category':'ANSWER','revision':1,'subject':'q2/builtin/q2/$digest',
+            'payload':{'prompt':question,'response':'Outro ID','when':'2026-12-30T00:00:00Z'}},
+        ];
+        return {'token':rowToken(),'nextOffset':-1,'records':rows.take(args['limit'] as int).toList()};
+      }
+      throw StateError('No projection mutation');
+    });
+    final initial=SharedConnection.decode(confirmed());
+    final memory=(await SharedVisibleProjection.load(link,initial,SharedCategory.memory,stillUnlocked:()=>!locked))!;
+    expect((memory.visible(initial).single.payload as SharedEntryPayload).title,'Memória do meu par');
+    edited=true;
+    final newer=(await SharedVisibleProjection.load(link,initial,SharedCategory.memory,stillUnlocked:()=>!locked))!;
+    expect((newer.visible(initial).single.payload as SharedEntryPayload).note,'Nota editada');
+    final answers=(await SharedVisibleProjection.load(link,initial,SharedCategory.answer,stillUnlocked:()=>!locked))!;
+    expect((answers.answersFor(initial,exact).single.payload as SharedAnswerPayload).response,'Resposta correta');
+    expect(answers.answersFor(initial,SharedQuestion('builtin','q1','Outro texto')),isEmpty);
+    expect(answers.answersFor(initial,SharedQuestion(peer,'q1',question)),isEmpty);
+    badCount=true;
+    expect(await SharedVisibleProjection.load(link,SharedConnection.decode(confirmed()),SharedCategory.memory,stillUnlocked:()=>!locked),isNull);
+    badCount=false;
+    allowed=false;
+    final revoked=SharedConnection.decode(confirmed());
+    expect(memory.visible(revoked),isEmpty);
+    expect(answers.answersFor(revoked,exact),isEmpty);
+    expect(await SharedVisibleProjection.load(link,revoked,SharedCategory.memory,stillUnlocked:()=>!locked),isNull);
+    allowed=true;swapped=true;
+    expect(memory.visible(SharedConnection.decode(confirmed())),isEmpty);
+    locked=true;
+    expect(await SharedVisibleProjection.load(link,initial,SharedCategory.memory,stillUnlocked:()=>!locked),isNull);
+    expect(local.encode(),before);
+  });
+
   test('calendar reads confirmed peer events and intimacy independently without importing', () async {
     final data=CoupleData()..intimateDays.add('2026-12-29');
     final localId=data.newId();
