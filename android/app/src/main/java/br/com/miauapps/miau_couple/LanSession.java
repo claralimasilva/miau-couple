@@ -723,19 +723,18 @@ final class LanSession implements SharedBridge.Session {
                         Wifi activeNetwork=wifi();
                         if(!network.equals(activeNetwork)||!activeNetwork.contains(destination))
                             throw new IOException("Reconnect Wi-Fi changed");
-                        try(Socket raw=listener.accept()) {
+                        Socket accepted;
+                        try { accepted=listener.accept(); }
+                        catch(java.net.SocketTimeoutException timeout) {
+                            // A quiet accept is not a failed TLS exchange.
+                            // Recheck the active Wi-Fi before waiting again.
+                            continue;
+                        }
+                        try(Socket raw=accepted) {
                             register(generation,raw);
                             if(!network.contains(raw.getInetAddress())||!destination.equals(raw.getInetAddress()))
                                 throw new SharedReconnect.AuthenticationFailure("Unexpected reconnect address");
                             exchangeReconnect(generation,epoch,own,peer,identity,raw,true);
-                        } catch(java.net.SocketTimeoutException timeout) {
-                            // A quiet accept is not an authentication failure.
-                            // Recheck the active Wi-Fi before waiting again.
-                            reconnectCurrent(generation,epoch,own,peer);
-                            if(activeSocket!=null) {
-                                failures++;
-                                synchronized(this){phase="starting";message="Aguardando meu par na rede Wi-Fi.";}
-                            }
                         } catch(Exception failure) {
                             reconnectCurrent(generation,epoch,own,peer);
                             if(SharedReconnect.authenticationFailure(failure))throw failure;
