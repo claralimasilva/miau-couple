@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'model.dart';
+import 'civil_date_picker.dart';
 import 'lan_link.dart';
 import 'lan_panel.dart';
 import 'questions.dart';
@@ -222,6 +223,36 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
 
+  static const _delivery=MethodChannel('br.com.miauapps.miau_couple/background');
+  bool openingNotice=false;
+  Future<void> openNotice(SharedConnection state) async {
+    final scope=state.scope;
+    if(openingNotice||widget.vault is! AndroidVault||scope==null||!state.ready||
+        lanPanelOpen||widget.saving||!sharedCurrent||data.welcomeStep!=WelcomeStep.complete||
+        ModalRoute.of(context)?.isCurrent!=true)return;
+    openingNotice=true;
+    try{
+      final target=await _delivery.invokeMapMethod<String,String>('notice',scope.fields);
+      if(!sharedCurrent||target==null||sharedConnection?.scope?.same(scope)!=true)return;
+      if(target.isEmpty){
+        widget.notify('Esta atualização não está mais disponível.');
+        return;
+      }
+      final category=SharedCategory.fromWire(target['category']);
+      if(!canShare(category))return;
+      if(category==SharedCategory.daily){
+        go(2);
+        unawaited(refreshDaily());
+      }else{
+        await showPeer(state,category,recordId:target['id']);
+      }
+    }on PlatformException{
+      // A lock or a pairing change may race the notification tap.
+    }on MissingPluginException{
+      // The ordinary APK has no shared transport.
+    }finally{openingNotice=false;}
+  }
+
   Future<void> refreshShared({bool afterAction = false}) async {
     final link = widget.shared;
     if (!sharedCurrent || link==null || (!afterAction&&(lanBusy||lanReading))) return;
@@ -304,7 +335,7 @@ class _CoupleShellState extends State<CoupleShell> {
         }
         final readNow=DateTime.now();
         if(stale||calendarReadAt==null||
-            readNow.difference(calendarReadAt!).inMilliseconds>=3000) {
+            readNow.difference(calendarReadAt!).inMilliseconds>=1000) {
           calendarReadAt=readNow;
           try {
             calendar=await SharedCalendarProjection.load(link,next,
@@ -319,12 +350,12 @@ class _CoupleShellState extends State<CoupleShell> {
         final saved=peerResources[category];
         final readNow=DateTime.now(),last=peerReadAt[category];
         if(next.grants[category]?.mutual!=true)continue;
-        if(saved!=null&&saved.matches(next)&&last!=null&&readNow.difference(last).inMilliseconds<3000) {
+        if(saved!=null&&saved.matches(next)&&last!=null&&readNow.difference(last).inMilliseconds<1000) {
           projections[category]=saved;
           continue;
         }
         // Throttle unsuccessful reads too. A same-count edit is refreshed.
-        if(saved==null&&last!=null&&readNow.difference(last).inMilliseconds<3000)continue;
+        if(saved==null&&last!=null&&readNow.difference(last).inMilliseconds<1000)continue;
         peerReadAt[category]=readNow;
         try {
           final projection=await SharedVisibleProjection.load(link,next,category,
@@ -353,6 +384,7 @@ class _CoupleShellState extends State<CoupleShell> {
         widget.notify('Seu par enviou uma atualização.');
       }
       unawaited(refreshDaily());
+      unawaited(openNotice(next));
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
         setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;peerDisplayName=null;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;clearPeerResources();});
@@ -680,12 +712,12 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
-  Future<void> showPeer(SharedConnection captured,SharedCategory category,{ListCategory? listCategory}) async {
+  Future<void> showPeer(SharedConnection captured,SharedCategory category,{ListCategory? listCategory,String? recordId}) async {
     final link=widget.shared;
     final scope=captured.scope;
     if(!canShare(category)||link==null||scope==null)return;
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>SharedPeerPanel(
-      link:link,scope:scope,category:category,listCategory:listCategory?.name,
+      link:link,scope:scope,category:category,listCategory:listCategory?.name,recordId:recordId,
       current:()=>sharedCurrent&&sharedConnection?.scope?.same(scope)==true&&canShare(category),
     )));
   }
@@ -1331,7 +1363,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final limit = wedding == null ? today : DateTime.parse(wedding);
     final latest = limit.isAfter(today) ? today : limit;
     final stored = data.start == null ? latest : DateTime.parse(data.start!);
-    final date = await showDatePicker(
+    final date = await pickCivilDate(
       context: context,
       initialDate: stored.isAfter(latest) ? latest : stored,
       firstDate: DateTime(1900),
@@ -1363,7 +1395,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final initial = stored.isAfter(today)
         ? today
         : (stored.isBefore(first) ? first : stored);
-    final date = await showDatePicker(
+    final date = await pickCivilDate(
       context: context,
       initialDate: initial,
       firstDate: first,
@@ -1666,7 +1698,7 @@ class _CoupleShellState extends State<CoupleShell> {
   );
 
   Future<void> selectCalendarDate() async {
-    final choice = await showDatePicker(
+    final choice = await pickCivilDate(
       context: context,
       initialDate: selectedDay,
       firstDate: DateTime(1900),

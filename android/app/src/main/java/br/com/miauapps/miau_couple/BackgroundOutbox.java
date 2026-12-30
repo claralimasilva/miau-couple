@@ -29,6 +29,14 @@ final class BackgroundOutbox {
         return peer;
     }
 
+    // Version 8 denotes silent control/receipt traffic. A signed opaque
+    // UUID never contains a record ID, category or any user data.
+    static String packetId(SharedJournal.Message msg) {
+        String id=UUID.randomUUID().toString();
+        if(msg instanceof SharedJournal.Change change && !change.deleted())return id;
+        return id.substring(0,14)+"8"+id.substring(15);
+    }
+
     static BackgroundOutbox decode(byte[] data)throws Exception {
         var queue=new BackgroundOutbox();
         if(data==null)return queue;
@@ -101,7 +109,7 @@ final class BackgroundOutbox {
                 digest=MessageDigest.getInstance("SHA-256").digest(plain);
                 for(var entry:entries)if(entry.message().equals(msg)&&Arrays.equals(digest,entry.digest()))
                     packet=entry.packet();
-                if(packet==null)packet=BackgroundEnvelope.seal(scope,UUID.randomUUID().toString(),plain,peer,identity);
+                if(packet==null)packet=BackgroundEnvelope.seal(scope,packetId(msg),plain,peer,identity);
             }finally{Arrays.fill(plain,(byte)0);}
             String id=BackgroundEnvelope.verify(packet,scope,identity.certificate()).id();
             next.add(new Entry(msg,digest,packet));

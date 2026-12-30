@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+import 'civil_date_picker.dart';
 
 class RecordEditor extends StatefulWidget {
   const RecordEditor({
@@ -52,7 +53,7 @@ class _RecordEditorState extends State<RecordEditor> {
   }
 
   Future<void> pickDate() async {
-    final selected = await showDatePicker(
+    final selected = await pickCivilDate(
       context: context,
       initialDate: date.isEmpty ? widget.now : DateTime.parse(date),
       firstDate: DateTime(1900),
@@ -173,8 +174,8 @@ class _RecordEditorState extends State<RecordEditor> {
                   alignment: Alignment.centerRight,
                   child: Wrap(
                     alignment: WrapAlignment.end,
-                    spacing: 8,
-                    runSpacing: 6,
+                    spacing: 12,
+                    runSpacing: 12,
                     children: [
                       TextButton(
                         onPressed: saving

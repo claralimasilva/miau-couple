@@ -77,11 +77,11 @@ def main():
                 if node.get(ns + "name", "").endswith(".BackgroundService")]
     require(len(services) == int(args.shared_test), "Unexpected background service profile")
     if args.shared_test:
-        required |= {"android.permission.FOREGROUND_SERVICE", "android.permission.POST_NOTIFICATIONS",
-                     "android.permission.FOREGROUND_SERVICE_DATA_SYNC"}
+        required |= {"android.permission.POST_NOTIFICATIONS"}
         service = services[0]
         require(service.get(ns + "exported") == "false" and
-                service.get(ns + "foregroundServiceType") in ("dataSync", "1", "0x1", "0x00000001"),
+                service.get(ns + "permission") == "android.permission.BIND_JOB_SERVICE" and
+                service.get(ns + "foregroundServiceType") is None,
                 "Invalid transport service")
     permissions = {node.get(ns + "name", "") for node in root
                    if node.tag in ("uses-permission", "uses-permission-sdk-23")}

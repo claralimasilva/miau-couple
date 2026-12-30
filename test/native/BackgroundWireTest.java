@@ -111,6 +111,9 @@ final class BackgroundWireTest {
         check(receipts.size()==1&&incoming.pending().isEmpty());
         check(sender.accept(receipts.get(0)).pending().isEmpty());
 
+        check(UUID.fromString(BackgroundOutbox.packetId(message)).version()==4);
+        check(UUID.fromString(BackgroundOutbox.packetId(receipts.get(0))).version()==8);
+        check(UUID.fromString(BackgroundOutbox.packetId(sender.consentFrames().get(0))).version()==8);
         var outbox=new BackgroundOutbox();
         var first=outbox.prepare(sender,a,key.getPublic(),Set.of(),null);
         check(first.size()==1);

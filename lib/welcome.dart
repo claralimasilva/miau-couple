@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'lan_link.dart';
 import 'lan_panel.dart';
 import 'model.dart';
+import 'civil_date_picker.dart';
 
 typedef WelcomeSave =
     Future<bool> Function(void Function(CoupleData), {bool inlineError});
@@ -288,6 +289,7 @@ class _EditLocalProfileState extends State<EditLocalProfile> {
               onPressed: busy ? null : submit,
               child: Text(busy ? 'Salvando…' : 'Salvar meu perfil'),
             ),
+            const SizedBox(height:12),
             TextButton(
               onPressed: busy ? null : () => Navigator.pop(context),
               child: const Text('Cancelar'),
@@ -409,7 +411,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
     final marriageDate = wedding == null ? today : DateTime.parse(wedding!);
     final maximum = marriageDate.isAfter(today) ? today : marriageDate;
     final stored = start == null ? maximum : DateTime.parse(start!);
-    final value = await showDatePicker(
+    final value = await pickCivilDate(
       context: context,
       initialDate: stored.isAfter(maximum) ? maximum : stored,
       firstDate: DateTime(1900),
@@ -436,7 +438,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
     final initial = stored.isAfter(today)
         ? today
         : (stored.isBefore(first) ? first : stored);
-    final value = await showDatePicker(
+    final value = await pickCivilDate(
       context: context,
       initialDate: initial,
       firstDate: first,
@@ -696,7 +698,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
     const SizedBox(height: 20),
     PrivacyNote(
       text: widget.sharedMode
-          ? 'Nenhum cadastro em servidor. Os dois confirmam o código e escolhem quais categorias compartilhar. O histórico e os dados privados do perfil não saem do aparelho automaticamente.'
+          ? 'Sem cadastro. Ao confirmar o código, vocês compartilham o nome, as datas e novos registros de todas as categorias, inclusive os íntimos. Depois, podem desativar categorias em Conexão e privacidade.'
           : 'Nenhum cadastro em servidor. Os dois confirmam o código antes de conectar. Só o humor que cada pessoa escolher enviar é compartilhado; perfil e registros ficam no celular.',
     ),
   ];

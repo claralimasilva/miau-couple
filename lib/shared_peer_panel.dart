@@ -15,12 +15,12 @@ import 'shared_resource_adapter.dart';
 /// editing on behalf of the peer, or silent date conflict overwrite.
 class SharedPeerPanel extends StatefulWidget {
   const SharedPeerPanel({super.key,required this.link,required this.scope,
-    required this.category,required this.current,this.listCategory});
+    required this.category,required this.current,this.listCategory,this.recordId});
   final SharedLink link;
   final SharedScope scope;
   final SharedCategory category;
   final bool Function() current;
-  final String? listCategory;
+  final String? listCategory,recordId;
 
   @override
   State<SharedPeerPanel> createState()=>_SharedPeerPanelState();
@@ -64,7 +64,8 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
       if(!current)return;
       final filter=widget.listCategory;
       setState(() {
-        rows=filter==null?view.records:view.records.where((r) {
+        rows=widget.recordId!=null?view.records.where((row)=>row.id==widget.recordId).toList(growable:false)
+          :filter==null?view.records:view.records.where((r) {
           final item=r.payload;
           return item is SharedEntryPayload&&item.listCategory==filter;
         }).toList(growable:false);
@@ -114,11 +115,11 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
       body:SafeArea(child:Center(child:ConstrainedBox(
         constraints:const BoxConstraints(maxWidth:540),
         child:ListView(padding:const EdgeInsets.all(14),children:[
-          const Text('Compartilhados pelo meu par. Seus próprios registros ficam separados.'),
+          Text(widget.recordId==null?'Compartilhados pelo meu par. Seus próprios registros ficam separados.':'Atualização do meu par'),
           if(error!=null) Semantics(liveRegion:true,child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
           if(values==null&&error==null) const LinearProgressIndicator(),
-          if(values!=null&&values.isEmpty) const Padding(
-            padding:EdgeInsets.symmetric(vertical:24),child:Text('Nenhum registro recebido nesta categoria.')),
+          if(values!=null&&values.isEmpty) Padding(
+            padding:const EdgeInsets.symmetric(vertical:24),child:Text(widget.recordId==null?'Nenhum registro recebido nesta categoria.':'Esta atualização não está mais disponível.')),
           if(values!=null) for(final row in values) record(row),
           if(error!=null) TextButton.icon(onPressed:loading?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Atualizar')),
         ]),

@@ -97,8 +97,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         final granted=await background.invokeMethod<bool>('permission',scope.fields);
         if(!current)return;
         if(granted!=true){
-          setState(()=>transportError='Permita as notificações do Miau Couple nas configurações do Android para iniciar.');
-          return;
+          setState(()=>transportError='Sem permissão, você só verá novidades ao abrir o app.');
         }
         await background.invokeMethod<bool>('start',{...scope.fields,'host':host});
       }catch(_){
@@ -122,10 +121,11 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         'pending'=>'Fila salva no aparelho. Pare e reinicie a sessão para tentar o envio.',
         'import'||'onImport'=>'Há dados aguardando importação. Confira as permissões do casal e desbloqueie novamente.',
         'on'=>'Sessão ativa. Abra e desbloqueie o aplicativo para ler as novidades.',
-        _=>'Receba novidades com o app fechado, pelo Wi-Fi ou pela internet.',
+        _=>'Com o app aberto, as novidades chegam mais rápido. Com ele fechado, o Android agenda as verificações.',
       }),
-      if(transportError!=null)Text(transportError!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+      if(transportError!=null)Text(transportError!,style:TextStyle(color:Theme.of(context).colorScheme.onSurface)),
       if(starting)const LinearProgressIndicator(),
+      const SizedBox(height:12),
       OutlinedButton.icon(onPressed:busy?null:()=>changeTransport(displayed,active),
         icon:Icon(active?Icons.stop_circle_outlined:Icons.sync),
         label:Text(starting?'Iniciando…':active?'Parar sincronização':'Ativar sincronização')),
@@ -453,10 +453,12 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     children:[
       Text('O que compartilhar',style:Theme.of(context).textTheme.titleLarge),
       const SizedBox(height:6),
-      const Text('Cada pessoa autoriza aqui. Depois que os dois autorizarem, novos registros e alterações de itens já compartilhados entram automaticamente na fila cifrada. O histórico privado não é enviado. Desative uma categoria para pausar.'),
+      const Text('No primeiro vínculo, todas as categorias começam ativas. Desative o que quiser manter privado. Só o que os dois autorizarem será compartilhado.'),
+      const SizedBox(height:12),
       if(displayed.grants.values.any((g)=>!g.localAllowed))
         FilledButton.tonalIcon(onPressed:busy?null:()=>chooseAll(displayed,true),
           icon:const Icon(Icons.checklist),label:const Text('Compartilhar todas')),
+      const SizedBox(height:10),
       if(displayed.grants.values.any((g)=>g.localAllowed))
         TextButton(onPressed:busy?null:()=>chooseAll(displayed,false),child:const Text('Deixar tudo privado')),
       profileSeedControl(displayed),
@@ -531,7 +533,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   Text('Os códigos são iguais?',style:Theme.of(context).textTheme.titleLarge),
                   SelectableText(displayed.code,textAlign:TextAlign.center,
                     style:const TextStyle(fontSize:27,fontWeight:FontWeight.bold)),
-                  const Text('Compare com o outro aparelho. Se não forem iguais, cancele nos dois.'),
+                  const Text('Compare os códigos. Ao confirmar um novo vínculo, vocês compartilham nome, datas e novos registros de todas as categorias, inclusive os íntimos. As respostas aparecem quando os dois responderem. O histórico anterior fica privado.'),
                   if(displayed.phase=='confirm')
                     FilledButton(onPressed:busy||displayed.displayedProof==null?null:()=>run(
                       ()=>widget.link.confirm(displayed,stillCurrent:()=>current)),
@@ -540,14 +542,17 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   const SizedBox(height:12),
                   FilledButton.icon(onPressed:busy?null:()=>run(()=>widget.link.invite(stillCurrent:()=>current)),
                     icon:const Icon(Icons.qr_code_2),label:const Text('Mostrar meu QR')),
+                  const SizedBox(height:12),
                   OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),
                     label:const Text('Ler QR do meu par')),
+                  const SizedBox(height:14),
                   TextField(controller:input,maxLength:200,enableSuggestions:false,autocorrect:false,
                     enableIMEPersonalizedLearning:false,
                     decoration:const InputDecoration(labelText:'Ou cole o código de conexão')),
                   OutlinedButton(onPressed:busy?null:()=>run(()=>widget.link.connect(input.text.trim(),stillCurrent:()=>current)),
                     child:const Text('Conectar pelo código')),
                 ],
+                if(active)const SizedBox(height:12),
                 if(active)
                   OutlinedButton(onPressed:busy?null:()=>run(()=>widget.link.cancel(stillCurrent:()=>current)),
                     child:Text(displayed.phase=='connected'?'Encerrar conexão':'Cancelar conexão')),
@@ -560,7 +565,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   SwitchListTile(contentPadding:EdgeInsets.zero,
                     title:const Text('Conexão automática'),
                     subtitle:Text(displayed.reconnectAvailable
-                      ? 'Reconecta ao seu par pelo Wi-Fi. Desativar também para a sincronização pela internet.'
+                      ? 'Reconecta pelo Wi-Fi. Se desativar, a sincronização pela internet também será pausada.'
                       : 'Faça um novo QR uma vez para registrar o endereço local do par.'),
                     value:!displayed.reconnectPaused,
                     onChanged:busy?null:(value)=>run(()=>widget.link.pauseReconnect(displayed,!value,stillCurrent:()=>current)),

@@ -35,12 +35,75 @@ public class MainActivity extends FlutterActivity {
     private boolean lanForeground;
     private final ExecutorService setup=Executors.newSingleThreadExecutor();
     private MethodChannel.Result notificationPermission;
+    private boolean permissionsChecked,returningFromSettings;
+    private long seenArrivals=-1;
+    private String tapped;
+    private void captureTap(Intent intent){
+        if(intent==null||!"br.com.miauapps.OPEN_UPDATE".equals(intent.getAction()))return;
+        String id=intent.getStringExtra("envelope");
+        intent.removeExtra("envelope");
+        if(id!=null&&LanState.validId(id)&&id.equals(BackgroundService.latest(this)))tapped=id;
+    }
+    @Override public void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        captureTap(intent);
+    }
+
+    private void checkPermissions(){
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||!lanForeground||permissionsChecked||
+            !vault.isUnlocked()||isFinishing()||isDestroyed())return;
+        permissionsChecked=true;
+        var pending=new java.util.ArrayList<String>();
+        var blocked=new java.util.ArrayList<String>();
+        var prefs=getSharedPreferences("permission-requests",MODE_PRIVATE);
+        var candidates=new java.util.LinkedHashMap<String,String>();
+        if(getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
+            candidates.put(Manifest.permission.CAMERA,"Câmera para ler o QR");
+        if(android.os.Build.VERSION.SDK_INT>=33)
+            candidates.put(Manifest.permission.POST_NOTIFICATIONS,"Notificações de novidades");
+        for(var e:candidates.entrySet()){
+            String permission=e.getKey();
+            if(checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED)continue;
+            if(prefs.getBoolean(permission,false)&&!shouldShowRequestPermissionRationale(permission)){
+                blocked.add(e.getValue());
+            }else pending.add(permission);
+        }
+        if(!pending.isEmpty()){
+            var edit=prefs.edit();
+            for(String permission:pending)edit.putBoolean(permission,true);
+            edit.apply();
+            requestPermissions(pending.toArray(new String[0]),5824);
+            return;
+        }
+        var nm=getSystemService(android.app.NotificationManager.class);
+        var channel=nm.getNotificationChannel(BackgroundService.ALERT);
+        if((!nm.areNotificationsEnabled()||channel!=null&&channel.getImportance()==0)&&
+            !blocked.contains("Notificações de novidades"))blocked.add("Notificações de novidades");
+        if(!blocked.isEmpty()){
+            new android.app.AlertDialog.Builder(this)
+                .setTitle("Permissões desativadas")
+                .setMessage(String.join("\n",blocked)+"\n\nVocê pode ativar nas configurações do Android.")
+                .setNegativeButton("Agora não",null)
+                .setPositiveButton("Abrir ajustes",(dialog,which)->{
+                    returningFromSettings=true;
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:"+getPackageName())));
+                }).show();
+        }
+    }
+
     private final Runnable checkInbox=new Runnable(){
         @Override public void run(){
             if(!lanForeground||isDestroyed())return;
-            if(vault.isUnlocked()&&BackgroundService.active!=null)
-                disk.execute(()->lan.importBackground());
-            getWindow().getDecorView().postDelayed(this,10000);
+            if(vault.isUnlocked()){
+                checkPermissions();
+                long count=BackgroundService.arrivals.get();
+                if(seenArrivals!=count){
+                    seenArrivals=count;
+                    disk.execute(()->lan.importBackground());
+                }
+            }
+            getWindow().getDecorView().postDelayed(this,400);
         }
     };
     private CoupleQrView scanner;
@@ -61,6 +124,7 @@ public class MainActivity extends FlutterActivity {
         vault = new VaultStorage(getNoBackupFilesDir());
         lan = new LanSession(this, vault);
         super.onCreate(state);
+        captureTap(getIntent());
     }
 
     @Override
@@ -138,6 +202,13 @@ public class MainActivity extends FlutterActivity {
                 try{
                     if(!vault.isUnlocked()||!lanForeground)throw new IOException("Locked");
                     String epoch=call.argument("epoch"),peer=call.argument("peer");
+                    if("notice".equals(call.method)){
+                        if(tapped==null){result.success(null);return;}
+                        var destination=lan.noticeTarget(epoch,peer,tapped);
+                        if(destination!=null)tapped=null;
+                        result.success(destination);
+                        return;
+                    }
                     String status=lan.backgroundStatus(epoch,peer,call.method.equals("stop"));
                     switch(call.method){
                         case "status","stop" -> result.success(status);
@@ -151,8 +222,8 @@ public class MainActivity extends FlutterActivity {
                         }
                         case "start" -> {
                             String host=call.argument("host");
-                            if(host==null||!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())
-                                throw new IOException("Permission required");
+                            if(host==null||!(host.equals("internet")||host.isEmpty()))
+                                throw new IOException("Choose a supported transport");
                             long ticket=lan.startSetup(epoch,peer);
                             setup.execute(()->{
                                 try{
@@ -361,12 +432,14 @@ public class MainActivity extends FlutterActivity {
         super.onResume();
         lanForeground = true;
         lan.foreground(true);
+        BackgroundService.visible(true);
         if(BuildConfig.MIAU_COUPLE_SHARED_TEST)getWindow().getDecorView().post(checkInbox);
     }
 
     @Override
     protected void onPause() {
         getWindow().getDecorView().removeCallbacks(checkInbox);
+        BackgroundService.visible(false);
         lanForeground = false;
         lan.foreground(false);
         stopScanner();
@@ -376,6 +449,8 @@ public class MainActivity extends FlutterActivity {
     @Override
     protected void onStop() {
         visible = false;
+        permissionsChecked=returningFromSettings;
+        returningFromSettings=false;
         lock();
         super.onStop();
     }

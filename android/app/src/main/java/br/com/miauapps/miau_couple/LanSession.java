@@ -67,10 +67,38 @@ final class LanSession implements SharedBridge.Session {
         queuePending=false;
     }
 
+    private SharedJournal shareCurrentProfile(SharedJournal before,SharedJournal next){
+        // Seed only the two displayed profile values at first mutual consent.
+        // A revoked or previously edited value is never re-seeded.
+        for(var c:new SharedJournal.Category[]{SharedJournal.Category.NAME,SharedJournal.Category.DATES}){
+            if(before.mutuallyAllowed(c)||!next.mutuallyAllowed(c)||next.localConsent(c).number()!=1||
+               next.remoteConsent(c).number()!=1||next.profileSeeded(c))continue;
+            try{
+                var saved=vault.pendingSnapshot();
+                if(saved==null||saved.pending()!=null)continue;
+                var json=new org.json.JSONObject(saved.personal());
+                if(json.getInt("version")!=1)continue;
+                var fields=c==SharedJournal.Category.NAME?
+                    java.util.List.of(json.getJSONObject("profile").getString("name").trim()):
+                    java.util.List.of(json.getString("mode"),json.getString("start"),json.optString("wedding",""));
+                next=next.seedCurrentProfile(java.util.List.of(
+                    new SharedJournal.ProfileSeed(c,fields,next.currentProof(c,""))));
+            }catch(Exception unavailable){/* Missing optional data stays local. */}
+        }
+        return next;
+    }
+
     private void saveShared(SharedJournal next,String own)throws Exception{
         var s=BackgroundService.active;
         if(next.reconnectPaused())endBackground();
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+            var before=vault.openShared(next.epoch(),own,next.peer());
+            if(before.remoteConsent(SharedJournal.Category.ANSWER).number()==0)
+                next=next.automaticAnswersOnFirstGrant();
+            next=shareCurrentProfile(before,next);
+        }
         if(s!=null)s.invalidate();
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)BackgroundService.invalidate(context);
         vault.saveShared(next,own);
         if(s!=null&&s==BackgroundService.active){
             try{
@@ -119,8 +147,7 @@ final class LanSession implements SharedBridge.Session {
         try{
             if(!vault.readLan().sharedReady())return;
             var j=localShared();
-            if(j.reconnectPaused()||!BackgroundService.remembered(context,j.epoch())||
-               !context.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())return;
+            if(j.reconnectPaused()||!BackgroundService.remembered(context,j.epoch()))return;
             enroll(startSetup(j.epoch(),j.peer()),j.epoch(),j.peer(),"internet");
         }catch(Exception unavailable){queuePending=true;}
     }
@@ -136,9 +163,27 @@ final class LanSession implements SharedBridge.Session {
                 public void current(){requireAccess();}
                 public SharedJournal read()throws Exception{return localShared(journal.epoch(),journal.peer());}
                 public void commit(SharedJournal next)throws Exception{saveShared(next,journal.own());}
+            },(envelope,receipt)->{
+                if(envelope.equals(BackgroundService.latest(context))){
+                    String target=envelope+"|"+receipt.category().name()+"|"+receipt.id();
+                    vault.background(journal.epoch(),"notice",target.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
             });
             importPending=false;
         }catch(Exception preserved){importPending=true;}
+    }
+
+    synchronized Map<String,String> noticeTarget(String epoch,String peer,String envelope)throws Exception{
+        var journal=localShared(epoch,peer);
+        byte[] bytes=vault.background(epoch,"notice",null);
+        if(bytes==null)return null;
+        String[] fields=new String(bytes,java.nio.charset.StandardCharsets.UTF_8).split("[|]");
+        if(fields.length!=3||!fields[0].equals(envelope))return null;
+        for(var row:journal.peerProjection()){
+            if(row.category().name().equals(fields[1])&&row.id().equals(fields[2]))
+                return Map.of("category",fields[1],"id",fields[2]);
+        }
+        return Map.of();
     }
 
     synchronized void foreground(boolean value) {
@@ -198,6 +243,11 @@ final class LanSession implements SharedBridge.Session {
         // The v2 hook durably writes PENDING + exact encrypted journal + READY
         // before LanPairing can acknowledge. Legacy has a separate fail-closed gate.
         vault.confirmPair(protocol, own, peer, epoch);
+        if(protocol==LanPairing.Protocol.SHARED && BuildConfig.MIAU_COUPLE_SHARED_TEST){
+            var original=vault.openShared(epoch,own,peer);
+            var defaults=original.pairingDefaults();
+            if(defaults!=original)saveShared(defaults,own);
+        }
         current(generation);
     }
 

@@ -87,6 +87,7 @@ final class BackgroundSync {
         if(binding==null||tokens==null)throw new IOException("Repeat QR pairing");
         var s=session(null,binding);
         s.inbox.pending();
+        s.tokens=tokens;
         s.relay=new InternetRelay(tokens,InternetRelay::https);
         return s;
     }
@@ -146,9 +147,13 @@ final class BackgroundSync {
         byte[] next=queue.encode();
         try{write(QUEUE,next);}finally{Arrays.fill(next,(byte)0);}
         s.packets=packets;
+        JobCache.save(context,s);
     }
 
-    void drain(BackgroundImport.Journal journal)throws Exception{
+    interface Imported {
+        void record(String envelope,SharedJournal.Receipt receipt)throws Exception;
+    }
+    void drain(BackgroundImport.Journal journal,Imported imported)throws Exception{
         byte[] binding=read(PEER);
         if(binding==null)return;
         var s=BackgroundService.active;
@@ -162,7 +167,10 @@ final class BackgroundSync {
             journal.current();
             try{
                 BackgroundImport.apply(item,scope.reversed(),target.inbox.sender(),key,journal,
-                    (current,receipt)->prepare(target,current,receipt),target.inbox::applied);
+                    (current,receipt)->{
+                        prepare(target,journal.read(),receipt);
+                        imported.record(item.id(),receipt);
+                    },target.inbox::applied);
             }catch(Exception preserve){failed=true;}
         }
         if(failed)throw new IOException("Pending encrypted items");

@@ -272,6 +272,21 @@ final class SharedJournal {
         return next;
     }
 
+    // Called only after the user compares and confirms the QR code.
+    SharedJournal pairingDefaults() {
+        SharedJournal next=this;
+        for(Category c:Category.values())
+            if(next.localConsent(c).number()==0)next=next.allow(c,true);
+        return next.automaticAnswersOnFirstGrant();
+    }
+
+    SharedJournal automaticAnswersOnFirstGrant(){
+        if(autoAnswerPolicy.number()!=0 || !mutuallyAllowed(Category.ANSWER) ||
+            localConsent(Category.ANSWER).number()!=1 || remoteConsent(Category.ANSWER).number()!=1)
+            return this;
+        return selectAutoAnswers(autoAnswerPolicy,1,1,true);
+    }
+
     SharedJournal allow(Category category, boolean value) {
         Version was = localConsent(category);
         Version next = was.change(value);

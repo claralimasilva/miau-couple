@@ -329,6 +329,20 @@ final class SharedJournalTest {
         reject(()->SharedJournal.decode(malformed,EPOCH,A,B),"retired daily wrong revision rejected");
     }
     public static void main(String[] args) throws Exception {
+        var defaults=fresh().a().pairingDefaults();
+        for(var category:Category.values()){
+            check(defaults.localConsent(category).allowed(),"all confirmed categories active "+category);
+            check(!defaults.mutuallyAllowed(category),"one phone is not mutual consent");
+        }
+        var both=controls(new Pair(defaults,fresh().b().pairingDefaults()));
+        for(var category:Category.values())check(both.a().mutuallyAllowed(category),"mutual "+category);
+        var automatic=both.a().automaticAnswersOnFirstGrant();
+        check(automatic.autoAnswerPolicy().allowed(),"auto reveal for new answers");
+        var disabled=automatic.selectAutoAnswers(automatic.autoAnswerPolicy(),1,1,false)
+            .allow(Category.INTIMACY,false).pairingDefaults();
+        check(!disabled.localConsent(Category.INTIMACY).allowed(),"repeat QR preserves revocation");
+        check(!disabled.autoAnswerPolicy().allowed(),"repeat QR preserves manual reveal");
+        check(automatic.pending().isEmpty(),"defaults do not enqueue personal history");
         resources(); replayAndLoss(); revocation(); limits(); immutableAnswerConsent(); persistedDailyAuthority();
         System.out.println("SharedJournal v2 synthetic checks: "+checks+" passed");
     }
