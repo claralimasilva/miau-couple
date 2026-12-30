@@ -37,6 +37,16 @@ enum ItemKind {
   final String singular;
 }
 
+enum ListCategory {
+  general('Outras listas'),
+  films('Filmes e séries'),
+  restaurants('Restaurantes'),
+  wishes('Lista de desejos');
+
+  const ListCategory(this.label);
+  final String label;
+}
+
 String dayKey(DateTime date) =>
     '${date.year.toString().padLeft(4, '0')}-'
     '${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
@@ -44,6 +54,23 @@ String dayKey(DateTime date) =>
 int daysTogether(String start, DateTime now) => DateTime.parse(
   '${dayKey(now)}T00:00:00Z',
 ).difference(DateTime.parse('${start}T00:00:00Z')).inDays.clamp(0, 3650000);
+
+bool isCivilDate(String value) {
+  final parsed = DateTime.tryParse(value);
+  return parsed != null && dayKey(parsed) == value && parsed.year >= 1900;
+}
+
+bool validRelationshipDates(String? start, String? wedding, DateTime today) {
+  final last = dayKey(today);
+  if (start != null && (!isCivilDate(start) || start.compareTo(last) > 0)) {
+    return false;
+  }
+  return wedding == null ||
+      (start != null &&
+          isCivilDate(wedding) &&
+          wedding.compareTo(start) >= 0 &&
+          wedding.compareTo(last) <= 0);
+}
 
 class Answer {
   Answer(this.questionId, this.question, this.text, this.when);
@@ -72,6 +99,7 @@ class Entry {
     this.note,
     this.date, {
     this.done = false,
+    this.category = ListCategory.general,
   });
 
   final String id;
@@ -80,6 +108,7 @@ class Entry {
   final String note;
   final String date;
   final bool done;
+  final ListCategory category;
 
   factory Entry.fromJson(Map<String, dynamic> json) => Entry(
     json['id'],
@@ -88,6 +117,9 @@ class Entry {
     json['note'],
     json['date'],
     done: json['done'],
+    category: json['category'] == null
+        ? ListCategory.general
+        : ListCategory.values.byName(json['category']),
   );
 
   Map<String, dynamic> toJson() => {
@@ -97,6 +129,7 @@ class Entry {
     'note': note,
     'date': date,
     'done': done,
+    if (category != ListCategory.general) 'category': category.name,
   };
 }
 
@@ -104,6 +137,8 @@ class CoupleData {
   RelationshipMode mode = RelationshipMode.dating;
   bool dark = false;
   String? start;
+  String? wedding;
+  String? skippedDailyKey;
   String cats = 'rosa-lilas';
   int nextId = 1;
   final moods = <String, Mood>{};
@@ -135,6 +170,8 @@ class CoupleData {
     'mode': mode.name,
     'dark': dark,
     'start': start,
+    'wedding': ?wedding,
+    'skippedDailyKey': ?skippedDailyKey,
     'cats': cats,
     'nextId': nextId,
     'moods': moods.map((key, value) => MapEntry(key, value.name)),
@@ -155,6 +192,8 @@ class CoupleData {
       ..mode = RelationshipMode.values.byName(json['mode'])
       ..dark = json['dark']
       ..start = json['start']
+      ..wedding = json['wedding']
+      ..skippedDailyKey = json['skippedDailyKey']
       ..cats = json['cats']
       ..nextId = json['nextId']
       ..moods.addAll(

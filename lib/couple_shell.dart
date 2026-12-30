@@ -94,16 +94,18 @@ class CoupleShell extends StatefulWidget {
 
 class _CoupleShellState extends State<CoupleShell> {
   static const _tabs = [
-    ('Início', Icons.favorite_border),
+    ('Início', Icons.home_outlined),
     ('Calendário', Icons.calendar_month_outlined),
     ('Perguntas', Icons.forum_outlined),
     ('Memórias', Icons.photo_album_outlined),
-    ('Nós', Icons.people_outline),
+    ('Nós', Icons.favorite_border),
   ];
   int tab = 0;
   String? theme;
   String query = '';
   bool history = false;
+  bool showQuestionLibrary = false;
+  bool showPartnerGifts = false;
   late DateTime selectedDay;
   late DateTime month;
 
@@ -118,7 +120,10 @@ class _CoupleShellState extends State<CoupleShell> {
     month = DateTime(now.year, now.month);
   }
 
-  void go(int value) => setState(() => tab = value);
+  void go(int value) => setState(() {
+    tab = value;
+    if (value == 4) openKind = null;
+  });
 
   Widget page(List<Widget> children) => Center(
     child: ConstrainedBox(
@@ -136,9 +141,34 @@ class _CoupleShellState extends State<CoupleShell> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(tab == 0 ? 'Miau Couple' : _tabs[tab].$1),
+        toolbarHeight: MediaQuery.textScalerOf(context).scale(14) > 20
+            ? 88
+            : 72,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text.rich(
+                TextSpan(
+                  text: 'Miau ',
+                  children: [
+                    TextSpan(
+                      text: 'Couple',
+                      style: TextStyle(color: colors.primary),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Text(
+              'Nosso cantinho',
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ],
+        ),
         actions: [
-          IconButton(
+          IconButton.outlined(
             tooltip: data.dark ? 'Ativar tema claro' : 'Ativar tema escuro',
             onPressed: widget.saving
                 ? null
@@ -150,7 +180,7 @@ class _CoupleShellState extends State<CoupleShell> {
           Tooltip(
             message: 'Bloquear cantinho',
             excludeFromSemantics: true,
-            child: IconButton(
+            child: IconButton.outlined(
               onPressed: widget.lock,
               icon: const Icon(
                 Icons.lock_outline,
@@ -241,8 +271,37 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
+  Widget responsivePair(Widget first, Widget second) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < 250 ||
+          MediaQuery.textScalerOf(context).scale(14) > 20) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [first, const SizedBox(height: 8), second],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: first),
+          const SizedBox(width: 8),
+          Expanded(child: second),
+        ],
+      );
+    },
+  );
+
+  String get dailyKey => '${dayKey(now)}:${data.daily(now).id}';
+
+  bool dailyAnswered(Question q) => data.answers.any(
+    (answer) =>
+        answer.questionId == q.id &&
+        dayKey(DateTime.parse(answer.when).toLocal()) == dayKey(now),
+  );
+
   Widget home() {
     final start = data.start;
+    final wedding = data.wedding;
     final mood = data.moods[dayKey(now)];
     final daily = data.daily(now);
     return page([
@@ -277,70 +336,132 @@ class _CoupleShellState extends State<CoupleShell> {
                         onPressed: pickStart,
                         child: const Text('Definir data de início'),
                       ),
+                    if (data.mode == RelationshipMode.marriage)
+                      if (wedding != null)
+                        Text(
+                          daysTogether(wedding, now) == 1
+                              ? '1 dia de casamento'
+                              : '${daysTogether(wedding, now)} dias de casamento',
+                        )
+                      else
+                        TextButton(
+                          onPressed: pickWedding,
+                          child: const Text('Definir data de casamento'),
+                        ),
+                    const SizedBox(height: 4),
+                    const Text('Uma história que é só de vocês.'),
                   ],
                 ),
               ),
-              Cats(data.cats, width: math.min(144, constraints.maxWidth * .41)),
+              Cats(data.cats, width: math.min(144, constraints.maxWidth * .37)),
             ],
           ),
         ),
       ),
-      const Section('Como você está hoje?'),
-      Panel(
-        color: colors.secondaryContainer,
-        child: ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: mood == null
+      const Section('Como estamos hoje?'),
+      responsivePair(
+        moodCard(
+          label: 'Você',
+          title: mood?.label ?? 'Registrar humor',
+          detail: 'Alterar humor',
+          icon: mood == null
               ? const Icon(Icons.sentiment_satisfied_alt)
               : moodIcon(mood),
-          title: Text(mood?.label ?? 'Registrar humor'),
-          subtitle: mood == null ? null : const Text('Seu registro de hoje'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: selectMood,
+          action: selectMood,
+        ),
+        moodCard(
+          label: 'Meu par',
+          title: 'Indisponível',
+          detail: 'Modo individual',
+          icon: const Icon(Icons.phonelink_off),
+          partner: true,
         ),
       ),
       const Section('Pergunta do dia'),
       Panel(
         color: colors.primaryContainer,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(daily.theme, style: TextStyle(color: colors.onSurfaceVariant)),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Chip(
+                label: Text(
+                  dailyAnswered(daily)
+                      ? 'Respondida'
+                      : data.skippedDailyKey == dailyKey
+                      ? 'Pausada'
+                      : 'Em aberto',
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
             const SizedBox(height: 6),
             Text(daily.text, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 10),
             FilledButton(
-              onPressed: () => answer(daily),
-              child: const Text('Responder'),
+              onPressed: () => setState(() {
+                tab = 2;
+                showQuestionLibrary = false;
+                history = false;
+              }),
+              child: Text(dailyAnswered(daily) ? 'Ver pergunta' : 'Responder'),
             ),
           ],
         ),
       ),
       const Section('Nosso cantinho'),
-      Panel(
-        child: Column(
-          children: [
-            shortcut(
-              'Calendário privado',
-              Icons.calendar_month_outlined,
-              () => go(1),
-            ),
-            shortcut('Memórias', Icons.photo_album_outlined, () => go(3)),
-            shortcut(
-              'Planos e listas',
-              Icons.checklist,
-              () => openEntries(ItemKind.goal, includeLists: true),
-            ),
-            shortcut(
-              'Presentes desejados',
-              Icons.card_giftcard_outlined,
-              () => openEntries(ItemKind.gift),
-            ),
-          ],
+      responsivePair(
+        shortcutCard(
+          'Planos e listas',
+          Icons.checklist,
+          () => openEntries(ItemKind.goal, includeLists: true),
+        ),
+        shortcutCard(
+          'Presentes desejados',
+          Icons.card_giftcard_outlined,
+          () => openEntries(ItemKind.gift),
         ),
       ),
     ]);
   }
+
+  Widget moodCard({
+    required String label,
+    required String title,
+    required String detail,
+    required Widget icon,
+    VoidCallback? action,
+    bool partner = false,
+  }) => Panel(
+    color: partner ? colors.secondaryContainer : colors.primaryContainer,
+    child: InkWell(
+      onTap: action,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          icon,
+          const SizedBox(height: 4),
+          Text(label, style: Theme.of(context).textTheme.labelMedium),
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          Text(detail, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ),
+    ),
+  );
+
+  Widget shortcutCard(String label, IconData icon, VoidCallback open) => Panel(
+    child: InkWell(
+      onTap: open,
+      child: Row(
+        children: [
+          Icon(icon, color: colors.primary),
+          const SizedBox(width: 8),
+          Expanded(child: Text(label)),
+        ],
+      ),
+    ),
+  );
 
   Widget shortcut(String label, IconData icon, VoidCallback open) => ListTile(
     contentPadding: EdgeInsets.zero,
@@ -392,17 +513,49 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Future<void> pickStart() async {
-    final first = DateTime(1900);
-    final today = now;
+    final today = DateUtils.dateOnly(now);
+    final wedding = data.wedding;
+    final limit = wedding == null ? today : DateTime.parse(wedding);
+    final latest = limit.isAfter(today) ? today : limit;
+    final stored = data.start == null ? latest : DateTime.parse(data.start!);
     final date = await showDatePicker(
       context: context,
-      initialDate: data.start == null ? today : DateTime.parse(data.start!),
-      firstDate: first,
-      lastDate: today,
+      initialDate: stored.isAfter(latest) ? latest : stored,
+      firstDate: DateTime(1900),
+      lastDate: latest,
       helpText: 'Desde quando vocês estão juntos?',
     );
-    if (date != null && mounted)
+    if (date != null && mounted &&
+        validRelationshipDates(dayKey(date), data.wedding, now)) {
       await widget.save((d) => d.start = dayKey(date));
+    }
+  }
+
+  Future<void> pickWedding() async {
+    final start = data.start;
+    if (start == null) {
+      widget.notify('Defina primeiro a data em que ficaram juntos.');
+      return;
+    }
+    final today = DateUtils.dateOnly(now);
+    final first = DateTime.parse(start);
+    if (first.isAfter(today)) {
+      widget.notify('Confira a data do aparelho e a data de início.');
+      return;
+    }
+    final stored = data.wedding == null ? today : DateTime.parse(data.wedding!);
+    final initial = stored.isAfter(today) ? today : (stored.isBefore(first) ? first : stored);
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: first,
+      lastDate: today,
+      helpText: 'Em que data vocês se casaram?',
+    );
+    if (date != null && mounted &&
+        validRelationshipDates(data.start, dayKey(date), now)) {
+      await widget.save((d) => d.wedding = dayKey(date));
+    }
   }
 
   Widget calendar() {
@@ -413,9 +566,10 @@ class _CoupleShellState extends State<CoupleShell> {
     final days = DateUtils.getDaysInMonth(month.year, month.month);
     final dateKey = dayKey(selectedDay);
     final registered = data.intimateDays.contains(dateKey);
-    final visibleRecords = data.intimateDays
-        .where((date) => date.startsWith(dayKey(month).substring(0, 7)))
-        .length;
+    final monthRecords = data.intimateDays.where(
+      (date) => date.startsWith(dayKey(month).substring(0, 7)),
+    ).toList()..sort();
+    final visibleRecords = monthRecords.length;
     return page([
       const Text(
         'Calendário privado',
@@ -430,6 +584,10 @@ class _CoupleShellState extends State<CoupleShell> {
         'Seu registro de intimidade. Os dias marcados ficam neste aparelho.',
       ),
       const SizedBox(height: 14),
+      Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
       Row(
         children: [
           IconButton(
@@ -531,10 +689,7 @@ class _CoupleShellState extends State<CoupleShell> {
         },
       ),
       const SizedBox(height: 10),
-      Panel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+      const Divider(),
             Text(
               locale.formatFullDate(selectedDay),
               style: Theme.of(context).textTheme.titleMedium,
@@ -572,17 +727,35 @@ class _CoupleShellState extends State<CoupleShell> {
                 ),
               ],
             ),
+      const SizedBox(height: 10),
+      responsivePair(
+        metricCard(
+          '$visibleRecords',
+          visibleRecords == 1 ? 'dia registrado no mês' : 'dias registrados no mês',
+        ),
+        metricCard(
+          monthRecords.isEmpty
+              ? 'Nenhum'
+              : locale.formatShortDate(DateTime.parse(monthRecords.last)),
+          'Último registro no mês',
+        ),
+      ),
           ],
         ),
       ),
-      const SizedBox(height: 10),
-      Text(
-        visibleRecords == 1
-            ? '1 dia registrado neste mês'
-            : '$visibleRecords dias registrados neste mês',
-      ),
     ]);
   }
+
+  Widget metricCard(String value, String label) => Panel(
+    color: colors.secondaryContainer,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(value, style: Theme.of(context).textTheme.titleMedium),
+        Text(label, style: Theme.of(context).textTheme.bodySmall),
+      ],
+    ),
+  );
 
   Future<void> selectCalendarDate() async {
     final choice = await showDatePicker(
@@ -599,7 +772,78 @@ class _CoupleShellState extends State<CoupleShell> {
       });
   }
 
+  Widget dailyQuestionPage() {
+    final daily = data.daily(now);
+    final skipped = data.skippedDailyKey == dailyKey;
+    final answered = dailyAnswered(daily);
+    return page([
+      const Section('Perguntas a dois'),
+      const Text('Respostas ficam neste aparelho.'),
+      const SizedBox(height: 12),
+      Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(daily.theme, style: Theme.of(context).textTheme.labelMedium),
+            const SizedBox(height: 8),
+            Text(daily.text, style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 10),
+            if (answered) const Text('Respondida hoje.'),
+            if (skipped && !answered) const Text('Pergunta pausada por hoje.'),
+            if (!answered && !skipped) ...[
+              const Text('Escolha uma opção ou escreva sua resposta.'),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () => answer(daily, initial: 'Quero conversar pessoalmente.'),
+                child: const Text('Quero conversar pessoalmente'),
+              ),
+              OutlinedButton(
+                onPressed: () => answer(daily, initial: 'Ainda não sei.'),
+                child: const Text('Ainda não sei'),
+              ),
+            ],
+            FilledButton(
+              onPressed: () => answer(daily),
+              child: Text(answered ? 'Escrever outra resposta' : 'Escrever resposta'),
+            ),
+            if (!answered && !skipped)
+              TextButton(
+                onPressed: widget.saving
+                    ? null
+                    : () => widget.save((d) => d.skippedDailyKey = dailyKey),
+                child: const Text('Pular pergunta'),
+              ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
+      responsivePair(
+        OutlinedButton(
+          onPressed: () => setState(() {
+            showQuestionLibrary = true;
+            history = false;
+          }),
+          child: const Text('100 perguntas'),
+        ),
+        OutlinedButton(
+          onPressed: createQuestion,
+          child: const Text('Criar pergunta'),
+        ),
+      ),
+      const Section('Minhas respostas'),
+      TextButton(
+        onPressed: () => setState(() {
+          showQuestionLibrary = true;
+          history = true;
+        }),
+        child: const Text('Meu histórico'),
+      ),
+      const Text('A revelação conjunta está indisponível no modo individual.'),
+    ]);
+  }
+
   Widget questions() {
+    if (!showQuestionLibrary) return dailyQuestionPage();
     final results = searchQuestions(
       [...builtInQuestions, ...data.customQuestions],
       query: query,
@@ -616,6 +860,11 @@ class _CoupleShellState extends State<CoupleShell> {
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
               sliver: SliverList.list(
                 children: [
+                  TextButton.icon(
+                    onPressed: () => setState(() => showQuestionLibrary = false),
+                    icon: const Icon(Icons.arrow_back),
+                    label: const Text('Pergunta do dia'),
+                  ),
                   Wrap(
                     spacing: 8,
                     children: [
@@ -751,9 +1000,10 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
-  Future<void> answer(Question q) async {
+  Future<void> answer(Question q, {String initial = ''}) async {
     await edit(
       heading: 'Responder pergunta',
+      initial: initial,
       introduction: q.text,
       label: 'Sua resposta',
       limit: 4000,
@@ -773,11 +1023,13 @@ class _CoupleShellState extends State<CoupleShell> {
     tab = 4;
     openKind = kind;
     showLists = includeLists;
+    showPartnerGifts = false;
   });
 
   Widget relationship() {
     final localizations = MaterialLocalizations.of(context);
     final start = data.start;
+    final wedding = data.wedding;
     final planDates =
         data.entries
             .where(
@@ -801,32 +1053,71 @@ class _CoupleShellState extends State<CoupleShell> {
           ),
         ),
         const SizedBox(height: 5),
-        entryGroup(shown),
-        if (showLists) ...[
-          const SizedBox(height: 16),
-          entryGroup(ItemKind.list),
-        ],
+        if (shown == ItemKind.gift) ...[
+          responsivePair(
+            ChoiceChip(
+              label: const Text('Meus desejos'),
+              selected: !showPartnerGifts,
+              onSelected: (_) => setState(() => showPartnerGifts = false),
+            ),
+            ChoiceChip(
+              label: const Text('Meu par'),
+              selected: showPartnerGifts,
+              onSelected: (_) => setState(() => showPartnerGifts = true),
+            ),
+          ),
+          if (showPartnerGifts)
+            const Panel(
+              child: Text('A lista do seu par está indisponível no modo individual.'),
+            )
+          else
+            entryGroup(shown),
+        ] else
+          entryGroup(shown),
+        if (showLists)
+          for (final category in ListCategory.values) ...[
+            const SizedBox(height: 16),
+            entryGroup(ItemKind.list, category: category),
+          ],
       ]);
     }
     return page([
+      const Section('Nós dois'),
+      const Text('Seu cantinho, neste aparelho.'),
       const Section('Nosso relacionamento'),
       Panel(
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final mode in RelationshipMode.values)
-                  ChoiceChip(
-                    label: Text(mode.label),
-                    selected: data.mode == mode,
-                    onSelected: widget.saving
-                        ? null
-                        : (_) => widget.save((d) => d.mode = mode),
-                  ),
-              ],
+            responsivePair(
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: data.mode == RelationshipMode.dating
+                      ? colors.primaryContainer : null,
+                ),
+                onPressed: widget.saving
+                    ? null
+                    : () => widget.save((d) => d.mode = RelationshipMode.dating),
+                child: Semantics(
+                  selected: data.mode == RelationshipMode.dating,
+                  child: const Text('Namoro'),
+                ),
+              ),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: data.mode == RelationshipMode.marriage
+                      ? colors.primaryContainer : null,
+                ),
+                onPressed: widget.saving
+                    ? null
+                    : () => widget.save((d) => d.mode = RelationshipMode.marriage),
+                child: Semantics(
+                  selected: data.mode == RelationshipMode.marriage,
+                  child: const Text('Casamento'),
+                ),
+              ),
             ),
+            const SizedBox(height: 8),
             Text(data.mode.description),
             const SizedBox(height: 10),
             OutlinedButton.icon(
@@ -838,25 +1129,51 @@ class _CoupleShellState extends State<CoupleShell> {
                     : 'Juntos desde ${localizations.formatCompactDate(DateTime.parse(start))}',
               ),
             ),
-            TextButton(
+            if (data.mode == RelationshipMode.marriage)
+              OutlinedButton.icon(
+                onPressed: pickWedding,
+                icon: const Icon(Icons.favorite_border),
+                label: Text(
+                  wedding == null
+                      ? 'Definir data de casamento'
+                      : 'Casados desde ${localizations.formatCompactDate(DateTime.parse(wedding))}',
+                ),
+              ),
+            FilledButton.tonal(
               onPressed: chooseCats,
               child: const Text('Personalizar gatinhos'),
             ),
           ],
         ),
       ),
-      const Section('Planos e listas'),
+      const Section('Planos a dois'),
+      if (planDates.isNotEmpty)
+        Panel(
+          child: Row(
+            children: [
+              Text(
+                '${DateTime.parse('${planDates.first.date}T00:00:00Z').difference(DateTime.parse('${dayKey(now)}T00:00:00Z')).inDays}',
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(color: colors.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('dias para nossa próxima data'),
+                    Text('${localizations.formatShortDate(DateTime.parse(planDates.first.date))} · ${planDates.first.title}'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        )
+      else
+        const Panel(child: Text('Nenhuma data planejada.')),
+      const Section('Nossas listas'),
       Panel(
         child: Column(
           children: [
-            if (planDates.isNotEmpty)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  'Próxima data · ${localizations.formatShortDate(DateTime.parse(planDates.first.date))}',
-                ),
-                subtitle: Text(planDates.first.title),
-              ),
             shortcut(
               'Metas e listas',
               Icons.checklist,
@@ -901,23 +1218,28 @@ class _CoupleShellState extends State<CoupleShell> {
     ]);
   }
 
-  Widget entryGroup(ItemKind kind) {
-    final entries = data.entries.where((e) => e.kind == kind).toList().reversed;
+  Widget entryGroup(ItemKind kind, {ListCategory? category}) {
+    final entries = data.entries.where(
+      (e) => e.kind == kind && (category == null || e.category == category),
+    ).toList().reversed;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Section(kind.label),
+        Section(category?.label ?? (kind == ItemKind.goal ? 'Metas em comum' : kind.label)),
+        if (kind == ItemKind.memory)
+          const Text('Pequenas lembranças e datas que merecem ser guardadas.'),
         if (kind == ItemKind.gift)
           const Text(
             'Sua lista fica neste aparelho. A lista do seu par está indisponível.',
           ),
         if (entries.isEmpty) const Text('Nenhum registro por enquanto.'),
         const SizedBox(height: 8),
-        FilledButton.tonalIcon(
-          onPressed: () => editEntry(kind),
-          icon: const Icon(Icons.add),
-          label: Text('Adicionar ${kind.singular}'),
-        ),
+        if (kind != ItemKind.memory)
+          FilledButton.tonalIcon(
+            onPressed: () => editEntry(kind, category: category),
+            icon: const Icon(Icons.add),
+            label: Text('Adicionar ${kind.singular}'),
+          ),
         for (final entry in entries)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -925,6 +1247,15 @@ class _CoupleShellState extends State<CoupleShell> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (kind == ItemKind.memory)
+                    Container(
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: colors.secondaryContainer,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Center(child: Cats(data.cats, width: 140)),
+                    ),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -946,6 +1277,7 @@ class _CoupleShellState extends State<CoupleShell> {
                                       entry.note,
                                       entry.date,
                                       done: checked ?? false,
+                                      category: entry.category,
                                     );
                                 }),
                         ),
@@ -962,7 +1294,7 @@ class _CoupleShellState extends State<CoupleShell> {
                         tooltip: 'Opções de ${entry.title}',
                         onSelected: (value) async {
                           if (value == 'edit') {
-                            await editEntry(kind, entry);
+                            await editEntry(kind, entry: entry);
                           } else if (await confirm('Remover este registro?') &&
                               mounted) {
                             await widget.save(
@@ -993,11 +1325,23 @@ class _CoupleShellState extends State<CoupleShell> {
               ),
             ),
           ),
+        if (kind == ItemKind.memory)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => editEntry(kind),
+                icon: const Icon(Icons.add),
+                label: const Text('Adicionar memória'),
+              ),
+            ),
+          ),
       ],
     );
   }
 
-  Future<void> editEntry(ItemKind kind, [Entry? entry]) async {
+  Future<void> editEntry(ItemKind kind, {Entry? entry, ListCategory? category}) async {
     await edit(
       heading: '${entry == null ? 'Adicionar' : 'Editar'} ${kind.singular}',
       label: kind == ItemKind.gift ? 'Presente desejado' : 'Título',
@@ -1015,6 +1359,7 @@ class _CoupleShellState extends State<CoupleShell> {
           note,
           date,
           done: entry?.done ?? false,
+          category: entry?.category ?? category ?? ListCategory.general,
         );
         final index = d.entries.indexWhere((e) => e.id == item.id);
         if (index == -1) {
@@ -1036,6 +1381,8 @@ class _CoupleShellState extends State<CoupleShell> {
           shrinkWrap: true,
           children: [
             const Section('Nossos gatinhos'),
+            Center(child: Cats(data.cats, width: 168)),
+            const Text('Escolham cores que combinem com vocês.'),
             for (final choice in _catChoices.entries)
               ListTile(
                 leading: Cats(choice.key, width: 64),

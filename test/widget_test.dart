@@ -13,10 +13,16 @@ class TestVault implements Vault {
   bool failSave = false;
   bool offline = false;
   int saveAttempts = 0;
+  int unlockAttempts = 0;
+  bool cancelUnlock = false;
   int exportCount = 0;
 
   @override
   Future<String?> unlock() async {
+    unlockAttempts++;
+    if (cancelUnlock) {
+      throw PlatformException(code: 'CANCELLED', message: 'Desbloqueio cancelado.');
+    }
     open = true;
     return raw;
   }
@@ -72,7 +78,8 @@ Future<void> revealQuestionHeader(WidgetTester tester, Finder control) async {
 Future<void> enter(WidgetTester tester, TestVault vault) async {
   await tester.pumpWidget(MiauCouple(vault: vault, clock: () => date));
   await tester.pumpAndSettle();
-  await tap(tester, find.text('Desbloquear'));
+  expect(vault.open, isTrue);
+  expect(find.text('Desbloquear'), findsNothing);
 }
 
 void screen(WidgetTester tester, Size size, {double textScale = 1}) {
@@ -120,6 +127,9 @@ void main() {
       final vault = TestVault()..offline = true;
       await enter(tester, vault);
       await tap(tester, find.bySemanticsLabel('Perguntas'));
+      final library = find.text('100 perguntas');
+      await tester.scrollUntilVisible(library, 200);
+      await tap(tester, library);
       await tap(tester, find.text('Criar pergunta'));
       await tester.enterText(
         find.byType(TextField).last,
@@ -158,6 +168,8 @@ void main() {
       await tester.pumpAndSettle();
       await enter(tester, vault);
       await tap(tester, find.bySemanticsLabel('Perguntas'));
+      await tester.scrollUntilVisible(find.text('100 perguntas'), 200);
+      await tap(tester, find.text('100 perguntas'));
       await revealQuestionHeader(tester, history);
       await tap(tester, history);
       expect(find.text('A foto da fixture.'), findsOneWidget);
@@ -193,12 +205,62 @@ void main() {
       expect(vault.open, isFalse);
       expect(find.text('Código da cópia'), findsNothing);
       expect(recoveryCode, findsNothing);
+      vault.cancelUnlock = true;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
+      expect(vault.unlockAttempts, 2);
       expect(find.text('Desbloquear').hitTestable(), findsOneWidget);
       expect(find.text('Código da cópia'), findsNothing);
       expect(recoveryCode, findsNothing);
       expect(vault.open, isFalse);
     },
   );
+  testWidgets('initial automatic unlock only once; manual retry after cancel', (
+    tester,
+  ) async {
+    screen(tester, const Size(320, 711), textScale: 2);
+    final vault = TestVault()..cancelUnlock = true;
+    await tester.pumpWidget(MiauCouple(vault: vault, clock: () => date));
+    await tester.pumpAndSettle();
+    expect(vault.unlockAttempts, 1);
+    expect(vault.open, isFalse);
+    expect(find.text('Desbloquear'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(vault.unlockAttempts, 1);
+    vault.cancelUnlock = false;
+    await tap(tester, find.text('Desbloquear'));
+    expect(vault.unlockAttempts, 2);
+    expect(vault.open, isTrue);
+    await tester.scrollUntilVisible(find.text('Planos e listas'), 250);
+    expect(find.text('Planos e listas'), findsOneWidget);
+    expect(find.text('Calendário privado'), findsNothing);
+    await tap(tester, find.byTooltip('Bloquear cantinho'));
+    expect(vault.open, isFalse);
+    expect(vault.unlockAttempts, 2);
+    expect(find.text('Desbloquear'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('married mode keeps separate real dates', (tester) async {
+    screen(tester, const Size(360, 800));
+    final vault = TestVault()
+      ..raw = (CoupleData()
+        ..mode = RelationshipMode.marriage
+        ..start = '2026-12-25'
+        ..wedding = '2026-12-28').encode();
+    await enter(tester, vault);
+    expect(find.text('4'), findsOneWidget);
+    expect(find.text('1 dia de casamento'), findsOneWidget);
+    await tap(tester, find.bySemanticsLabel('Nós'));
+    expect(find.text('Juntos desde 25/12/2026'), findsOneWidget);
+    expect(find.text('Casados desde 28/12/2026'), findsOneWidget);
+    await tap(tester, find.text('Namoro'));
+    final restored = CoupleData.decode(vault.raw!);
+    expect(restored.start, '2026-12-25');
+    expect(restored.wedding, '2026-12-28');
+    expect(find.text('Casados desde 28/12/2026'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

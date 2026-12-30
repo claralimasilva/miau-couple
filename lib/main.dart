@@ -85,6 +85,9 @@ class MiauCouple extends StatefulWidget {
 class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
   CoupleData? data;
   bool busy = false;
+  bool autoPrompted = false;
+  bool backgrounded = false;
+  bool locking = false;
   bool saving = false;
   bool dark = false;
   String? lockMessage;
@@ -95,6 +98,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    scheduleAutomaticUnlock();
   }
 
   @override
@@ -103,16 +107,39 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void scheduleAutomaticUnlock() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || autoPrompted || backgrounded || locking || data != null) {
+        return;
+      }
+      autoPrompted = true;
+      unlock();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if ((state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden) &&
-        data != null) {
-      lock();
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      backgrounded = true;
+      if (data != null) {
+        autoPrompted = false;
+        lock(fromBackground: true);
+      } else if (busy) {
+        // Never accept an unlock result delivered after the screen was hidden.
+        generation++;
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      backgrounded = false;
+      scheduleAutomaticUnlock();
     }
   }
 
-  Future<void> lock() async {
+  Future<void> lock({bool fromBackground = false}) async {
+    if (locking) return;
+    locking = true;
+    // An explicit lock must not immediately open the prompt again.
+    if (!fromBackground) autoPrompted = true;
     setState(() {
       generation++;
       messenger = GlobalKey<ScaffoldMessengerState>();
@@ -123,15 +150,24 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     try {
       await widget.vault.lock();
     } on PlatformException {
+      autoPrompted = true;
       if (mounted)
         setState(
           () => lockMessage = 'Feche o aplicativo para encerrar a sessão.',
         );
+    } finally {
+      locking = false;
+      if (mounted) setState(() {});
+      if (mounted && !backgrounded && !autoPrompted) {
+        scheduleAutomaticUnlock();
+      }
     }
   }
 
   Future<void> unlock() async {
-    if (busy) return;
+    if (busy || locking || backgrounded || data != null) return;
+    autoPrompted = true;
+    final revision = generation;
     setState(() {
       busy = true;
       lockMessage = null;
@@ -139,7 +175,10 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     try {
       final raw = await widget.vault.unlock();
       final opened = raw == null ? CoupleData() : CoupleData.decode(raw);
-      if (!mounted) return;
+      if (!mounted || backgrounded || revision != generation) {
+        await widget.vault.lock();
+        return;
+      }
       setState(() {
         generation++;
         messenger = GlobalKey<ScaffoldMessengerState>();
@@ -147,7 +186,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
         dark = opened.dark;
       });
     } on PlatformException catch (error) {
-      if (mounted)
+      if (mounted && !backgrounded && revision == generation)
         setState(
           () => lockMessage = error.message ?? 'Tente desbloquear novamente.',
         );
@@ -241,7 +280,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
                         ),
                         const SizedBox(height: 18),
                         FilledButton.icon(
-                          onPressed: busy ? null : unlock,
+                          onPressed: busy || locking ? null : unlock,
                           icon: const Icon(Icons.lock_open_outlined),
                           label: Text(busy ? 'Desbloqueando…' : 'Desbloquear'),
                         ),
