@@ -35,7 +35,7 @@ import javax.net.ssl.SSLSocket;
 import javax.security.auth.x500.X500Principal;
 
 /** One foreground Wi-Fi session. No discovery, relay, background job or public endpoint. */
-final class LanSession {
+final class LanSession implements SharedBridge.Session {
     private static final String KEY = "miau-couple-lan-identity-v1";
     private static final long INVITE_MS = 120_000;
     private LanPairing.Protocol activeProtocol = LanPairing.Protocol.LEGACY;
@@ -172,7 +172,16 @@ final class LanSession {
     }
 
     synchronized void confirm(String expectedProof) throws IOException {
+        confirm(expectedProof, LanPairing.Protocol.LEGACY);
+    }
+
+    @Override public synchronized void confirmShared(String expectedProof) throws IOException {
+        confirm(expectedProof, LanPairing.Protocol.SHARED);
+    }
+
+    private void confirm(String expectedProof, LanPairing.Protocol protocol) throws IOException {
         requireAccess();
+        if (activeProtocol != protocol) throw new IOException("Changed connection protocol");
         if (!phase.equals("confirm") || confirmation == null || code.isEmpty())
             throw new IllegalStateException("No confirmation");
         // The exact token and code rendered by Flutter identify this local attempt.
@@ -187,7 +196,7 @@ final class LanSession {
 
     // Reserved for the future explicit v2 UI. The existing MethodChannel
     // never invokes these methods, so a legacy UI cannot silently enable v2.
-    synchronized void inviteShared() throws Exception {
+    @Override public synchronized void inviteShared() throws Exception {
         invite(LanPairing.Protocol.SHARED);
     }
 
@@ -205,7 +214,7 @@ final class LanSession {
         connect(value, LanPairing.Protocol.LEGACY);
     }
 
-    synchronized void connectShared(String value) throws Exception {
+    @Override public synchronized void connectShared(String value) throws Exception {
         connect(value, LanPairing.Protocol.SHARED);
     }
 
@@ -383,14 +392,45 @@ final class LanSession {
         return journal;
     }
 
-    synchronized SharedJournal sharedProjection() throws Exception {
+    @Override public synchronized SharedBridge.Connection sharedConnection() throws Exception {
+        requireAccess();
+        LanState state = vault.readLan();
+        boolean orphan = !state.sharedRequired() && vault.hasSharedArtifact();
+        return new SharedBridge.Connection(phase, message, qr, matrix, code,
+            confirmation == null ? "" : confirmation.display().token(),
+            activeProtocol == LanPairing.Protocol.SHARED,
+            orphan ? "ORPHAN" : state.sharedPhase().name(),
+            state.epoch(), state.pin(), state.sharedReady() && !orphan);
+    }
+
+    @Override public synchronized void cancelShared() throws Exception {
+        requireAccess();
+        if (activeProtocol != LanPairing.Protocol.SHARED) {
+            if (phase.equals("offline") || phase.equals("error")) return;
+            throw new IOException("Wrong connection protocol");
+        }
+        stop();
+    }
+
+    @Override public synchronized void forgetShared(String epoch, String peer) throws Exception {
+        requireAccess();
+        LanState state = vault.readLan();
+        if (!state.epoch().equals(epoch) || !state.pin().equals(peer))
+            throw new IOException("Shared pair changed");
+        forget(); // same durable RETIRING state machine, including pending recovery
+    }
+
+    @Override public synchronized SharedJournal sharedProjection() throws Exception {
         return localShared();
     }
 
-    synchronized void allowShared(String epoch, String peer, SharedJournal.Category category,
-                                  boolean enabled) throws Exception {
+    @Override public synchronized void allowSharedCategories(String epoch, String peer,
+            Map<SharedJournal.Category, Boolean> selection) throws Exception {
+        if (selection.isEmpty() || selection.size() > SharedJournal.Category.values().length)
+            throw new IOException("Invalid consent selection");
         SharedJournal before = localShared(epoch, peer);
-        SharedJournal next = before.allow(category, enabled);
+        SharedJournal next = before;
+        for (var e : selection.entrySet()) next = next.allow(e.getKey(), e.getValue());
         if (next == before) return;
         // Close the connection before changing grant generations. A data frame
         // already received by the other person cannot be recalled.
@@ -398,7 +438,7 @@ final class LanSession {
         vault.saveShared(next, before.own());
     }
 
-    synchronized void allowSharedAnswer(String epoch, String peer, String authorScope, String stableId,
+    @Override public synchronized void allowSharedAnswer(String epoch, String peer, String authorScope, String stableId,
                                         String displayedPrompt, boolean enabled) throws Exception {
         SharedJournal before = localShared(epoch, peer);
         String reference = SharedJournal.answerSubject(authorScope, stableId, displayedPrompt);
@@ -410,14 +450,14 @@ final class LanSession {
 
     // No generic snapshot or bulk history API. Exactly one explicitly selected
     // local item; the future UI has to verify the record/owner and prompt itself.
-    synchronized void queueShared(String epoch, String peer, String id, SharedJournal.Category category,
+    @Override public synchronized void queueShared(String epoch, String peer, String id, SharedJournal.Category category,
                                   String subject, boolean deleted, java.util.List<String> fields) throws Exception {
         if (category == SharedJournal.Category.ANSWER) throw new IOException("Use exact answer method");
         SharedJournal before = localShared(epoch, peer);
         vault.saveShared(before.queue(id, category, subject, deleted, fields), before.own());
     }
 
-    synchronized void queueSharedAnswer(String epoch, String peer, String id, String authorScope,
+    @Override public synchronized void queueSharedAnswer(String epoch, String peer, String id, String authorScope,
                                         String stableId, String displayedPrompt, String response,
                                         String when, boolean deleted) throws Exception {
         SharedJournal before = localShared(epoch, peer);

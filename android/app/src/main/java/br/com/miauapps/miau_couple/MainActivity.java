@@ -105,6 +105,20 @@ public class MainActivity extends FlutterActivity {
                 result.error("LAN", "Não foi possível concluir a ação. Confira o vínculo e tente novamente.", null);
             }
         });
+        // Reserved typed v2 surface, OFF until the complete Flutter UI and
+        // two-device Android QA are approved. No v2 method reads the vault
+        // while the feature is disabled (capabilities is non-sensitive).
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
+            "br.com.miauapps.miau_couple/shared-v2").setMethodCallHandler((call, result) -> {
+            try {
+                if (!call.method.equals("capabilities") &&
+                    (!SharedBridge.ENABLED || !vault.isUnlocked() || !lanForeground))
+                    throw new IllegalStateException("Shared channel unavailable");
+                result.success(SharedBridge.dispatch(SharedBridge.ENABLED, call.method, call.arguments(), lan));
+            } catch (Exception failure) {
+                result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
+            }
+        });
         engine.getPlatformViewsController().getRegistry().registerViewFactory(
             "miau-couple/qr-camera", new PlatformViewFactory(StandardMessageCodec.INSTANCE) {
                 @Override public PlatformView create(Context context, int id, Object args) {
