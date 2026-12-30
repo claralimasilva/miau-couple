@@ -190,7 +190,11 @@ void main(){
       final calls=<Object?>[];
       var phase='offline';
       messenger.setMockMethodCallHandler(SystemChannels.platform_views,
-        (call)async=>call.method=='create'?1:null);
+        (call)async{
+          if(call.method=='create')return 1;
+          if(call.method=='resize')return {'width':call.arguments['width'],'height':call.arguments['height']};
+          return null;
+        });
       addTearDown(()=>messenger.setMockMethodCallHandler(SystemChannels.platform_views,null));
       messenger.setMockMethodCallHandler(channel,(call)async{
         if(call.method=='capabilities')return capability(true);
