@@ -23,6 +23,7 @@ final class BackgroundAtomicInbox {
         this.scope = scope;
         this.sender = sender;
     }
+    X509Certificate sender() { return sender; }
     private boolean artifact() {
         File base = file.getBaseFile();
         return base.exists() || new File(base.getPath()+".bak").exists() ||

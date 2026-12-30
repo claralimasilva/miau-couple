@@ -33,6 +33,16 @@ public class MainActivity extends FlutterActivity {
     private VaultStorage vault;
     private LanSession lan;
     private boolean lanForeground;
+    private final ExecutorService setup=Executors.newSingleThreadExecutor();
+    private MethodChannel.Result notificationPermission;
+    private final Runnable checkInbox=new Runnable(){
+        @Override public void run(){
+            if(!lanForeground||isDestroyed())return;
+            if(vault.isUnlocked()&&BackgroundService.active!=null)
+                disk.execute(()->lan.importBackground());
+            getWindow().getDecorView().postDelayed(this,10000);
+        }
+    };
     private CoupleQrView scanner;
     private int scannerId = -1;
     private String scannedQr;
@@ -122,6 +132,41 @@ public class MainActivity extends FlutterActivity {
                 result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
             }
         });
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)new MethodChannel(
+            engine.getDartExecutor().getBinaryMessenger(),"br.com.miauapps.miau_couple/background")
+            .setMethodCallHandler((call,result)->{
+                try{
+                    if(!vault.isUnlocked()||!lanForeground)throw new IOException("Locked");
+                    String epoch=call.argument("epoch"),peer=call.argument("peer");
+                    String status=lan.backgroundStatus(epoch,peer,call.method.equals("stop"));
+                    switch(call.method){
+                        case "status","stop" -> result.success(status);
+                        case "permission" -> {
+                            if(android.os.Build.VERSION.SDK_INT>=33&&
+                               checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+                                if(notificationPermission!=null)throw new IOException("Pending");
+                                notificationPermission=result;
+                                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},5823);
+                            }else result.success(getSystemService(android.app.NotificationManager.class).areNotificationsEnabled());
+                        }
+                        case "start" -> {
+                            String host=call.argument("host");
+                            if(host==null||!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())
+                                throw new IOException("Permission required");
+                            long ticket=lan.startSetup(epoch,peer);
+                            setup.execute(()->{
+                                try{
+                                    lan.enroll(ticket,epoch,peer,host);
+                                    runOnUiThread(()->result.success(true));
+                                }catch(Exception failure){
+                                    runOnUiThread(()->result.error("SETUP","Confira a rede e abra a conexão nos dois aparelhos.",null));
+                                }
+                            });
+                        }
+                        default -> result.notImplemented();
+                    }
+                }catch(Exception failure){result.error("BACKGROUND","Sessão indisponível.",null);}
+            });
         engine.getPlatformViewsController().getRegistry().registerViewFactory(
             "miau-couple/qr-camera", new PlatformViewFactory(StandardMessageCodec.INSTANCE) {
                 @Override public PlatformView create(Context context, int id, Object args) {
@@ -163,6 +208,11 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if(request==5823&&notificationPermission!=null){
+            notificationPermission.success(results.length==1&&results[0]==PackageManager.PERMISSION_GRANTED);
+            notificationPermission=null;
+            return;
+        }
         if (request != SCAN_QR_PERMISSION || scanPermission == null) return;
         MethodChannel.Result pending = scanPermission;
         scanPermission = null;
@@ -208,7 +258,9 @@ public class MainActivity extends FlutterActivity {
                                 throw new IllegalStateException("Authentication unavailable");
                             }
                             String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
-                            if(BuildConfig.MIAU_COUPLE_SHARED_TEST)lan.maybeAutoReconnect();
+                            if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+                                disk.execute(()->{lan.importBackground();lan.maybeAutoReconnect();});
+                            }
                             result.success(opened);
                         } catch (Exception failure) {
                             lock();
@@ -309,10 +361,12 @@ public class MainActivity extends FlutterActivity {
         super.onResume();
         lanForeground = true;
         lan.foreground(true);
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)getWindow().getDecorView().post(checkInbox);
     }
 
     @Override
     protected void onPause() {
+        getWindow().getDecorView().removeCallbacks(checkInbox);
         lanForeground = false;
         lan.foreground(false);
         stopScanner();
@@ -335,6 +389,7 @@ public class MainActivity extends FlutterActivity {
             export = null;
         }
         lan.destroy();
+        setup.shutdownNow();
         disk.shutdown();
         super.onDestroy();
     }

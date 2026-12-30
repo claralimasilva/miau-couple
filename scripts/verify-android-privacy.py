@@ -73,6 +73,16 @@ def main():
     if args.local_pairing:
         required |= {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
                      "android.permission.CAMERA"}
+    services = [node for node in app.findall("service")
+                if node.get(ns + "name", "").endswith(".BackgroundService")]
+    require(len(services) == int(args.shared_test), "Unexpected background service profile")
+    if args.shared_test:
+        required |= {"android.permission.FOREGROUND_SERVICE", "android.permission.POST_NOTIFICATIONS",
+                     "android.permission.FOREGROUND_SERVICE_DATA_SYNC"}
+        service = services[0]
+        require(service.get(ns + "exported") == "false" and
+                service.get(ns + "foregroundServiceType") in ("dataSync", "1", "0x1", "0x00000001"),
+                "Invalid transport service")
     permissions = {node.get(ns + "name", "") for node in root
                    if node.tag in ("uses-permission", "uses-permission-sdk-23")}
     # AndroidX may emit an application-ID-scoped, signature-only receiver

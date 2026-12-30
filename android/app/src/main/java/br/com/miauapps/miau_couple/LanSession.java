@@ -58,10 +58,80 @@ final class LanSession implements SharedBridge.Session {
         this.vault = vault;
     }
 
+    private long setupTicket;
+    private boolean importPending,queuePending;
+
+    private void endBackground(){
+        setupTicket++;
+        BackgroundService.end(context);
+        queuePending=false;
+    }
+
+    private void saveShared(SharedJournal next,String own)throws Exception{
+        var s=BackgroundService.active;
+        if(next.reconnectPaused())endBackground();
+        if(s!=null)s.invalidate();
+        vault.saveShared(next,own);
+        if(s!=null&&s==BackgroundService.active){
+            try{
+                new BackgroundSync(context,vault,next,s.identity).prepare(s,next,null);
+                queuePending=false;
+            }catch(Exception failure){queuePending=true;}
+        }
+    }
+
+    synchronized String backgroundStatus(String epoch,String peer,boolean stop)throws Exception{
+        localShared(epoch,peer);
+        if(stop)endBackground();
+        if(importPending)return BackgroundService.active==null?"import":"onImport";
+        var s=BackgroundService.active;
+        if(s==null)return "off";
+        if(queuePending)return "pending";
+        if(s.listenerUnavailable)return "network";
+        if(s.offline)return "offline";
+        return "on";
+    }
+    synchronized long startSetup(String epoch,String peer)throws Exception{
+        if(localShared(epoch,peer).reconnectPaused()||BackgroundService.active!=null)
+            throw new IOException("Unavailable");
+        return ++setupTicket;
+    }
+    private synchronized SharedJournal checkSetup(long ticket,String epoch,String peer)throws Exception{
+        if(ticket!=setupTicket)throw new IOException("Setup canceled");
+        var journal=localShared(epoch,peer);
+        if(journal.reconnectPaused())throw new IOException("Paused");
+        return journal;
+    }
+    void enroll(long ticket,String epoch,String peer,String host)throws Exception{
+        var sync=new BackgroundSync(context,vault,checkSetup(ticket,epoch,peer),identity());
+        var session=sync.enroll(host,()->checkSetup(ticket,epoch,peer));
+        synchronized(this){
+            sync.prepare(session,checkSetup(ticket,epoch,peer),null);
+            queuePending=false;
+            BackgroundService.begin(context,session);
+        }
+    }
+
+    synchronized void importBackground(){
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||!foreground||!vault.isUnlocked())return;
+        try{
+            if(!vault.readLan().sharedReady())return;
+            var journal=localShared();
+            if(journal.reconnectPaused())return;
+            var sync=new BackgroundSync(context,vault,journal,identity());
+            sync.drain(new BackgroundImport.Journal(){
+                public void current(){requireAccess();}
+                public SharedJournal read()throws Exception{return localShared(journal.epoch(),journal.peer());}
+                public void commit(SharedJournal next)throws Exception{saveShared(next,journal.own());}
+            });
+            importPending=false;
+        }catch(Exception preserved){importPending=true;}
+    }
+
     synchronized void foreground(boolean value) {
         if(value&&!foreground){reconnectRetry.reset();reconcileNeeded=true;}
         foreground = value;
-        if (!value) stop();
+        if (!value) { setupTicket++; stop(); }
     }
 
     synchronized void stop() {
@@ -173,7 +243,9 @@ final class LanSession implements SharedBridge.Session {
         LanState previous = vault.readLan();
         String own = previous.sharedRequired() || vault.hasSharedArtifact()
                 ? LanTls.fingerprint(identity().certificate()) : "";
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)endBackground();
         vault.forgetPair(own);
+        vault.deleteBackground(previous.epoch());
         message = "Vínculo e dados recebidos removidos neste aparelho.";
     }
 
@@ -371,7 +443,7 @@ final class LanSession implements SharedBridge.Session {
                     SharedJournal before = vault.openShared(epoch, own, peer);
                     SharedExchange.Transition<T> candidate = edit.apply(before);
                     checkShared(generation, epoch, peer);
-                    if (candidate.next() != before) vault.saveShared(candidate.next(), own);
+                    if (candidate.next() != before) saveShared(candidate.next(), own);
                     // No receipt/result is returned before the exact durable state.
                     return candidate.result();
                 }
@@ -473,7 +545,7 @@ final class LanSession implements SharedBridge.Session {
                 stop();
                 reconnectRetry.restartIfActive();reconcileNeeded=true;
             }
-            vault.saveShared(recovery.next(),journal.own());
+            saveShared(recovery.next(),journal.own());
         }
         // Journal receipt is durable before removing the snapshot intent.
         // If this final save fails, replay will be exactly idempotent.
@@ -546,7 +618,7 @@ final class LanSession implements SharedBridge.Session {
         // Close the connection before changing grant generations. A data frame
         // already received by the other person cannot be recalled.
         stop();
-        vault.saveShared(next, before.own());
+        saveShared(next, before.own());
         reconnectRetry.restartIfActive();reconcileNeeded=true;maybeAutoReconnect();
     }
 
@@ -573,7 +645,7 @@ final class LanSession implements SharedBridge.Session {
         AutoSnapshot.verifyProfileSeed(seeds,new AutoSnapshot.CurrentProfile(name,mode,start,wedding));
         SharedJournal next=before.seedCurrentProfile(seeds);
         if(next!=before) {
-            vault.saveShared(next,before.own());
+            saveShared(next,before.own());
             maybeAutoReconnect();
         }
     }
@@ -584,7 +656,7 @@ final class LanSession implements SharedBridge.Session {
         SharedJournal next=before.selectAutoAnswers(expected,ownConsent,peerConsent,enabled);
         if(next==before)return;
         stop();
-        vault.saveShared(next,before.own());
+        saveShared(next,before.own());
         reconnectRetry.restartIfActive();reconcileNeeded=true;maybeAutoReconnect();
     }
 
@@ -595,7 +667,7 @@ final class LanSession implements SharedBridge.Session {
         SharedJournal next = before.allowRevealSelection(reference, enabled,localConsent,peerConsent,localRevision,peerRevision);
         if (next == before) return;
         stop();
-        vault.saveShared(next, before.own());
+        saveShared(next, before.own());
         reconnectRetry.restartIfActive();reconcileNeeded=true;maybeAutoReconnect();
     }
 
@@ -606,7 +678,7 @@ final class LanSession implements SharedBridge.Session {
             SharedJournal.Category category,String source,String subject) throws Exception {
         SharedJournal before=localShared(epoch,peer);
         var reserved=before.reserveSource(category,source,subject);
-        if (reserved.next()!=before) vault.saveShared(reserved.next(),before.own());
+        if (reserved.next()!=before) saveShared(reserved.next(),before.own());
         return reserved.binding();
     }
 
@@ -619,7 +691,7 @@ final class LanSession implements SharedBridge.Session {
             if(deleted&&category==SharedJournal.Category.ANSWER) {
                 stop();reconnectRetry.restartIfActive();reconcileNeeded=true;
             }
-            vault.saveShared(next,before.own());
+            saveShared(next,before.own());
             if(deleted&&category==SharedJournal.Category.ANSWER)maybeAutoReconnect();
         }
     }
@@ -628,7 +700,7 @@ final class LanSession implements SharedBridge.Session {
             String day,java.util.List<String> eligible,String digest) throws Exception {
         SharedJournal before=localShared(epoch,peer);
         var result=before.assignDaily(day,eligible,digest);
-        if (result.next()!=before) vault.saveShared(result.next(),before.own());
+        if (result.next()!=before) saveShared(result.next(),before.own());
         return result.assignment();
     }
 
@@ -638,7 +710,7 @@ final class LanSession implements SharedBridge.Session {
         SharedJournal next=before.pauseReconnect(paused);
         if(next==before)return;
         stop();
-        vault.saveShared(next,before.own());
+        saveShared(next,before.own());
         reconnectRetry.reset();reconcileNeeded=true;
         if(!paused)maybeAutoReconnect();
     }
@@ -652,7 +724,7 @@ final class LanSession implements SharedBridge.Session {
             SharedJournal before=localShared();
             if(!before.own().equals(own)||!before.peer().equals(peer))return;
             SharedJournal next=before.rememberReconnectHost(address.getHostAddress());
-            if(next!=before)vault.saveShared(next,own);
+            if(next!=before)saveShared(next,own);
             reconnectRetry.reset();reconcileNeeded=true;
         } catch(Exception unavailable) {
             // Endpoint is optional; already confirmed QR sharing remains valid.
@@ -761,7 +833,7 @@ final class LanSession implements SharedBridge.Session {
                         try {
                             SharedJournal journal=localShared(epoch,peer);
                             if(journal.own().equals(own)&&!journal.reconnectPaused())
-                                vault.saveShared(journal.pauseReconnect(true),own);
+                                saveShared(journal.pauseReconnect(true),own);
                         } catch(Exception ignored) { /* transient block remains */ }
                     } else {
                         message="Meu par está indisponível no Wi-Fi. O registro continua salvo.";
@@ -831,7 +903,7 @@ final class LanSession implements SharedBridge.Session {
             (X509Certificate) keyStore.getCertificate(KEY));
     }
 
-    private record Wifi(Network network, Inet4Address address, int prefix) {
+    record Wifi(Network network, Inet4Address address, int prefix) {
         boolean contains(InetAddress peer) {
             if (!(peer instanceof Inet4Address) || !privateIp(peer) || peer.equals(address)) return false;
             byte[] a = address.getAddress(), b = peer.getAddress();

@@ -37,6 +37,10 @@ android {
     buildToolsVersion = "36.0.0"
     ndkVersion = flutter.ndkVersion
 
+    if (sharedTest) {
+        sourceSets.getByName("release").manifest.srcFile("src/sharedTest/AndroidManifest.xml")
+    }
+
     buildFeatures {
         buildConfig = true
     }

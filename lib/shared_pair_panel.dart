@@ -62,6 +62,83 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   bool reading = false;
   String? error;
   int revision = 0;
+  static const background = MethodChannel('br.com.miauapps.miau_couple/background');
+  String? transport;
+  bool starting = false;
+  String? transportError;
+
+  Future<void> changeTransport(SharedConnection displayed, bool active) async {
+    final scope=displayed.scope;
+    if(scope==null||busy)return;
+    String? host='';
+    if(!active){
+      var vpn=false;
+      var address='';
+      host=await showDialog<String>(context:context,builder:(context)=>StatefulBuilder(
+        builder:(context,update)=>AlertDialog(
+          scrollable:true,
+          title:const Text('Sincronizar em segundo plano'),
+          content:Column(mainAxisSize:MainAxisSize.min,children:[
+            const Text('Inicie nos dois celulares e mantenha esta tela aberta até conectar. Só entram na fila os dados autorizados. Os avisos não mostram o conteúdo.'),
+            SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Usar VPN privada'),
+              subtitle:const Text('Para redes diferentes, conecte os dois à mesma VPN antes de iniciar.'),
+              value:vpn,onChanged:(v)=>update(()=>vpn=v)),
+            if(vpn)TextField(autocorrect:false,enableSuggestions:false,
+              keyboardType:TextInputType.numberWithOptions(decimal:true),
+              decoration:const InputDecoration(labelText:'IPv4 do outro celular na VPN'),
+              onChanged:(value)=>update(()=>address=value.trim())),
+            if(!vpn)const Text('Use o mesmo Wi-Fi do pareamento.'),
+          ]),
+          actions:[
+            TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),
+            FilledButton(onPressed:vpn&&address.isEmpty?null:()=>Navigator.pop(context,vpn?address:''),
+              child:const Text('Iniciar')),
+          ],
+        )));
+      if(host==null||!current||state?.scope?.epoch!=scope.epoch)return;
+    }
+    await run(()async{
+      setState((){transportError=null;starting=!active;});
+      try{
+        if(active){
+          await background.invokeMethod<String>('stop',scope.fields);
+          return;
+        }
+        final granted=await background.invokeMethod<bool>('permission',scope.fields);
+        if(!current)return;
+        if(granted!=true){
+          setState(()=>transportError='Permita as notificações do Miau Couple nas configurações do Android para iniciar.');
+          return;
+        }
+        await background.invokeMethod<bool>('start',{...scope.fields,'host':host});
+      }catch(_){
+        if(current)setState(()=>transportError=active?'Confira o estado da sessão e tente parar novamente.':
+          'Não foi possível conectar. Confira os endereços e inicie nos dois celulares com o aplicativo aberto.');
+      }finally{
+        if(current)setState(()=>starting=false);
+      }
+    });
+  }
+
+  Widget backgroundControls(SharedConnection displayed){
+    final active=transport!='off'&&transport!='import';
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('Sincronização em segundo plano',style:Theme.of(context).textTheme.titleMedium),
+      Text(switch(transport){
+        'network'=>'Rede indisponível. Se mudou de rede, pare a sessão e conecte novamente.',
+        'offline'=>'Sem conexão. A fila está salva e o envio será tentado novamente.',
+        'pending'=>'Fila salva no aparelho. Pare e reinicie a sessão para tentar o envio.',
+        'import'||'onImport'=>'Há dados aguardando importação. Confira as permissões do casal e desbloqueie novamente.',
+        'on'=>'Sessão ativa. Abra e desbloqueie o aplicativo para ler as novidades.',
+        _=>'Funciona com a tela fechada. Se o Android encerrar o serviço, inicie outra sessão.',
+      }),
+      if(transportError!=null)Text(transportError!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+      if(starting)const LinearProgressIndicator(),
+      OutlinedButton.icon(onPressed:busy?null:()=>changeTransport(displayed,active),
+        icon:Icon(active?Icons.stop_circle_outlined:Icons.sync),
+        label:Text(starting?'Aguardando o outro celular…':active?'Parar sincronização':'Iniciar sessão')),
+    ]);
+  }
 
   bool get current => mounted && widget.current();
 
@@ -100,6 +177,11 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       SharedAutoAnswerState? choice;
       SharedProfileSeedState? seedState;
       final scope=next.scope;
+      String? session;
+      if(next.ready&&scope!=null&&!next.reconnectPaused){
+        try{session=await background.invokeMethod<String>('status',scope.fields);}
+        catch(_){session=null;}
+      }
       if(next.ready&&scope!=null&&widget.currentProfile!=null&&
           const [SharedCategory.name,SharedCategory.dates].any((c)=>next.grants[c]?.mutual==true)) {
         try {seedState=await widget.link.profileSeedStatus(scope);}
@@ -111,7 +193,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
           if(value.matches(next))choice=value;
         } catch (_) { choice=null; }
       }
-      if (current && token == revision) setState(() {state=next;autoAnswers=choice;profileSeed=seedState;});
+      if (current && token == revision) setState(() {state=next;transport=session;autoAnswers=choice;profileSeed=seedState;});
     } catch (_) {
       if (current && token == revision) {
         setState(() {
@@ -489,6 +571,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                     value:!displayed.reconnectPaused,
                     onChanged:busy?null:(value)=>run(()=>widget.link.pauseReconnect(displayed,!value,stillCurrent:()=>current)),
                   ),
+                  if(transport!=null&&!displayed.reconnectPaused)backgroundControls(displayed),
                 ],
                 if(displayed.scope!=null&&!legacy)
                   TextButton(onPressed:busy?null:()=>forget(displayed),

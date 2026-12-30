@@ -280,6 +280,38 @@ final class VaultStorage {
         }
     }
 
+    synchronized byte[] background(String epoch,String kind,byte[] value)throws Exception {
+        if(!LanState.validId(epoch)||!kind.matches("private|peer|queue"))throw new IOException("Scope");
+        var key=dataKey();
+        String name="background-"+kind+"-"+epoch+".v1";
+        var file=new AtomicFile(new File(shared.getBaseFile().getParentFile(),name));
+        byte[] aad=name.getBytes(StandardCharsets.UTF_8);
+        if(value!=null){
+            if(value.length>20*1024*1024)throw new IOException("Queue size");
+            atomicWrite(file,encrypt(newCipher(key,null),aad,value));
+            return null;
+        }
+        if(!hasAtomicArtifact(file))return null;
+        try(var stream=file.openRead()){
+            long length=stream.getChannel().size();
+            if(length<28||length>20*1024*1024+28)throw new IOException("Background storage size");
+            byte[] sealed=new byte[(int)length];
+            new java.io.DataInputStream(stream).readFully(sealed);
+            Cipher cipher=newCipher(key,sealed);
+            cipher.updateAAD(aad);
+            return cipher.doFinal(sealed,NONCE_BYTES,sealed.length-NONCE_BYTES);
+        }
+    }
+
+    synchronized void deleteBackground(String epoch){
+        if(!LanState.validId(epoch))return;
+        for(String kind:new String[]{"private","peer","queue","inbox"}){
+            File f=new File(shared.getBaseFile().getParentFile(),"background-"+kind+"-"+epoch+".v1");
+            new AtomicFile(f).delete();
+            new File(f.getPath()+".new").delete();
+        }
+    }
+
     private static Cipher newCipher(SecretKey key, byte[] sealed) throws Exception {
         Cipher cipher = Cipher.getInstance(ALGORITHM);
         if (sealed == null) {

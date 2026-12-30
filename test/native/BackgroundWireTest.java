@@ -111,6 +111,39 @@ final class BackgroundWireTest {
         check(receipts.size()==1&&incoming.pending().isEmpty());
         check(sender.accept(receipts.get(0)).pending().isEmpty());
 
+        var outbox=new BackgroundOutbox();
+        var first=outbox.prepare(sender,a,key.getPublic(),Set.of(),null);
+        check(first.size()==1);
+        var restored=BackgroundOutbox.decode(outbox.encode());
+        var retry=restored.prepare(sender,a,key.getPublic(),Set.of(),null);
+        check(retry.keySet().equals(first.keySet()));
+        check(Arrays.equals(retry.values().iterator().next(),first.values().iterator().next()));
+        check(restored.prepare(sender,a,key.getPublic(),first.keySet(),null).isEmpty());
+        check(sender.pending().size()==1);
+        var newControls=sender.allow(SharedJournal.Category.MEMORY,true);
+        check(!restored.prepare(newControls,a,key.getPublic(),first.keySet(),null).isEmpty());
+        check(restored.prepare(sender.allow(category,false),a,key.getPublic(),Set.of(),null).isEmpty());
+        var paused=sender.pauseReconnect(true);
+        rejects(()->outbox.prepare(paused,a,key.getPublic(),Set.of(),null));
+        var ackBox=new BackgroundOutbox();
+        var ack=ackBox.prepare(vault.state,b,key.getPublic(),Set.of(),receipts.get(0));
+        check(ackBox.prepare(vault.state,b,key.getPublic(),Set.of(),receipts.get(0)).keySet().equals(ack.keySet()));
+        check(ackBox.prepare(vault.state,b,key.getPublic(),ack.keySet(),null).isEmpty());
+        check(ackBox.entries.isEmpty());
+        var revokedState=receiver.allow(category,false);
+        rejects(()->ackBox.prepare(revokedState,b,key.getPublic(),Set.of(),receipts.get(0)));
+        var truncated=Arrays.copyOf(outbox.encode(),10);
+        rejects(()->BackgroundOutbox.decode(truncated));
+        var binding=new ByteArrayOutputStream();
+        var writer=new DataOutputStream(binding);
+        var bytes=key.getPublic().getEncoded();
+        writer.writeInt(0x4d434b31);writer.writeInt(bytes.length);writer.write(bytes);
+        var ownKey=BackgroundEnvelope.encryptionKey().getPublic();
+        check(BackgroundOutbox.exchange(new DataInputStream(new ByteArrayInputStream(binding.toByteArray())),
+            new DataOutputStream(new ByteArrayOutputStream()),ownKey).equals(key.getPublic()));
+        rejects(()->BackgroundOutbox.exchange(new DataInputStream(new ByteArrayInputStream(binding.toByteArray())),
+            new DataOutputStream(new ByteArrayOutputStream()),key.getPublic()));
+
         var revoked=new Journal(receiver.allow(category,false));
         var revokedDisk=new BackgroundTransportTest.Disk();
         var revokedInbox=new BackgroundMailbox(revokedDisk,scope,a.certificate(),true);
