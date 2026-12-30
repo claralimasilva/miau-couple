@@ -1,6 +1,9 @@
 package br.com.miauapps.miau_couple;
 
+import android.Manifest;
 import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
@@ -11,6 +14,9 @@ import android.view.WindowManager;
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.plugin.common.StandardMessageCodec;
+import io.flutter.plugin.platform.PlatformView;
+import io.flutter.plugin.platform.PlatformViewFactory;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
@@ -19,11 +25,18 @@ import java.util.concurrent.ExecutorService;
 
 public class MainActivity extends FlutterActivity {
     private static final int CREATE_BACKUP = 5821;
+    private static final int SCAN_QR_PERMISSION = 5822;
     private static final int AUTHENTICATORS =
         BiometricManager.Authenticators.BIOMETRIC_STRONG |
         BiometricManager.Authenticators.DEVICE_CREDENTIAL;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private VaultStorage vault;
+    private LanSession lan;
+    private boolean lanForeground;
+    private CoupleQrView scanner;
+    private int scannerId = -1;
+    private String scannedQr;
+    private MethodChannel.Result scanPermission;
     private boolean authenticating;
     private boolean visible;
     private CancellationSignal authentication;
@@ -36,6 +49,7 @@ public class MainActivity extends FlutterActivity {
     protected void onCreate(Bundle state) {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = new VaultStorage(getNoBackupFilesDir());
+        lan = new LanSession(this, vault);
         super.onCreate(state);
     }
 
@@ -67,6 +81,82 @@ public class MainActivity extends FlutterActivity {
                 result.error("VAULT", "Não foi possível concluir a operação no aparelho.", null);
             }
         });
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
+            "br.com.miauapps.miau_couple/lan").setMethodCallHandler((call, result) -> {
+            try {
+                if (!vault.isUnlocked() || !lanForeground) throw new IllegalStateException("Locked");
+                switch (call.method) {
+                    case "status" -> result.success(lan.status());
+                    case "invite" -> { stopScanner(); lan.invite(); result.success(null); }
+                    case "connect" -> { stopScanner(); lan.connect(call.arguments()); result.success(null); }
+                    case "confirm" -> { lan.confirm(); result.success(null); }
+                    case "cancel" -> { lan.stop(); stopScanner(); result.success(null); }
+                    case "shareMood" -> { lan.queueMood(call.arguments()); result.success(null); }
+                    case "forget" -> { lan.forget(); stopScanner(); result.success(null); }
+                    case "requestCamera" -> requestCamera(result);
+                    case "takeScan" -> {
+                        String value = scannedQr;
+                        scannedQr = null;
+                        result.success(value);
+                    }
+                    default -> result.notImplemented();
+                }
+            } catch (Exception failure) {
+                result.error("LAN", "Não foi possível concluir a ação. Confira o vínculo e tente novamente.", null);
+            }
+        });
+        engine.getPlatformViewsController().getRegistry().registerViewFactory(
+            "miau-couple/qr-camera", new PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+                @Override public PlatformView create(Context context, int id, Object args) {
+                    stopScanner();
+                    boolean allowed = vault.isUnlocked() && lanForeground &&
+                        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                    scannerId = id;
+                    scanner = new CoupleQrView(context, allowed, value -> {
+                        if (scannerId == id && lanForeground && vault.isUnlocked()) scannedQr = value;
+                    }, () -> {
+                        if (scannerId == id) { scanner = null; scannerId = -1; scannedQr = null; }
+                    });
+                    return scanner;
+                }
+            });
+    }
+
+    private void requestCamera(MethodChannel.Result result) {
+        if (scanPermission != null) { result.success(false); return; }
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            result.success(false);
+            return;
+        }
+        stopScanner();
+        lan.stop();
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            result.success(true);
+            return;
+        }
+        scanPermission = result;
+        try {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, SCAN_QR_PERMISSION);
+        } catch (RuntimeException failure) {
+            scanPermission = null;
+            throw failure;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != SCAN_QR_PERMISSION || scanPermission == null) return;
+        MethodChannel.Result pending = scanPermission;
+        scanPermission = null;
+        pending.success(vault.isUnlocked() && results.length == 1 &&
+            results[0] == PackageManager.PERMISSION_GRANTED);
+    }
+
+    private void stopScanner() {
+        scannerId = -1;
+        scannedQr = null;
+        if (scanner != null) { scanner.pause(); scanner = null; }
     }
 
     private void unlock(MethodChannel.Result result) throws Exception {
@@ -182,6 +272,9 @@ public class MainActivity extends FlutterActivity {
     }
 
     private void lock() {
+        lan.stop();
+        stopScanner();
+        if (scanPermission != null) { scanPermission.success(false); scanPermission = null; }
         vault.lock();
         generatedCode = null;
     }
@@ -190,6 +283,21 @@ public class MainActivity extends FlutterActivity {
     protected void onStart() {
         super.onStart();
         visible = true;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        lanForeground = true;
+        lan.foreground(true);
+    }
+
+    @Override
+    protected void onPause() {
+        lanForeground = false;
+        lan.foreground(false);
+        stopScanner();
+        super.onPause();
     }
 
     @Override
@@ -207,6 +315,7 @@ public class MainActivity extends FlutterActivity {
             Arrays.fill(export.archive(), (byte) 0);
             export = null;
         }
+        lan.destroy();
         disk.shutdown();
         super.onDestroy();
     }

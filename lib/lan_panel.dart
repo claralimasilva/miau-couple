@@ -1,0 +1,431 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+// Keep Material UI on the pinned Flutter SDK.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
+
+import 'lan_link.dart';
+
+typedef LanAction = Future<bool> Function(String method, [String? value]);
+
+class LanPairPanel extends StatefulWidget {
+  const LanPairPanel({
+    super.key,
+    required this.link,
+    required this.status,
+    required this.action,
+  });
+
+  final LanLink link;
+  final ValueListenable<LanStatus> status;
+  final LanAction action;
+
+  @override
+  State<LanPairPanel> createState() => _LanPairPanelState();
+}
+
+class _LanPairPanelState extends State<LanPairPanel> {
+  final input = TextEditingController();
+  String? error;
+  bool busy = false;
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  Future<void> run(String method, [String? value]) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final ok = await widget.action(method, value);
+      if (!mounted) return;
+      if (!ok) {
+        setState(
+          () => error =
+              'Não foi possível concluir. Confira a conexão e tente novamente.',
+        );
+      } else if (method == 'connect') {
+        input.clear();
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> scan() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    String? value;
+    try {
+      final allowed = await widget.link.requestCamera();
+      if (!mounted) return;
+      if (!allowed) {
+        setState(
+          () => error =
+              'A câmera não está disponível. Você pode colar o código de conexão.',
+        );
+        return;
+      }
+      value = await Navigator.of(context).push<String>(
+        MaterialPageRoute(builder: (_) => _ScanLanQr(link: widget.link)),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () =>
+              error = 'A câmera não pôde ser aberta. Você pode colar o código.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    if (value != null && mounted) {
+      await run('connect', value);
+    }
+  }
+
+  Future<void> forget() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remover vínculo?'),
+        content: const Text(
+          'O humor recebido e o envio pendente serão removidos deste aparelho. Seus registros pessoais serão preservados. Para vincular novamente, a outra pessoa também deve remover o vínculo antigo.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              'Remover vínculo',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (yes == true && mounted) await run('forget');
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !busy,
+    child: SafeArea(
+      child: ValueListenableBuilder<LanStatus>(
+        valueListenable: widget.status,
+        builder: (context, state, _) {
+          final colors = Theme.of(context).colorScheme;
+          final active = {
+            'starting',
+            'offering',
+            'confirm',
+            'waiting',
+            'connected',
+          }.contains(state.phase);
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              0,
+              20,
+              20 + MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Meu par · Rede Wi-Fi',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Fechar',
+                      onPressed: busy ? null : () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Abram e desbloqueiem o Miau Couple na mesma rede Wi-Fi. Nesta fase, somente o humor que você escolher enviar será compartilhado. Perguntas, memórias e intimidade ficam no seu aparelho.',
+                ),
+                if (state.message.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Semantics(liveRegion: true, child: Text(state.message)),
+                ],
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(error!, style: TextStyle(color: colors.error)),
+                  ),
+                ],
+                if (busy || state.phase == 'starting')
+                  const LinearProgressIndicator(),
+                const SizedBox(height: 14),
+                if (state.phase == 'offering' && state.matrix.isNotEmpty) ...[
+                  Center(
+                    child: SizedBox(
+                      width: 228,
+                      height: 228,
+                      child: Semantics(
+                        label: 'QR de conexão válido por dois minutos',
+                        image: true,
+                        child: CustomPaint(painter: _QrPainter(state.matrix)),
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.copy),
+                    label: const Text('Copiar código de conexão'),
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: state.qr),
+                            );
+                            if (context.mounted)
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Código copiado.'),
+                                ),
+                              );
+                          },
+                  ),
+                ] else if (state.phase == 'confirm' ||
+                    state.phase == 'waiting') ...[
+                  Text(
+                    'O código é igual nos dois aparelhos?',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    state.code,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Se for diferente, cancele nos dois aparelhos. Não confirme um código que você não comparou.',
+                  ),
+                  if (state.phase == 'confirm')
+                    FilledButton(
+                      onPressed: busy ? null : () => run('confirm'),
+                      child: const Text('Os códigos são iguais'),
+                    ),
+                ] else if (state.phase == 'connected') ...[
+                  const Text(
+                    'Conectado. Volte ao início para escolher o humor que quer enviar.',
+                  ),
+                ] else if (!active) ...[
+                  FilledButton.icon(
+                    onPressed: busy ? null : () => run('invite'),
+                    icon: const Icon(Icons.qr_code_2),
+                    label: const Text('Mostrar meu QR'),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : scan,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('Ler QR do meu par'),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: input,
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: 'Ou cole o código de conexão',
+                    ),
+                    enableSuggestions: false,
+                    autocorrect: false,
+                  ),
+                  OutlinedButton(
+                    onPressed: busy
+                        ? null
+                        : () {
+                            final value = input.text.trim();
+                            if (value.isEmpty) {
+                              setState(
+                                () =>
+                                    error = 'Cole o código do outro aparelho.',
+                              );
+                              return;
+                            }
+                            unawaited(run('connect', value));
+                          },
+                    child: const Text('Conectar pelo código'),
+                  ),
+                ],
+                if (active) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: busy ? null : () => run('cancel'),
+                    child: Text(
+                      state.phase == 'connected'
+                          ? 'Encerrar conexão'
+                          : 'Cancelar conexão',
+                    ),
+                  ),
+                ],
+                if (state.paired) ...[
+                  const SizedBox(height: 12),
+                  TextButton(
+                    onPressed: busy ? null : forget,
+                    child: Text(
+                      'Remover vínculo',
+                      style: TextStyle(color: colors.error),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+class _QrPainter extends CustomPainter {
+  const _QrPainter(this.bits);
+  final String bits;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final n = math.sqrt(bits.length).round();
+    if (n < 21 ||
+        n > 100 ||
+        n * n != bits.length ||
+        !RegExp(r'^[01]+$').hasMatch(bits))
+      return;
+    final side = math.min(size.width, size.height);
+    final extent = side / n;
+    final paint = Paint()..isAntiAlias = false;
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, side, side),
+      paint..color = Colors.white,
+    );
+    paint.color = Colors.black;
+    for (var y = 0; y < n; y++) {
+      for (var x = 0; x < n; x++) {
+        if (bits.codeUnitAt(y * n + x) == 49) {
+          canvas.drawRect(
+            Rect.fromLTWH(x * extent, y * extent, extent, extent),
+            paint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_QrPainter oldDelegate) => oldDelegate.bits != bits;
+}
+
+class _ScanLanQr extends StatefulWidget {
+  const _ScanLanQr({required this.link});
+  final LanLink link;
+
+  @override
+  State<_ScanLanQr> createState() => _ScanLanQrState();
+}
+
+class _ScanLanQrState extends State<_ScanLanQr> {
+  Timer? poll;
+  bool reading = false;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    poll = Timer.periodic(const Duration(milliseconds: 400), (_) => read());
+  }
+
+  Future<void> read() async {
+    if (reading || !mounted) return;
+    reading = true;
+    try {
+      final value = await widget.link.takeScan();
+      if (value != null && mounted) {
+        poll?.cancel();
+        if (value.startsWith('miau-couple-lan-v1:')) {
+          Navigator.pop(context, value);
+        } else {
+          setState(
+            () => error =
+                'Este QR não é um convite do Miau Couple. Volte e tente novamente.',
+          );
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        poll?.cancel();
+        setState(
+          () => error = 'A câmera foi interrompida. Volte e abra novamente.',
+        );
+      }
+    } finally {
+      reading = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    poll?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Ler QR do meu par')),
+    body: SafeArea(
+      child: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'Aponte a câmera para o QR exibido no Miau Couple do outro aparelho. A leitura fica neste dispositivo.',
+            ),
+          ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          const Expanded(child: AndroidView(viewType: 'miau-couple/qr-camera')),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: OutlinedButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancelar'),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}

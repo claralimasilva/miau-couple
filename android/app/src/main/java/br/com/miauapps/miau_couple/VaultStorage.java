@@ -26,12 +26,15 @@ final class VaultStorage {
     static final int MAX_BYTES = 8 * 1024 * 1024;
     private static final byte[] WRAP_CONTEXT = "miau-couple/wrapped-key/v1".getBytes(StandardCharsets.UTF_8);
     private static final byte[] DATA_CONTEXT = "miau-couple/snapshot/v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] LAN_CONTEXT = "miau-couple/lan-state/v1".getBytes(StandardCharsets.UTF_8);
+    private final AtomicFile lan;
     private final AtomicFile wrapped;
     private final AtomicFile snapshot;
     private byte[] sessionKey;
 
     VaultStorage(File directory) {
         wrapped = new AtomicFile(new File(directory, "wrapped-key.v1"));
+        lan = new AtomicFile(new File(directory, "lan-state.v1"));
         snapshot = new AtomicFile(new File(directory, "snapshot.v1"));
     }
 
@@ -62,7 +65,7 @@ final class VaultStorage {
 
     record UnlockOperation(Cipher cipher, boolean existing) {}
 
-    String completeUnlock(UnlockOperation operation, Cipher authenticatedCipher) throws Exception {
+    synchronized String completeUnlock(UnlockOperation operation, Cipher authenticatedCipher) throws Exception {
         byte[] key;
         if (operation.existing()) {
             byte[] stored = wrapped.readFully();
@@ -88,14 +91,14 @@ final class VaultStorage {
         }
     }
 
-    void lock() {
+    synchronized void lock() {
         if (sessionKey != null) {
             Arrays.fill(sessionKey, (byte) 0);
             sessionKey = null;
         }
     }
 
-    boolean isUnlocked() {
+    synchronized boolean isUnlocked() {
         return sessionKey != null;
     }
 
@@ -104,7 +107,7 @@ final class VaultStorage {
         return new SecretKeySpec(sessionKey, "AES");
     }
 
-    String read() throws Exception {
+    synchronized String read() throws Exception {
         byte[] encrypted = snapshot.readFully();
         Cipher cipher = newCipher(dataKey(), encrypted);
         cipher.updateAAD(DATA_CONTEXT);
@@ -116,11 +119,42 @@ final class VaultStorage {
         }
     }
 
-    void save(String json) throws Exception {
+    synchronized void save(String json) throws Exception {
         byte[] plain = json.getBytes(StandardCharsets.UTF_8);
         try {
             if (plain.length > MAX_BYTES) throw new IOException("Vault size limit");
             atomicWrite(snapshot, encrypt(newCipher(dataKey(), null), DATA_CONTEXT, plain));
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+        }
+    }
+
+    synchronized LanState readLan() throws Exception {
+        SecretKey key = dataKey();
+        byte[] encrypted;
+        try {
+            // AtomicFile.openRead also performs Android's legacy backup recovery.
+            encrypted = lan.readFully();
+        } catch (java.io.FileNotFoundException absent) {
+            if (lan.getBaseFile().exists()) throw absent;
+            return LanState.EMPTY;
+        }
+        if (encrypted.length > 1024) throw new IOException("LAN state size limit");
+        Cipher cipher = newCipher(key, encrypted);
+        cipher.updateAAD(LAN_CONTEXT);
+        byte[] plain = cipher.doFinal(encrypted, NONCE_BYTES, encrypted.length - NONCE_BYTES);
+        try {
+            return LanState.decode(new String(plain, StandardCharsets.UTF_8));
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+        }
+    }
+
+    synchronized void saveLan(LanState state) throws Exception {
+        byte[] plain = state.encode().getBytes(StandardCharsets.UTF_8);
+        try {
+            if (plain.length > 512) throw new IOException("LAN state size limit");
+            atomicWrite(lan, encrypt(newCipher(dataKey(), null), LAN_CONTEXT, plain));
         } finally {
             Arrays.fill(plain, (byte) 0);
         }

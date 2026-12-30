@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'model.dart';
+import 'lan_link.dart';
 import 'couple_shell.dart';
 import 'vault.dart';
 
@@ -80,9 +81,10 @@ ThemeData miauTheme(Brightness brightness) {
 }
 
 class MiauCouple extends StatefulWidget {
-  const MiauCouple({super.key, this.vault = constVault, this.clock});
+  const MiauCouple({super.key, this.vault = constVault, this.clock, this.lan});
   static const constVault = AndroidVault();
   final Vault vault;
+  final LanLink? lan;
   final DateTime Function()? clock;
 
   @override
@@ -319,6 +321,11 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
               save: save,
               lock: lock,
               vault: widget.vault,
+              lan:
+                  widget.lan ??
+                  (widget.vault is AndroidVault
+                      ? const AndroidLanLink()
+                      : null),
               notify: notify,
               clock: widget.clock ?? DateTime.now,
             ),

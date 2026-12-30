@@ -32,6 +32,7 @@ android {
 
 dependencies {
     implementation("net.lingala.zip4j:zip4j:2.11.5")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }
 
 flutter {

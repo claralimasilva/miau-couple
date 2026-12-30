@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 
 import 'model.dart';
+import 'lan_link.dart';
+import 'lan_panel.dart';
 import 'questions.dart';
 import 'record_editor.dart';
 import 'vault.dart';
@@ -79,6 +83,7 @@ class CoupleShell extends StatefulWidget {
     required this.save,
     required this.lock,
     required this.vault,
+    this.lan,
     required this.notify,
     required this.clock,
   });
@@ -87,6 +92,7 @@ class CoupleShell extends StatefulWidget {
   final SaveData save;
   final Future<void> Function() lock;
   final Vault vault;
+  final LanLink? lan;
   final void Function(String) notify;
   final DateTime Function() clock;
 
@@ -110,6 +116,12 @@ class _CoupleShellState extends State<CoupleShell> {
   bool returnHome = false;
   late DateTime selectedDay;
   late DateTime month;
+  final lanStatus = ValueNotifier<LanStatus>(emptyLanStatus);
+  Timer? lanPoll;
+  bool lanBusy = false;
+  bool lanReading = false;
+  bool hasLanStatus = false;
+  int lanRevision = 0;
 
   CoupleData get data => widget.data;
   DateTime get now => widget.clock();
@@ -120,7 +132,197 @@ class _CoupleShellState extends State<CoupleShell> {
     super.initState();
     selectedDay = now;
     month = DateTime(now.year, now.month);
+    if (widget.lan != null) {
+      unawaited(refreshLan());
+      lanPoll = Timer.periodic(const Duration(seconds: 1), (_) => refreshLan());
+    }
   }
+
+  @override
+  void dispose() {
+    lanPoll?.cancel();
+    lanStatus.dispose();
+    super.dispose();
+  }
+
+  Future<void> refreshLan({bool afterAction = false}) async {
+    final link = widget.lan;
+    if (link == null || !mounted || (!afterAction && (lanBusy || lanReading)))
+      return;
+    final revision = lanRevision;
+    lanReading = true;
+    try {
+      final next = await link.status();
+      if (!mounted || revision != lanRevision) return;
+      final previous = lanStatus.value;
+      lanStatus.value = next;
+      if (hasLanStatus && next.receivedSequence > previous.receivedSequence) {
+        widget.notify('Seu par compartilhou um humor.');
+      }
+      hasLanStatus = true;
+    } catch (_) {
+      if (mounted && revision == lanRevision) {
+        // A suspended/locked native session is never portrayed as connected.
+        lanStatus.value = unavailableLanStatus;
+        hasLanStatus = false;
+      }
+    } finally {
+      if (mounted && revision == lanRevision) lanReading = false;
+    }
+  }
+
+  Future<bool> lanAction(String method, [String? value]) async {
+    final link = widget.lan;
+    if (link == null || lanBusy || !mounted) return false;
+    setState(() => lanBusy = true);
+    lanRevision++;
+    try {
+      await link.action(method, value);
+      if (!mounted) return false;
+      await refreshLan(afterAction: true);
+      return mounted;
+    } catch (_) {
+      if (mounted) await refreshLan(afterAction: true);
+      return false;
+    } finally {
+      if (mounted) setState(() => lanBusy = false);
+      lanReading = false;
+    }
+  }
+
+  Future<void> showLanPanel() async {
+    final link = widget.lan;
+    if (link == null || lanBusy) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      builder: (_) =>
+          LanPairPanel(link: link, status: lanStatus, action: lanAction),
+    );
+    if (mounted) await refreshLan(afterAction: true);
+    // Closing an unfinished invitation revokes it. Retain only a connection
+    // that the native bridge actually reports as mutually confirmed.
+    if (mounted && lanStatus.value.phase != 'connected') {
+      await lanAction('cancel');
+    }
+  }
+
+  Widget moodCard(
+    String title,
+    Mood? mood,
+    String detail, {
+    VoidCallback? action,
+    bool local = false,
+  }) => Panel(
+    color: local ? colors.secondaryContainer : null,
+    inset: 0,
+    child: InkWell(
+      onTap: action,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 128),
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            if (mood != null)
+              moodIcon(mood)
+            else
+              const Icon(Icons.sentiment_satisfied_alt, size: 44),
+            const SizedBox(height: 6),
+            Text(
+              mood?.label ?? (local ? 'Registrar humor' : 'Sem humor recebido'),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(detail, style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget moodPair(Mood? local) => ValueListenableBuilder<LanStatus>(
+    valueListenable: lanStatus,
+    builder: (context, status, _) {
+      final last = status.receivedAt > 0
+          ? DateTime.fromMillisecondsSinceEpoch(status.receivedAt).toLocal()
+          : null;
+      final locale = MaterialLocalizations.of(context);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          responsivePair(
+            moodCard(
+              'Meu humor',
+              local,
+              local == null ? 'Toque para registrar' : 'Toque para alterar',
+              action: widget.saving ? null : selectMood,
+              local: true,
+            ),
+            moodCard(
+              'Meu par',
+              status.peerMood,
+              last == null
+                  ? (status.phase == 'unavailable'
+                        ? 'Conexão indisponível'
+                        : status.paired
+                        ? 'Aguardando compartilhamento'
+                        : 'Conecte seu par')
+                  : 'Recebido em ${locale.formatShortDate(last)} às ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(last))}',
+              action: widget.lan == null ? null : showLanPanel,
+            ),
+          ),
+          if (widget.lan != null)
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: lanBusy ? null : showLanPanel,
+                  icon: Icon(
+                    status.phase == 'connected' ? Icons.wifi : Icons.qr_code_2,
+                  ),
+                  label: Text(
+                    status.phase == 'connected'
+                        ? 'Conectado'
+                        : status.paired
+                        ? 'Reconectar'
+                        : 'Vincular meu par',
+                  ),
+                ),
+                if (status.paired && local != null)
+                  TextButton.icon(
+                    icon: const Icon(Icons.send_outlined),
+                    label: const Text('Compartilhar meu humor'),
+                    onPressed: lanBusy
+                        ? null
+                        : () async {
+                            final ok = await lanAction('shareMood', local.name);
+                            if (mounted)
+                              widget.notify(
+                                ok
+                                    ? 'Humor salvo para envio pelo Wi-Fi.'
+                                    : 'Não foi possível compartilhar. Seu registro local foi preservado.',
+                              );
+                          },
+                  ),
+              ],
+            ),
+          if (status.pending)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Humor pendente de envio. Abra a conexão Wi-Fi com seu par.',
+              ),
+            ),
+        ],
+      );
+    },
+  );
 
   void go(int value) => setState(() {
     tab = value;
@@ -399,23 +601,8 @@ class _CoupleShellState extends State<CoupleShell> {
           ),
         ),
       ),
-      const Section('Como você está hoje?'),
-      Panel(
-        inset: 0,
-        color: colors.secondaryContainer,
-        child: ListTile(
-          leading: mood == null
-              ? const Icon(Icons.sentiment_satisfied_alt)
-              : moodIcon(mood),
-          title: Text(
-            mood?.label ?? 'Registrar humor',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          subtitle: mood == null ? null : const Text('Alterar humor'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: widget.saving ? null : selectMood,
-        ),
-      ),
+      const Section('Como vocês estão hoje?'),
+      moodPair(mood),
       const Section('Pergunta do dia'),
       Panel(
         color: colors.primaryContainer,

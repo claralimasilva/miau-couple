@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Synthetic local JVM fixtures only. Never access AndroidKeyStore or user data.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/classes"
+for peer in A B; do
+  keytool -genkeypair -alias fixture -keyalg EC -groupname secp256r1 \
+    -sigalg SHA256withECDSA -dname "CN=Miau Synthetic $peer" -validity 1 \
+    -storetype PKCS12 -keystore "$work/$peer.p12" -storepass fixture-only \
+    -keypass fixture-only -noprompt >/dev/null
+done
+src="$root/android/app/src/main/java/br/com/miauapps/miau_couple"
+if command -v javac >/dev/null; then
+  javac -encoding UTF-8 -d "$work/classes" "$src/LanState.java" "$src/LanTls.java" \
+    "$root/test/native/LanContractTest.java"
+else
+  java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$work/classes" \
+    "$src/LanState.java" "$src/LanTls.java" "$root/test/native/LanContractTest.java"
+fi
+java -cp "$work/classes" br.com.miauapps.miau_couple.LanContractTest "$work/A.p12" "$work/B.p12"
