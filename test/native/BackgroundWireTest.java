@@ -1,0 +1,123 @@
+package br.com.miauapps.miau_couple;
+
+import java.io.*;
+import java.net.*;
+import java.security.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+final class BackgroundWireTest {
+    static int checks;
+    static void check(boolean value) {
+        if (!value) throw new AssertionError("Background wire check " + checks);
+        checks++;
+    }
+    static void rejects(BackgroundTransportTest.Action action) throws Exception {
+        boolean rejected = false;
+        try { action.run(); } catch (Exception expected) { rejected = true; }
+        check(rejected);
+    }
+    static boolean round(LanTls.Identity a, LanTls.Identity b, BackgroundEnvelope.Scope scope,
+                         byte[] packet, BackgroundMailbox inbox, AtomicInteger notifications,
+                         BackgroundWire.Current gate) throws Exception {
+        var pool = Executors.newSingleThreadExecutor();
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            listener.setSoTimeout(15000);
+            var server = pool.submit(() -> {
+                try (Socket raw = listener.accept()) {
+                    BackgroundWire.receive(raw,b,scope,inbox::receive,gate,notifications::incrementAndGet);
+                    return true;
+                } catch (Exception expected) { return false; }
+            });
+            boolean sent;
+            try (Socket raw = new Socket(InetAddress.getLoopbackAddress(),listener.getLocalPort())) {
+                BackgroundWire.send(raw,a,scope,packet,()->{});
+                sent=true;
+            } catch (Exception expected) { sent=false; }
+            boolean stored=server.get(20,TimeUnit.SECONDS);
+            check(sent==stored);
+            return sent;
+        } finally { pool.shutdownNow(); }
+    }
+    public static void main(String[] args) throws Exception {
+        var a=BackgroundTransportTest.identity(args[0]);
+        var b=BackgroundTransportTest.identity(args[1]);
+        var scope=new BackgroundEnvelope.Scope(UUID.randomUUID().toString(),
+            LanTls.fingerprint(a.certificate()),LanTls.fingerprint(b.certificate()));
+        var key=BackgroundEnvelope.encryptionKey();
+        var disk=new BackgroundTransportTest.Disk();
+        var inbox=new BackgroundMailbox(disk,scope,a.certificate(),true);
+        inbox.initialize();
+        var notices=new AtomicInteger();
+        var packet=BackgroundEnvelope.seal(scope,UUID.randomUUID().toString(),
+            new byte[]{1,2,3},key.getPublic(),a);
+        check(round(a,b,scope,packet,inbox,notices,()->{}));
+        check(inbox.pending().size()==1 && notices.get()==1);
+        check(round(a,b,scope,packet,inbox,notices,()->{}));
+        check(inbox.pending().size()==1 && notices.get()==1);
+        var next=BackgroundEnvelope.seal(scope,UUID.randomUUID().toString(),
+            new byte[]{4,5,6},key.getPublic(),a);
+        disk.fail=true;
+        check(!round(a,b,scope,next,inbox,notices,()->{}));
+        check(inbox.pending().size()==1 && notices.get()==1);
+        disk.fail=false;
+        check(round(a,b,scope,next,inbox,notices,()->{}));
+        check(inbox.pending().size()==2 && notices.get()==2);
+
+        // Import a real authorized journal change, not arbitrary bytes.
+        var category=SharedJournal.Category.MOOD;
+        var sender=new SharedJournal(scope.epoch(),scope.sender(),scope.recipient()).allow(category,true);
+        var receiver=new SharedJournal(scope.epoch(),scope.recipient(),scope.sender()).allow(category,true);
+        for(var consent:receiver.consentFrames())sender=sender.accept(consent);
+        for(var consent:sender.consentFrames())receiver=receiver.accept(consent);
+        sender=sender.queue(UUID.randomUUID().toString(),category,"",false,List.of("2026-12-30","happy"));
+        var message=sender.pending().get(0);
+        var envelope=BackgroundEnvelope.seal(scope,UUID.randomUUID().toString(),
+                BackgroundBatch.encode(sender,message),key.getPublic(),a);
+        var importDisk=new BackgroundTransportTest.Disk();
+        var incoming=new BackgroundMailbox(importDisk,scope,a.certificate(),true);
+        incoming.initialize();incoming.receive(envelope);
+        var item=incoming.pending().get(0);
+        final class Journal implements BackgroundImport.Journal {
+            SharedJournal state;
+            boolean locked,fail;
+            Journal(SharedJournal state){this.state=state;}
+            public void current()throws IOException{if(locked)throw new IOException("Locked");}
+            public SharedJournal read(){return state;}
+            public void commit(SharedJournal value)throws IOException{
+                if(fail)throw new IOException("Synthetic commit failure");state=value;
+            }
+        }
+        var vault=new Journal(receiver);
+        var receipts=new ArrayList<SharedJournal.Receipt>();
+        BackgroundImport.ReceiptQueue persist=(journal,receipt)->{
+            if(!receipts.contains(receipt))receipts.add(receipt);
+        };
+        vault.locked=true;
+        rejects(()->BackgroundImport.apply(item,scope,a.certificate(),key.getPrivate(),
+            vault,persist,incoming::applied));
+        check(receipts.isEmpty()&&incoming.pending().size()==1);
+        vault.locked=false;vault.fail=true;
+        rejects(()->BackgroundImport.apply(item,scope,a.certificate(),key.getPrivate(),
+            vault,persist,incoming::applied));
+        check(receipts.isEmpty()&&incoming.pending().size()==1);
+        vault.fail=false;
+        rejects(()->BackgroundImport.apply(item,scope,a.certificate(),key.getPrivate(),
+            vault,(journal,receipt)->{throw new IOException("Receipt storage failed");},incoming::applied));
+        check(receipts.isEmpty()&&incoming.pending().size()==1);
+        BackgroundImport.apply(item,scope,a.certificate(),key.getPrivate(),
+            vault,persist,incoming::applied);
+        check(receipts.size()==1&&incoming.pending().isEmpty());
+        check(sender.accept(receipts.get(0)).pending().isEmpty());
+
+        var revoked=new Journal(receiver.allow(category,false));
+        var revokedDisk=new BackgroundTransportTest.Disk();
+        var revokedInbox=new BackgroundMailbox(revokedDisk,scope,a.certificate(),true);
+        revokedInbox.initialize();revokedInbox.receive(envelope);
+        rejects(()->BackgroundImport.apply(revokedInbox.pending().get(0),scope,a.certificate(),
+            key.getPrivate(),revoked,persist,revokedInbox::applied));
+        check(revokedInbox.pending().size()==1);
+        System.out.println("Background authenticated wire/import: "+checks+" checks passed");
+    }
+}
