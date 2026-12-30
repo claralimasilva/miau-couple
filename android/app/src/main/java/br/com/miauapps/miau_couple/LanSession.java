@@ -38,12 +38,14 @@ import javax.security.auth.x500.X500Principal;
 final class LanSession {
     private static final String KEY = "miau-couple-lan-identity-v1";
     private static final long INVITE_MS = 120_000;
-    private static final String VERSION = "miau-couple-lan-v1";
+    private static final String VERSION = LanPairing.VERSION;
     private final Context context;
     private final VaultStorage vault;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private long serial;
-    private boolean foreground, accepted;
+    private boolean foreground;
+    private LanPairing.Confirmation confirmation;
+    private LanPairing.Invitation activeInvitation;
     private String phase = "offline", message = "", qr = "", matrix = "", code = "";
     private Socket activeSocket;
     private ServerSocket activeListener;
@@ -60,7 +62,10 @@ final class LanSession {
 
     synchronized void stop() {
         serial++;
-        accepted = false;
+        if (confirmation != null) confirmation.cancel();
+        if (activeInvitation != null) activeInvitation.cancel();
+        confirmation = null;
+        activeInvitation = null;
         phase = "offline";
         message = "";
         qr = "";
@@ -70,7 +75,6 @@ final class LanSession {
         close(activeListener);
         activeSocket = null;
         activeListener = null;
-        notifyAll();
     }
 
     synchronized void destroy() {
@@ -126,6 +130,7 @@ final class LanSession {
         result.put("qr", qr);
         result.put("matrix", matrix);
         result.put("code", code);
+        result.put("confirmationToken", confirmation == null ? "" : confirmation.display().token());
         result.put("paired", state.paired());
         result.put("pending", state.pending() != 0);
         result.put("peerMood", state.peerMood());
@@ -149,13 +154,14 @@ final class LanSession {
         message = "Vínculo e humor recebido removidos neste aparelho.";
     }
 
-    synchronized void confirm() {
+    synchronized void confirm(String expectedProof) throws IOException {
         requireAccess();
-        if (!phase.equals("confirm") || code.isEmpty()) throw new IllegalStateException("No confirmation");
-        accepted = true;
+        if (!phase.equals("confirm") || confirmation == null || code.isEmpty())
+            throw new IllegalStateException("No confirmation");
+        // The exact token and code rendered by Flutter identify this local attempt.
+        confirmation.confirm(expectedProof, SystemClock.elapsedRealtime());
         phase = "waiting";
         message = "Aguardando a confirmação da outra pessoa.";
-        notifyAll();
     }
 
     synchronized void invite() throws Exception {
@@ -200,7 +206,10 @@ final class LanSession {
                     qr = "";
                     matrix = "";
                     code = "";
-                    accepted = false;
+                    if (confirmation != null) confirmation.cancel();
+                    if (activeInvitation != null) activeInvitation.cancel();
+                    confirmation = null;
+                    activeInvitation = null;
                     if (!phase.equals("error")) phase = "offline";
                 }
             }
@@ -217,8 +226,9 @@ final class LanSession {
         catch (IOException failure) { close(socket); throw failure; }
     }
 
-    private synchronized void offer(long generation, Invitation invitation) throws Exception {
+    private synchronized void offer(long generation, Invitation invitation, LanPairing.Invitation gate) throws Exception {
         current(generation);
+        activeInvitation = gate;
         qr = invitation.encode();
         var bits = new QRCodeWriter().encode(qr, BarcodeFormat.QR_CODE, 0, 0,
             Map.of(EncodeHintType.MARGIN, 4, EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.M));
@@ -232,28 +242,40 @@ final class LanSession {
         message = "Mostre este QR no outro aparelho. Válido por 2 minutos.";
     }
 
-    private synchronized void showCode(long generation, String value) throws Exception {
+    private synchronized LanPairing.Confirmation showCode(long generation, String value, long deadline) throws Exception {
         current(generation);
+        if (confirmation != null) confirmation.cancel();
+        confirmation = new LanPairing.Confirmation(value, deadline);
         qr = "";
         matrix = "";
-        code = value;
+        code = confirmation.display().code();
         phase = "confirm";
         message = "Compare o código nos dois aparelhos antes de confirmar.";
+        return confirmation;
     }
 
-    private synchronized void awaitConfirmation(long generation, long deadline) throws Exception {
-        while (!accepted) {
-            current(generation);
-            long remaining = deadline - SystemClock.elapsedRealtime();
-            if (remaining <= 0) throw new IOException("Confirmation expired");
-            wait(Math.min(remaining, 1000));
-        }
-        current(generation);
-        if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("Confirmation expired");
+    private LanPairing.Hooks hooks(long generation) {
+        return new LanPairing.Hooks() {
+            @Override public long now() { return SystemClock.elapsedRealtime(); }
+            @Override public void current() throws Exception { LanSession.this.current(generation); }
+            @Override public void confirmHuman(String value, long deadline) throws Exception {
+                LanPairing.Confirmation gate = showCode(generation, value, deadline);
+                // Gate wait does not hold the session lock; stop can cancel it immediately.
+                gate.await(SystemClock::elapsedRealtime);
+                LanSession.this.current(generation);
+            }
+            @Override public void persist(String peer, String epoch) throws Exception {
+                persistPair(generation, peer, epoch);
+            }
+        };
     }
 
     private synchronized void connected(long generation) throws Exception {
         current(generation);
+        if (confirmation != null) confirmation.cancel();
+        if (activeInvitation != null) activeInvitation.cancel();
+        confirmation = null;
+        activeInvitation = null;
         code = "";
         qr = "";
         matrix = "";
@@ -368,9 +390,11 @@ final class LanSession {
             listener.setSoTimeout((int) INVITE_MS);
             Invitation invitation = new Invitation(wifi.address(), listener.getLocalPort(), ownPin, UUID.randomUUID().toString());
             long deadline = SystemClock.elapsedRealtime() + INVITE_MS;
-            offer(generation, invitation);
+            LanPairing.Invitation gate = new LanPairing.Invitation(invitation.id(), deadline);
+            offer(generation, invitation, gate);
             try (Socket raw = listener.accept()) {
                 register(generation, raw);
+                gate.claim(SystemClock.elapsedRealtime());
                 synchronized (this) {
                     current(generation);
                     qr = "";
@@ -384,31 +408,7 @@ final class LanSession {
                     DataInputStream in = new DataInputStream(tls.getInputStream());
                     DataOutputStream out = new DataOutputStream(tls.getOutputStream());
                     String peer = LanTls.peerPin(tls);
-                    if (!LanState.readField(in).equals(VERSION) ||
-                        !LanState.readField(in).equals(invitation.id()) ||
-                        SystemClock.elapsedRealtime() >= deadline)
-                        throw new IOException("Expired or wrong invitation");
-                    String remoteEpoch = LanState.readField(in), clientNonce = LanState.readField(in);
-                    if (!remoteEpoch.equals(initial.epoch()) ||
-                        (initial.paired() && !initial.pin().equals(peer)))
-                        throw new IOException("Old or different pairing");
-                    String epoch = initial.paired() ? initial.epoch() : invitation.id();
-                    String serverNonce = LanState.nonce();
-                    LanState.writeField(out, VERSION);
-                    LanState.writeField(out, epoch);
-                    LanState.writeField(out, serverNonce);
-                    out.flush();
-                    showCode(generation, LanState.confirmationCode(ownPin, peer, invitation.id(), serverNonce, clientNonce));
-                    awaitConfirmation(generation, deadline);
-                    if (in.readUnsignedByte() != 1 || SystemClock.elapsedRealtime() >= deadline)
-                        throw new IOException("Confirmation rejected");
-                    out.writeByte(1);
-                    out.flush();
-                    if (in.readUnsignedByte() != 2 || SystemClock.elapsedRealtime() >= deadline)
-                        throw new IOException("Pairing not committed");
-                    persistPair(generation, peer, epoch);
-                    out.writeByte(2);
-                    out.flush();
+                    LanPairing.server(in, out, gate, initial, ownPin, peer, hooks(generation));
                     connected(generation);
                     tls.setSoTimeout(15000);
                     while (true) {
@@ -437,28 +437,8 @@ final class LanSession {
                 DataInputStream in = new DataInputStream(tls.getInputStream());
                 DataOutputStream out = new DataOutputStream(tls.getOutputStream());
                 String peer = LanTls.peerPin(tls);
-                String clientNonce = LanState.nonce();
-                LanState.writeField(out, VERSION);
-                LanState.writeField(out, target.id());
-                LanState.writeField(out, initial.epoch());
-                LanState.writeField(out, clientNonce);
-                out.flush();
-                if (!LanState.readField(in).equals(VERSION)) throw new IOException("Wrong protocol");
-                String epoch = LanState.readField(in), serverNonce = LanState.readField(in);
-                if (!epoch.equals(initial.paired() ? initial.epoch() : target.id()))
-                    throw new IOException("Wrong epoch");
-                long deadline = SystemClock.elapsedRealtime() + INVITE_MS;
-                showCode(generation, LanState.confirmationCode(peer, ownPin, target.id(), serverNonce, clientNonce));
-                awaitConfirmation(generation, deadline);
-                out.writeByte(1);
-                out.flush();
-                if (in.readUnsignedByte() != 1 || SystemClock.elapsedRealtime() >= deadline)
-                    throw new IOException("Confirmation rejected");
-                persistPair(generation, peer, epoch);
-                out.writeByte(2);
-                out.flush();
-                if (in.readUnsignedByte() != 2 || SystemClock.elapsedRealtime() >= deadline)
-                    throw new IOException("Pairing not committed");
+                LanPairing.client(in, out, target.id(), SystemClock.elapsedRealtime() + INVITE_MS,
+                    initial, ownPin, peer, hooks(generation));
                 connected(generation);
                 tls.setSoTimeout(15000);
                 while (true) {

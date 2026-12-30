@@ -8,6 +8,7 @@ typedef LanStatus = ({
   String qr,
   String matrix,
   String code,
+  String confirmationToken,
   bool paired,
   bool pending,
   Mood? peerMood,
@@ -21,6 +22,7 @@ const LanStatus emptyLanStatus = (
   qr: '',
   matrix: '',
   code: '',
+  confirmationToken: '',
   paired: false,
   pending: false,
   peerMood: null,
@@ -35,6 +37,7 @@ const LanStatus unavailableLanStatus = (
   qr: '',
   matrix: '',
   code: '',
+  confirmationToken: '',
   paired: false,
   pending: false,
   peerMood: null,
@@ -65,6 +68,7 @@ class AndroidLanLink implements LanLink {
       qr: raw['qr'] as String,
       matrix: raw['matrix'] as String,
       code: raw['code'] as String,
+      confirmationToken: raw['confirmationToken'] as String,
       paired: raw['paired'] as bool,
       pending: raw['pending'] as bool,
       peerMood: mood.isEmpty ? null : Mood.values.byName(mood),
@@ -84,6 +88,9 @@ class AndroidLanLink implements LanLink {
       'forget',
     };
     if (!allowed.contains(method)) throw ArgumentError('Ação desconhecida');
+    if (method == 'confirm' && (value == null || value.isEmpty)) {
+      throw ArgumentError('Confirmação sem tentativa exibida');
+    }
     await _channel.invokeMethod<void>(method, value);
   }
 

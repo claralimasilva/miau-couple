@@ -89,7 +89,7 @@ public class MainActivity extends FlutterActivity {
                     case "status" -> result.success(lan.status());
                     case "invite" -> { stopScanner(); lan.invite(); result.success(null); }
                     case "connect" -> { stopScanner(); lan.connect(call.arguments()); result.success(null); }
-                    case "confirm" -> { lan.confirm(); result.success(null); }
+                    case "confirm" -> { lan.confirm(call.arguments()); result.success(null); }
                     case "cancel" -> { lan.stop(); stopScanner(); result.success(null); }
                     case "shareMood" -> { lan.queueMood(call.arguments()); result.success(null); }
                     case "forget" -> { lan.forget(); stopScanner(); result.success(null); }

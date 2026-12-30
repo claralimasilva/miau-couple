@@ -2,7 +2,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:miau_couple/lan_link.dart';
+import 'package:miau_couple/lan_panel.dart';
 import 'package:miau_couple/main.dart';
 import 'package:miau_couple/model.dart';
 
@@ -25,6 +27,7 @@ class TestLan implements LanLink {
         qr: '',
         matrix: '',
         code: '',
+        confirmationToken: '',
         paired: true,
         pending: true,
         peerMood: Mood.sad,
@@ -68,6 +71,7 @@ void main() {
         qr: '',
         matrix: '',
         code: '',
+        confirmationToken: '',
         paired: true,
         pending: false,
         peerMood: Mood.sad,
@@ -90,4 +94,57 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('confirmação usa o token e o código que o botão exibiu', (
+    tester,
+  ) async {
+    screen(tester, const Size(320, 711), textScale: 2);
+    final link = TestLan();
+    LanStatus displayed(String token, String code) => (
+      phase: 'confirm',
+      message: '',
+      qr: '',
+      matrix: '',
+      code: code,
+      confirmationToken: token,
+      paired: false,
+      pending: false,
+      peerMood: null,
+      receivedAt: 0,
+      receivedSequence: 0,
+    );
+    final status = ValueNotifier<LanStatus>(
+      displayed('attempt-one', 'ABCDE 12345'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LanPairPanel(
+            link: link,
+            status: status,
+            action: (method, [value]) async {
+              await link.action(method, value);
+              return value ==
+                  '${status.value.confirmationToken}:${status.value.code}';
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final button = find.widgetWithText(FilledButton, 'Os códigos são iguais');
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    final oldClick = tester.widget<FilledButton>(button).onPressed!;
+    status.value = displayed('attempt-two', 'FFFFF 98765');
+    await tester.pumpAndSettle();
+    oldClick();
+    await tester.pumpAndSettle();
+    expect(link.calls.single, ('confirm', 'attempt-one:ABCDE 12345'));
+    // A fresh tap uses the new actual tuple. No bare confirmation.
+    await tap(tester, button);
+    expect(link.calls.last, ('confirm', 'attempt-two:FFFFF 98765'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    status.dispose();
+  });
 }

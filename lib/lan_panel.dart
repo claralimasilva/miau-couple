@@ -49,8 +49,9 @@ class _LanPairPanelState extends State<LanPairPanel> {
       if (!mounted) return;
       if (!ok) {
         setState(
-          () => error =
-              'Não foi possível concluir. Confira a conexão e tente novamente.',
+          () => error = method == 'confirm'
+              ? 'O código mudou ou expirou. Compare o código atual novamente.'
+              : 'Não foi possível concluir. Confira a conexão e tente novamente.',
         );
       } else if (method == 'connect') {
         input.clear();
@@ -231,7 +232,14 @@ class _LanPairPanelState extends State<LanPairPanel> {
                   ),
                   if (state.phase == 'confirm')
                     FilledButton(
-                      onPressed: busy ? null : () => run('confirm'),
+                      // Capture the immutable tuple rendered in this build.
+                      // The native gate rejects a click from an older transcript.
+                      onPressed: busy || state.confirmationToken.isEmpty
+                          ? null
+                          : () => run(
+                              'confirm',
+                              '${state.confirmationToken}:${state.code}',
+                            ),
                       child: const Text('Os códigos são iguais'),
                     ),
                 ] else if (state.phase == 'connected') ...[

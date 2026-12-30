@@ -13,10 +13,10 @@ for peer in A B; do
 done
 src="$root/android/app/src/main/java/br/com/miauapps/miau_couple"
 if command -v javac >/dev/null; then
-  javac -encoding UTF-8 -d "$work/classes" "$src/LanState.java" "$src/LanTls.java" \
+  javac -encoding UTF-8 -d "$work/classes" "$src/LanState.java" "$src/LanTls.java" "$src/LanPairing.java" \
     "$root/test/native/LanContractTest.java"
 else
   java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$work/classes" \
-    "$src/LanState.java" "$src/LanTls.java" "$root/test/native/LanContractTest.java"
+    "$src/LanState.java" "$src/LanTls.java" "$src/LanPairing.java" "$root/test/native/LanContractTest.java"
 fi
 java -cp "$work/classes" br.com.miauapps.miau_couple.LanContractTest "$work/A.p12" "$work/B.p12"
