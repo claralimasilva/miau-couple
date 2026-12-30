@@ -285,10 +285,26 @@ void main() {
     expect(find.text('Juntos'), findsNothing);
     await tap(tester, find.byTooltip('Alterar tipo de relacionamento'));
     expect(find.text('Juntos'), findsOneWidget);
-    await tap(tester, find.text('Namoro'));
+    final options = find.byType(CheckedPopupMenuItem<RelationshipMode>);
+    expect(options, findsNWidgets(RelationshipMode.values.length));
+    final dating = find.byWidgetPredicate(
+      (widget) =>
+          widget is CheckedPopupMenuItem<RelationshipMode> &&
+          widget.value == RelationshipMode.dating,
+    );
+    expect(dating, findsOneWidget);
+    expect(
+      tester.widget<CheckedPopupMenuItem<RelationshipMode>>(dating).checked,
+      isFalse,
+    );
+    await tap(tester, dating);
+    expect(options, findsNothing);
+    expect(find.text('Namoro'), findsOneWidget);
     expect(find.text('Juntos'), findsNothing);
     expect(find.text('Casamento'), findsNothing);
+    expect(find.byTooltip('Alterar tipo de relacionamento'), findsOneWidget);
     final restored = CoupleData.decode(vault.raw!);
+    expect(restored.mode, RelationshipMode.dating);
     expect(restored.start, '2026-12-25');
     expect(restored.wedding, '2026-12-28');
     expect(find.text('Casamento desde 28/12/2026'), findsNothing);
