@@ -270,7 +270,8 @@ final class LanSession {
             generator.initialize(new KeyGenParameterSpec.Builder(KEY,
                 KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
                 .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384)
+                // TLS providers may sign a digest they computed themselves.
+                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384)
                 .setCertificateSubject(new X500Principal("CN=Miau Couple LAN"))
                 .setCertificateNotBefore(new Date(today - 86_400_000L))
                 .setCertificateNotAfter(new Date(today + 315_360_000_000L))
