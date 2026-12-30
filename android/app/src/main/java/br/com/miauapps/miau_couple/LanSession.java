@@ -49,6 +49,9 @@ final class LanSession implements SharedBridge.Session {
     private String phase = "offline", message = "", qr = "", matrix = "", code = "";
     private Socket activeSocket;
     private ServerSocket activeListener;
+    private boolean automaticSession;
+    private int autoBatches;
+    private long autoRetryAfter;
 
     LanSession(Context context, VaultStorage vault) {
         this.context = context.getApplicationContext();
@@ -56,6 +59,7 @@ final class LanSession implements SharedBridge.Session {
     }
 
     synchronized void foreground(boolean value) {
+        if(value&&!foreground){autoBatches=0;autoRetryAfter=0;}
         foreground = value;
         if (!value) stop();
     }
@@ -68,6 +72,7 @@ final class LanSession implements SharedBridge.Session {
         activeInvitation = null;
         phase = "offline";
         activeProtocol = LanPairing.Protocol.LEGACY;
+        automaticSession=false;
         message = "";
         qr = "";
         matrix = "";
@@ -395,6 +400,7 @@ final class LanSession implements SharedBridge.Session {
 
     @Override public synchronized SharedBridge.Connection sharedConnection() throws Exception {
         requireAccess();
+        if(SharedBridge.ENABLED)maybeAutoReconnect();
         LanState state = vault.readLan();
         boolean orphan = !state.sharedRequired() && vault.hasSharedArtifact();
         boolean isShared = activeProtocol == LanPairing.Protocol.SHARED;
@@ -411,6 +417,7 @@ final class LanSession implements SharedBridge.Session {
             if (phase.equals("offline") || phase.equals("error")) return;
             throw new IOException("Wrong connection protocol");
         }
+        if(vault.readLan().sharedReady())autoRetryAfter=Long.MAX_VALUE;
         stop();
     }
 
@@ -501,6 +508,7 @@ final class LanSession implements SharedBridge.Session {
         // already received by the other person cannot be recalled.
         stop();
         vault.saveShared(next, before.own());
+        autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
     }
 
     @Override public synchronized void allowSharedAnswer(String epoch, String peer, String authorScope, String stableId,
@@ -511,6 +519,7 @@ final class LanSession implements SharedBridge.Session {
         if (next == before) return;
         stop();
         vault.saveShared(next, before.own());
+        autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
     }
 
     // The stable source reservation, local sharing intent, daily assignment and
@@ -538,6 +547,147 @@ final class LanSession implements SharedBridge.Session {
         var result=before.assignDaily(day,eligible,digest);
         if (result.next()!=before) vault.saveShared(result.next(),before.own());
         return result.assignment();
+    }
+
+    @Override public synchronized void pauseReconnect(String epoch,String peer,boolean expected,boolean paused)throws Exception {
+        SharedJournal before=localShared(epoch,peer);
+        if(before.reconnectPaused()!=expected)throw new IOException("Reconnect preference changed");
+        SharedJournal next=before.pauseReconnect(paused);
+        if(next==before)return;
+        stop();
+        vault.saveShared(next,before.own());
+        autoBatches=0;autoRetryAfter=0;
+        if(!paused)maybeAutoReconnect();
+    }
+
+    /** Only a previously human-confirmed QR/mTLS connection establishes a
+     * private endpoint. No endpoint advertised by an untrusted frame. */
+    private synchronized void rememberEndpoint(long generation,String own,String peer,InetAddress address) {
+        try {
+            current(generation);
+            if(activeProtocol!=LanPairing.Protocol.SHARED||!privateIp(address))return;
+            SharedJournal before=localShared();
+            if(!before.own().equals(own)||!before.peer().equals(peer))return;
+            SharedJournal next=before.rememberReconnectHost(address.getHostAddress());
+            if(next!=before)vault.saveShared(next,own);
+            autoBatches=0;autoRetryAfter=0;
+        } catch(Exception unavailable) {
+            // Endpoint is optional; already confirmed QR sharing remains valid.
+        }
+    }
+
+    synchronized void maybeAutoReconnect() {
+        if(!SharedBridge.ENABLED||!foreground||!vault.isUnlocked()||
+           !(phase.equals("offline")||phase.equals("error"))||autoBatches>=3||
+           SystemClock.elapsedRealtime()<autoRetryAfter)return;
+        try {
+            LanState pair=vault.readLan();
+            if(!pair.sharedReady())return;
+            SharedJournal journal=localShared();
+            if(journal.reconnectPaused()||journal.reconnectHost().isEmpty())return;
+            Wifi network=wifi();
+            String host=journal.reconnectHost();
+            if(!SharedReconnect.validPrivateHost(host))return;
+            // Numeric IPv4 only; no service lookup, discovery, broadcast or scan.
+            InetAddress destination=InetAddress.getByName(host);
+            if(!network.contains(destination))return;
+            stop();
+            automaticSession=true;
+            activeProtocol=LanPairing.Protocol.SHARED;
+            long generation=serial;
+            int attempts=++autoBatches;
+            autoRetryAfter=SystemClock.elapsedRealtime()+(attempts==1?15000:attempts==2?45000:120000);
+            phase="starting";message="Aguardando meu par na rede Wi-Fi.";
+            String epoch=journal.epoch(),own=journal.own(),peer=journal.peer();
+            worker.execute(()->runReconnect(generation,epoch,own,peer,destination));
+        } catch(Exception unavailable) {
+            // No repeated network probing while unavailable. Next explicit
+            // foreground/credential action may retry; QR remains available.
+            autoBatches++;autoRetryAfter=SystemClock.elapsedRealtime()+45000;
+        }
+    }
+
+    private void reconnectCurrent(long generation,String epoch,String own,String peer)throws Exception {
+        synchronized(this) {
+            checkShared(generation,epoch,peer);
+            SharedJournal current=localShared(epoch,peer);
+            if(!current.own().equals(own)||current.reconnectPaused()||!automaticSession)
+                throw new IOException("Reconnect retired");
+        }
+    }
+
+    private void runReconnect(long generation,String epoch,String own,String peer,InetAddress destination) {
+        try {
+            reconnectCurrent(generation,epoch,own,peer);
+            Wifi network=wifi();
+            if(!network.contains(destination))throw new IOException("Reconnect subnet changed");
+            LanTls.Identity identity=identity();
+            if(!LanTls.fingerprint(identity.certificate()).equals(own))throw new IOException("Local identity changed");
+            boolean server=SharedReconnect.serverRole(own,peer);
+            if(server) {
+                try(ServerSocket listener=new ServerSocket()) {
+                    register(generation,listener);listener.setReuseAddress(true);
+                    listener.bind(new InetSocketAddress(network.address(),SharedReconnect.PORT),1);
+                    // Blocking private-interface accept has no network polling.
+                    // stop()/lock closes the listener immediately.
+                    int failures=0;
+                    while(failures<3) {
+                        reconnectCurrent(generation,epoch,own,peer);
+                        try(Socket raw=listener.accept()) {
+                            register(generation,raw);
+                            if(!network.contains(raw.getInetAddress())||!destination.equals(raw.getInetAddress()))
+                                throw new IOException("Unexpected reconnect address");
+                            exchangeReconnect(generation,epoch,own,peer,identity,raw,true);
+                        } catch(Exception failure) {
+                            reconnectCurrent(generation,epoch,own,peer);
+                            failures++;
+                            synchronized(this){phase="starting";message="Aguardando meu par na rede Wi-Fi.";}
+                        }
+                    }
+                }
+            } else {
+                try(Socket raw=network.network().getSocketFactory().createSocket()) {
+                    register(generation,raw);raw.connect(new InetSocketAddress(destination,SharedReconnect.PORT),5000);
+                    exchangeReconnect(generation,epoch,own,peer,identity,raw,false);
+                }
+            }
+        } catch(Exception unavailable) {
+            synchronized(this) {
+                if(generation==serial&&foreground&&vault.isUnlocked()) {
+                    phase="offline";message="Meu par está indisponível no Wi-Fi. O registro continua salvo.";
+                }
+            }
+        } finally {
+            synchronized(this) {
+                if(generation==serial){
+                    close(activeSocket);close(activeListener);activeSocket=null;activeListener=null;
+                    phase="offline";automaticSession=false;
+                }
+            }
+        }
+    }
+
+    private void exchangeReconnect(long generation,String epoch,String own,String peer,
+            LanTls.Identity identity,Socket raw,boolean server)throws Exception {
+        reconnectCurrent(generation,epoch,own,peer);
+        raw.setSoTimeout(5000);
+        try(SSLSocket tls=LanTls.secure(raw,identity,peer,server)) {
+            tls.setSoTimeout(5000);
+            String observed=LanTls.peerPin(tls);
+            DataInputStream in=new DataInputStream(tls.getInputStream());
+            DataOutputStream out=new DataOutputStream(tls.getOutputStream());
+            SharedReconnect.Current gate=()->reconnectCurrent(generation,epoch,own,peer);
+            if(server)SharedReconnect.server(in,out,epoch,own,peer,observed,gate);
+            else SharedReconnect.client(in,out,epoch,own,peer,observed,gate);
+            gate.check();
+            SharedExchange.Store store=sharedStore(generation,own,peer);
+            connected(generation);tls.setSoTimeout(15000);
+            while(true) {
+                gate.check();
+                if(server)SharedExchange.serverRound(in,out,store);
+                else {SharedExchange.clientRound(in,out,store);Thread.sleep(1500);}
+            }
+        }
     }
 
     private static LanTls.Identity identity() throws Exception {
@@ -667,6 +817,7 @@ final class LanSession implements SharedBridge.Session {
                     DataOutputStream out = new DataOutputStream(tls.getOutputStream());
                     String peer = LanTls.peerPin(tls);
                     LanPairing.server(in, out, gate, initial, ownPin, peer, protocol, hooks(generation, ownPin, protocol));
+                    if(protocol==LanPairing.Protocol.SHARED)rememberEndpoint(generation,ownPin,peer,raw.getInetAddress());
                     SharedExchange.Store store = protocol == LanPairing.Protocol.SHARED
                         ? sharedStore(generation, ownPin, peer) : null;
                     connected(generation);
@@ -703,6 +854,7 @@ final class LanSession implements SharedBridge.Session {
                 String peer = LanTls.peerPin(tls);
                 LanPairing.client(in, out, target.id(), SystemClock.elapsedRealtime() + INVITE_MS,
                     initial, ownPin, peer, target.protocol(), hooks(generation, ownPin, target.protocol()));
+                if(target.protocol()==LanPairing.Protocol.SHARED)rememberEndpoint(generation,ownPin,peer,raw.getInetAddress());
                 SharedExchange.Store store = target.protocol() == LanPairing.Protocol.SHARED
                     ? sharedStore(generation, ownPin, peer) : null;
                 connected(generation);

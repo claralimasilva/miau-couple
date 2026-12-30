@@ -205,7 +205,9 @@ public class MainActivity extends FlutterActivity {
                                 auth.getCryptoObject() == null || auth.getCryptoObject().getCipher() == null) {
                                 throw new IllegalStateException("Authentication unavailable");
                             }
-                            result.success(vault.completeUnlock(operation, auth.getCryptoObject().getCipher()));
+                            String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
+                            if(SharedBridge.ENABLED)lan.maybeAutoReconnect();
+                            result.success(opened);
                         } catch (Exception failure) {
                             lock();
                             result.error("UNREADABLE", "Não foi possível abrir os dados. O arquivo local foi preservado.", null);

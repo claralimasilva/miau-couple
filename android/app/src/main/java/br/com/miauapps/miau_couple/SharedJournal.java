@@ -33,6 +33,7 @@ final class SharedJournal {
     private static final int LOCAL_MAGIC = 0x4d434c31;  // MCL1, encrypted local-only extension
     private static final int MAX_SOURCE_BINDINGS = 4096;
     private static final int AUTO_MAGIC = 0x4d434131; // MCA1 local-only receipt extension
+    private static final int RECONNECT_MAGIC=0x4d435231; // MCR1 encrypted local endpoint
     static final int MAX_AUTO_RECEIPTS = 4096;
     private static final int MAX_CYCLE_USED = 4096;
 
@@ -171,6 +172,8 @@ final class SharedJournal {
     private final TreeSet<String> cycleUsed = new TreeSet<>();
     private String cycleStart = "";
     private final TreeMap<String,String> autoReceipts = new TreeMap<>();
+    private String reconnectHost="";
+    private boolean reconnectPaused;
 
     SharedJournal(String epoch, String own, String peer) {
         binding(epoch, own);
@@ -194,6 +197,7 @@ final class SharedJournal {
         cycleUsed.addAll(other.cycleUsed);
         cycleStart=other.cycleStart;
         autoReceipts.putAll(other.autoReceipts);
+        reconnectHost=other.reconnectHost;reconnectPaused=other.reconnectPaused;
     }
 
     String epoch() { return epoch; }
@@ -446,6 +450,21 @@ final class SharedJournal {
         } else next=new SharedJournal(this);
         next.sourceBindings.put(id,b.retire());
         return next.checked();
+    }
+
+    String reconnectHost(){return reconnectHost;}
+    boolean reconnectPaused(){return reconnectPaused;}
+
+    /** Only the authenticated native session can call this after the initial
+     * human-confirmed QR. Never learn or advertise an endpoint from frames. */
+    SharedJournal rememberReconnectHost(String host) {
+        if(!SharedReconnect.validPrivateHost(host))throw invalid("Invalid reconnect endpoint");
+        if(reconnectHost.equals(host))return this;
+        SharedJournal next=new SharedJournal(this);next.reconnectHost=host;return next.checked();
+    }
+    SharedJournal pauseReconnect(boolean paused) {
+        if(reconnectPaused==paused)return this;
+        SharedJournal next=new SharedJournal(this);next.reconnectPaused=paused;return next.checked();
     }
 
     enum AutoKind { CREATE, UPDATE, DELETE }
@@ -996,7 +1015,7 @@ final class SharedJournal {
             }
             writeReveals(out, localReveals); writeReveals(out, remoteReveals);
             writeSlots(out,b,sent); writeSlots(out,b,received);
-            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty()) writeLocal(out);
+            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty() || !reconnectHost.isEmpty() || reconnectPaused) writeLocal(out);
             out.flush();
             if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
             return b.toByteArray();
@@ -1073,6 +1092,7 @@ final class SharedJournal {
             out.writeInt(AUTO_MAGIC);out.writeInt(autoReceipts.size());
             for(var e:autoReceipts.entrySet()){writeString(out,e.getKey());writeString(out,e.getValue());}
         }
+        if(!reconnectHost.isEmpty()||reconnectPaused){out.writeInt(RECONNECT_MAGIC);writeString(out,reconnectHost);out.writeByte(reconnectPaused?1:0);}
     }
 
     private void readLocal(DataInputStream in) throws IOException {
@@ -1115,13 +1135,23 @@ final class SharedJournal {
         }
         if (!expected.equals(cycleUsed)) throw new IOException("Question cycle inconsistent");
         if(in.available()>0) {
-            if(in.readInt()!=AUTO_MAGIC)throw new IOException("Unknown automatic receipt extension");
-            n=in.readInt();if(n<=0||n>MAX_AUTO_RECEIPTS)throw new IOException("Automatic receipt count");
-            for(int i=0;i<n;i++) {
-                String id=readString(in),digest=readString(in);uuid(id);
-                if(!digest.matches("[0-9a-f]{64}")||autoReceipts.put(id,digest)!=null)
-                    throw new IOException("Automatic receipt identity");
+            int marker=in.readInt();
+            boolean nextMarker=true;
+            if(marker==AUTO_MAGIC) {
+                n=in.readInt();if(n<=0||n>MAX_AUTO_RECEIPTS)throw new IOException("Automatic receipt count");
+                for(int i=0;i<n;i++) {
+                    String id=readString(in),digest=readString(in);uuid(id);
+                    if(!digest.matches("[0-9a-f]{64}")||autoReceipts.put(id,digest)!=null)
+                        throw new IOException("Automatic receipt identity");
+                }
+                nextMarker=in.available()>0;
+                if(nextMarker)marker=in.readInt();
             }
+            if(nextMarker&&marker==RECONNECT_MAGIC) {
+                reconnectHost=readString(in);reconnectPaused=readBoolean(in);
+                if((!reconnectHost.isEmpty()&&!SharedReconnect.validPrivateHost(reconnectHost))||
+                    (reconnectHost.isEmpty()&&!reconnectPaused))throw new IOException("Reconnect metadata");
+            } else if(nextMarker)throw new IOException("Unknown local extension");
         }
     }
 

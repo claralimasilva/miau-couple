@@ -14,13 +14,13 @@ done
 src="$root/android/app/src/main/java/br/com/miauapps/miau_couple"
 if command -v javac >/dev/null; then
   javac -encoding UTF-8 -d "$work/classes" "$src/LanState.java" "$src/LanTls.java" "$src/LanPairing.java" \
-    "$src/SharedJournal.java" "$src/AutoSnapshot.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" "$src/SharedBridge.java" \
-    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java" "$root/test/native/SharedBridgeTest.java" "$root/test/native/SharedLocalModelTest.java" "$root/test/native/SharedAutomaticTest.java"
+    "$src/SharedJournal.java" "$src/AutoSnapshot.java" "$src/SharedReconnect.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" "$src/SharedBridge.java" \
+    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java" "$root/test/native/SharedBridgeTest.java" "$root/test/native/SharedLocalModelTest.java" "$root/test/native/SharedAutomaticTest.java" "$root/test/native/SharedReconnectTest.java"
 else
   java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$work/classes" \
     "$src/LanState.java" "$src/LanTls.java" "$src/LanPairing.java" \
-    "$src/SharedJournal.java" "$src/AutoSnapshot.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" "$src/SharedBridge.java" \
-    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java" "$root/test/native/SharedBridgeTest.java" "$root/test/native/SharedLocalModelTest.java" "$root/test/native/SharedAutomaticTest.java"
+    "$src/SharedJournal.java" "$src/AutoSnapshot.java" "$src/SharedReconnect.java" "$src/SharedExchange.java" "$src/SharedPairPersistence.java" "$src/SharedBridge.java" \
+    "$root/test/native/LanContractTest.java" "$root/test/native/SharedJournalTest.java" "$root/test/native/SharedExchangeTest.java" "$root/test/native/SharedPairPersistenceTest.java" "$root/test/native/SharedBridgeTest.java" "$root/test/native/SharedLocalModelTest.java" "$root/test/native/SharedAutomaticTest.java" "$root/test/native/SharedReconnectTest.java"
 fi
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedPairPersistenceTest
 java -cp "$work/classes" br.com.miauapps.miau_couple.LanContractTest "$work/A.p12" "$work/B.p12"
@@ -29,3 +29,4 @@ java -cp "$work/classes" br.com.miauapps.miau_couple.SharedExchangeTest "$work/A
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedBridgeTest
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedLocalModelTest
 java -cp "$work/classes" br.com.miauapps.miau_couple.SharedAutomaticTest
+java -cp "$work/classes" br.com.miauapps.miau_couple.SharedReconnectTest "$work/A.p12" "$work/B.p12"

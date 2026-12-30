@@ -474,3 +474,41 @@ A prova de fronteira é de codec/estado puro, **não** Android AtomicFile real.
 Fixtures Dart de diff/histórico/IDs e categoria OFF staged, não executadas por
 falta de SDK; Android/Flutter analyzer/runtime/QA físico v2 pendentes. Sem CI,
 APK, rede externa ou publicação.
+
+## Etapa candidata: reconexão local automática com o par já confirmado
+
+- Depois de um QR v2 confirmado por ambos e TLS com certificado verificado,
+  guarda somente o IPv4 privado numérico do outro aparelho na extensão local
+  cifrada MCR1 do SharedJournal, atrelada ao mesmo owner/peer/epoch. Não grava
+  identificadores em broadcast, não anuncia nome, perfil ou QR, não usa
+  servidor/relay/internet, não faz scanner de IP nem DNS de descoberta.
+- Ao desbloquear/abrir os dois apps, papel servidor é fingerprint menor
+  (independente de gênero), escuta uma porta fixa local apenas no IP Wi-Fi
+  privado. Outro papel conecta exclusivamente ao último IPv4 privado autenticado,
+  mesma sub-rede. Servidor rejeita IP diferente antes de TLS. Ambos exigem
+  mTLS TLS1.3 pinado do par persistido + nonce de ambos os lados, comprovam
+  época exata e papel antes de trocar controles/frames do SharedExchange.
+  Nada de novo pareamento sem QR. Se IP/rede mudou ou porta indisponível,
+  novo QR explícito é o fallback; não tenta descobrir outros dispositivos.
+- Servidor aguarda por accept bloqueante, sem polling de rede, e fecha
+  socket/listener ao bloquear, fechar, revogar preferência ou trocar sessão.
+  Até 3 falhas por rodada; cliente no máximo três tentativas por foreground,
+  limitadas por backoff 15/45/120s, nenhuma varredura. Poll local de status
+  existente só dispara após essa janela, não inicia conexões repetidas por
+  interação. Após concessão/revogação explícita na UI, fecha o socket antes da
+  gravação do novo grant, retoma se a opção automática estiver ativa.
+- Preferência **Conexão automática pelo Wi-Fi** persistida por vínculo,
+  pausa/retoma com CAS do estado exibido. Cancelar conexão confirmada
+  suprime tentativas automáticas até próxima abertura/ação explícita;
+  remover vínculo apaga o journal junto com endpoint e consentimentos.
+  Esta etapa não mantém app acordado/background nem gera notificação remota.
+  Se o par só abrir muito depois de todas as tentativas, reabrir o app
+  ou novo QR resolve; endereço DHCP não foi adivinhado.
+
+Prova local Java única: **876 verificações sintéticas PASS** (859 regressão +
+17 reconexão) com handshake reconnect real sobre TLS loopback pinado, época
+errada, chave errada e bloqueio impedindo qualquer frame, codec do
+endpoint e pausa, rejeição de endereço público/host/loopback e bytes finais.
+Não comprova socket Wi-Fi Android, lifecycle, DHCP, porta, conectividade
+real ou assinatura. Flutter/Dart SDK ausente; fixtures/estado tipado
+atualizados mas não executados. Gate permanece OFF e não houve ref/CI/APK.

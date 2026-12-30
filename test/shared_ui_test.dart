@@ -27,7 +27,7 @@ Map<String,Object> status({bool intimacy=false,bool confirm=false})=>{
   'code':confirm?'ABCDE 12345':'','confirmationToken':confirm?token:'',
   'sharedTransport':confirm,'pairingPhase':confirm?'NONE':'READY','ready':!confirm,
   'epoch':confirm?'':epoch,'peer':confirm?'':peer,'own':confirm?'':own,
-  'dailyCoordinator':!confirm,'grants':confirm?<Object>[]:[
+  'dailyCoordinator':!confirm,'reconnectAvailable':!confirm,'reconnectPaused':false,'grants':confirm?<Object>[]:[
     for(final c in SharedCategory.values){
       'category':c.wire,'localAllowed':c==SharedCategory.intimacy&&intimacy,
       'peerAllowed':c==SharedCategory.intimacy,'localRevision':c==SharedCategory.intimacy&&intimacy?1:0,

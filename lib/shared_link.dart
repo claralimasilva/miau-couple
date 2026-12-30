@@ -38,10 +38,10 @@ class SharedConnection {
     required this.phase,required this.message,required this.qr,required this.matrix,
     required this.code,required this.confirmationToken,required this.sharedTransport,
     required this.pairingPhase,required this.ready,required this.scope,required this.own,
-    required this.dailyCoordinator,required this.grants,
+    required this.dailyCoordinator,required this.reconnectAvailable,required this.reconnectPaused,required this.grants,
   });
   final String phase,message,qr,matrix,code,confirmationToken,pairingPhase,own;
-  final bool sharedTransport,ready,dailyCoordinator;
+  final bool sharedTransport,ready,dailyCoordinator,reconnectAvailable,reconnectPaused;
   final SharedScope? scope;
   final Map<SharedCategory,SharedGrant> grants;
   String? get displayedProof => phase=='confirm' && sharedTransport &&
@@ -49,20 +49,21 @@ class SharedConnection {
   factory SharedConnection.decode(Object? raw) {
     final m=sharedExact(raw,{
       'phase','message','qr','matrix','code','confirmationToken','sharedTransport',
-      'pairingPhase','ready','epoch','peer','own','dailyCoordinator','grants',
+      'pairingPhase','ready','epoch','peer','own','dailyCoordinator','reconnectAvailable','reconnectPaused','grants',
     });
     final ready=sharedBool(m,'ready'),epoch=sharedText(m,'epoch',36),peer=sharedText(m,'peer',64);
     final scope=epoch.isEmpty&&peer.isEmpty?null:SharedScope(epoch,peer);
     final own=sharedText(m,'own',64),pairingPhase=sharedText(m,'pairingPhase',16);
     final phase=sharedText(m,'phase',16),code=sharedText(m,'code',11),token=sharedText(m,'confirmationToken',36);
     final matrix=sharedText(m,'matrix',10000), daily=sharedBool(m,'dailyCoordinator');
+    final reconnectAvailable=sharedBool(m,'reconnectAvailable'),reconnectPaused=sharedBool(m,'reconnectPaused');
     if(!const {'offline','starting','offering','confirm','waiting','connected','error'}.contains(phase) ||
         !const {'NONE','PENDING','READY','RETIRING','ORPHAN'}.contains(pairingPhase) ||
         (code.isNotEmpty&&!RegExp(r'^[0-9A-F]{5} [0-9A-F]{5}$').hasMatch(code)) ||
         (matrix.isNotEmpty&&!RegExp(r'^[01]+$').hasMatch(matrix)) ||
         (token.isNotEmpty && sharedUuid(token)!=token) ||
         (ready&&(scope==null||pairingPhase!='READY'||sharedPin(own)==scope.peer||daily!=(own.compareTo(scope.peer)<0))) ||
-        (!ready&&(own.isNotEmpty||daily))) {
+        (!ready&&(own.isNotEmpty||daily||reconnectAvailable||reconnectPaused))) {
       throw const FormatException('Estado de conexão compartilhada inválido');
     }
     final values=m['grants'];
@@ -80,7 +81,7 @@ class SharedConnection {
     return SharedConnection._(phase:phase,message:sharedText(m,'message',1024),
       qr:sharedText(m,'qr',200),matrix:matrix,code:code,confirmationToken:token,
       sharedTransport:sharedBool(m,'sharedTransport'),pairingPhase:pairingPhase,ready:ready,
-      scope:scope,own:own,dailyCoordinator:daily,grants:Map.unmodifiable(grants));
+      scope:scope,own:own,dailyCoordinator:daily,reconnectAvailable:reconnectAvailable,reconnectPaused:reconnectPaused,grants:Map.unmodifiable(grants));
   }
 }
 class SharedRecordPage {
@@ -198,6 +199,11 @@ class SharedLink {
 
   Future<SharedConnection> connection() async =>
       SharedConnection.decode(await _enabled('connection'));
+  Future<void> pauseReconnect(SharedConnection displayed,bool paused,{bool Function()? stillCurrent}) async {
+    final scope=displayed.scope;
+    if(!displayed.ready||scope==null)throw const FormatException('Vínculo indisponível');
+    await _enabled('pauseReconnect',{...scope.fields,'expected':displayed.reconnectPaused,'paused':paused},stillCurrent);
+  }
   Future<void> invite({bool Function()? stillCurrent}) async { await _enabled('invite',null,stillCurrent); }
   Future<void> connect(String qr,{bool Function()? stillCurrent}) async { await _enabled('connect',{'qr':qr},stillCurrent); }
   Future<void> confirm(SharedConnection displayed,{bool Function()? stillCurrent}) async {

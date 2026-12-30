@@ -36,6 +36,8 @@ Map<String, Object> connection({bool allowed = true}) => {
   'peer': peer,
   'own': own,
   'dailyCoordinator': true,
+  'reconnectAvailable': true,
+  'reconnectPaused': false,
   'grants': [
     for (final c in SharedCategory.values)
       {

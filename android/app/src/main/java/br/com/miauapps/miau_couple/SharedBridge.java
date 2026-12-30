@@ -12,6 +12,7 @@ final class SharedBridge {
     record Connection(String phase,String message,String qr,String matrix,String code,String confirmationToken,
                       boolean sharedTransport,String pairingPhase,String epoch,String peer,boolean ready) {}
     interface Session {
+        default void pauseReconnect(String epoch,String peer,boolean expected,boolean paused)throws Exception {throw new IOException("Reconnect preference unavailable");}
         default Map<String,Object> saveAutomatic(String expected,String personal,SharedJournal.AutoBatch batch) throws Exception {throw new IOException("Automatic save unavailable");}
         Connection sharedConnection() throws Exception;
         SharedJournal sharedProjection() throws Exception;
@@ -67,6 +68,10 @@ final class SharedBridge {
                 }
                 var batch=new SharedJournal.AutoBatch(uuid(text(m,"batchId",36)),scope.epoch(),own,scope.peer(),changes);
                 return session.saveAutomatic(text(m,"expected",AutoSnapshot.MAX_BYTES),text(m,"personal",AutoSnapshot.MAX_BYTES),batch);
+            }
+            case "pauseReconnect" -> {
+                var m=exact(arguments,"epoch","peer","expected","paused");var scope=bound(session,m);
+                session.pauseReconnect(scope.epoch(),scope.peer(),bool(m,"expected"),bool(m,"paused"));return null;
             }
             case "connection" -> { none(arguments); return status(session); }
             case "invite" -> { none(arguments); session.inviteShared(); return null; }
@@ -211,11 +216,13 @@ final class SharedBridge {
         out.put("code",c.code());out.put("confirmationToken",c.confirmationToken());out.put("sharedTransport",c.sharedTransport());
         out.put("pairingPhase",c.pairingPhase());out.put("ready",c.ready());out.put("epoch",c.epoch());out.put("peer",c.peer());
         out.put("own","");out.put("dailyCoordinator",false);
+        out.put("reconnectAvailable",false);out.put("reconnectPaused",false);
         List<Map<String,Object>> grants=new ArrayList<>();
         if(c.ready()) {
             SharedJournal j=session.sharedProjection();
             if(!j.epoch().equals(c.epoch())||!j.peer().equals(c.peer())) throw new IOException("Shared pair changed");
             out.put("own",j.own());out.put("dailyCoordinator",j.dailyCoordinator());
+            out.put("reconnectAvailable",!j.reconnectHost().isEmpty());out.put("reconnectPaused",j.reconnectPaused());
             var pending=j.pending();var received=j.peerProjection();
             for(var category:SharedJournal.Category.values())
                 grants.add(Map.of("category",category.name(),"localAllowed",j.localConsent(category).allowed(),

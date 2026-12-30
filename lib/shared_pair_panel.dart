@@ -230,7 +230,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
             ),
           ),
       const SizedBox(height:8),
-      const Text('Se estiverem desconectados, abra a conexão por QR para trocar as autorizações e os registros pendentes.'),
+      const Text('Os registros entram na fila automaticamente. Se o par estiver aberto na mesma rede Wi-Fi, o vínculo conhecido tenta reconectar; um novo QR pode ser necessário após mudança de endereço.'),
     ],
   );
 
@@ -303,6 +303,15 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                 if(displayed.ready) ...[
                   const SizedBox(height:18),
                   grants(displayed),
+                  const SizedBox(height:12),
+                  SwitchListTile(contentPadding:EdgeInsets.zero,
+                    title:const Text('Conexão automática pelo Wi-Fi'),
+                    subtitle:Text(displayed.reconnectAvailable
+                      ? 'Reconecta ao mesmo aparelho já confirmado. Pode exigir novo QR se a rede ou endereço mudou.'
+                      : 'Faça um novo QR uma vez para registrar o endereço local do par.'),
+                    value:!displayed.reconnectPaused,
+                    onChanged:busy?null:(value)=>run(()=>widget.link.pauseReconnect(displayed,!value,stillCurrent:()=>current)),
+                  ),
                 ],
                 if(displayed.scope!=null&&!legacy)
                   TextButton(onPressed:busy?null:()=>forget(displayed),
