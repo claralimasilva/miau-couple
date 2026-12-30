@@ -1,7 +1,7 @@
 import 'dart:math';
 
 enum SharedCategory {
-  mood, calendar, intimacy, answer, memory, plan, list, gift, dates, name, daily;
+  mood, calendar, intimacy, answer, memory, plan, list, gift, dates, name, daily, question;
 
   String get wire => name.toUpperCase();
   static SharedCategory fromWire(Object? value) =>
@@ -125,6 +125,9 @@ sealed class SharedPayload {
       case SharedCategory.answer:
         final m = sharedExact(raw, {'prompt','response','when'});
         return SharedAnswerPayload(sharedText(m,'prompt',1600),sharedText(m,'response',6000),sharedText(m,'when',40));
+      case SharedCategory.question:
+        final m=sharedExact(raw,{'questionId','prompt'});
+        return SharedQuestionPayload(sharedOpaque(m['questionId']),sharedText(m,'prompt',1600));
       case SharedCategory.daily:
         final m = sharedExact(raw, {'day','questionId','poolDigest'});
         return SharedDailyPayload(sharedText(m,'day',10),sharedOpaque(m['questionId']),sharedPin(m['poolDigest']));
@@ -181,6 +184,12 @@ class SharedAnswerPayload extends SharedPayload {
   final String prompt,response,when;
   @override SharedCategory get category => SharedCategory.answer;
   @override Map<String,Object> get fields => {'prompt':prompt,'response':response,'when':when};
+}
+class SharedQuestionPayload extends SharedPayload {
+  const SharedQuestionPayload(this.questionId,this.prompt);
+  final String questionId,prompt;
+  @override SharedCategory get category=>SharedCategory.question;
+  @override Map<String,Object> get fields=>{'questionId':questionId,'prompt':prompt};
 }
 class SharedDailyPayload extends SharedPayload {
   const SharedDailyPayload(this.day,this.questionId,this.poolDigest);

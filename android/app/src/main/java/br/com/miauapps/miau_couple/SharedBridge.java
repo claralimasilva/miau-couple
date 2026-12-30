@@ -137,6 +137,15 @@ final class SharedBridge {
                 var b=session.reserveSharedSource(scope.epoch(),scope.peer(),SharedJournal.Category.ANSWER,text(m,"source",160),subject);
                 return Map.of("id",b.id(),"category",b.category().name(),"source",b.source());
             }
+            case "questionCatalog" -> {
+                var m=exact(arguments,"epoch","peer");var scope=bound(session,m);
+                List<Map<String,Object>> list=new ArrayList<>();
+                for(var q:scope.journal().questionCatalog()) {
+                    list.add(Map.of("authorScope",q.sender(),"questionId",q.fields().get(0),"prompt",q.fields().get(1)));
+                    if(list.size()>512)throw invalid("Question catalog limit");
+                }
+                return list;
+            }
             case "recordProof" -> {
                 var m=exact(arguments,"epoch","peer","category"); var scope=bound(session,m);
                 var c=category(text(m,"category",16));
@@ -260,8 +269,8 @@ final class SharedBridge {
         for(Object item:questions) {
             var q=exact(item,"authorScope","questionId","prompt");
             String author=text(q,"authorScope",64),id=text(q,"questionId",160),prompt=text(q,"prompt",1600);
-            if(!author.equals("builtin")&&!author.equals(j.own())&&!author.equals(j.peer()))
-                throw invalid("Question author");
+            if(!author.equals("builtin")&&!j.knownCustomQuestion(author,id,prompt))
+                throw invalid("Unconfirmed custom question edition");
             String qualified=author+":"+id;
             if(!qualified.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Daily ID limit");
             String ref=SharedJournal.answerSubject(author,id,prompt);
@@ -276,6 +285,7 @@ final class SharedBridge {
 
     private static List<String> typedFields(SharedJournal.Category c,Object raw) {
         return switch(c) {
+            case QUESTION -> {var x=exact(raw,"questionId","prompt");yield List.of(text(x,"questionId",160),text(x,"prompt",1600));}
             case MOOD -> { var x=exact(raw,"day","mood");yield List.of(text(x,"day",10),text(x,"mood",16)); }
             case CALENDAR -> { var x=exact(raw,"day","title","note");yield List.of(text(x,"day",10),text(x,"title",640),text(x,"note",4000)); }
             case INTIMACY -> { var x=exact(raw,"day");yield List.of(text(x,"day",10)); }
@@ -291,6 +301,7 @@ final class SharedBridge {
     private static Map<String,Object> typedProjection(SharedJournal.Change r) {
         var f=r.fields();
         return switch(r.category()) {
+            case QUESTION -> Map.of("questionId",f.get(0),"prompt",f.get(1));
             case MOOD -> Map.of("day",f.get(0),"mood",f.get(1));
             case CALENDAR -> Map.of("day",f.get(0),"title",f.get(1),"note",f.get(2));
             case INTIMACY -> Map.of("day",f.get(0));

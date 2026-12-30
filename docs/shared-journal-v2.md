@@ -512,3 +512,45 @@ endpoint e pausa, rejeição de endereço público/host/loopback e bytes finais.
 Não comprova socket Wi-Fi Android, lifecycle, DHCP, porta, conectividade
 real ou assinatura. Flutter/Dart SDK ausente; fixtures/estado tipado
 atualizados mas não executados. Gate permanece OFF e não houve ref/CI/APK.
+
+## Etapa candidata: catálogo compartilhado de perguntas personalizadas
+
+Categoria QUESTION separada e bilateral, OFF até os dois autorizarem.
+Pergunta nova local entra no diff automático apenas depois dessa autorização;
+histórico anterior exige ação explícita. Payload só ID local estável e prompt,
+com autoria real do registro TLS (não gênero/perfil). O catálogo tipado
+nativo inclui próprias perguntas apenas após recibo durável do par e perguntas
+recebidas atuais, sem rascunhos/pendências/histórico privado; ID qualificado
+por autor, prompt UTF-8 exato, duplicidade/divergência bloqueada. O novo
+controle de categoria v2 pressupõe os dois clientes novos; versão anterior
+não pode negociar silenciosamente. Diário v2 anterior sem categoria QUESTION
+é decodificável com ela OFF; custom reveal antigo sem catálogo atual fica
+bloqueado (feature nunca ativada).
+
+Respostas de custom só recebem reveal/slot com edição presente no catálogo
+autorizado. Alterar/tombstone da pergunta ou revoke da categoria retira
+projeções e invalida reveals custom com watermarks; built-ins ficam
+independentes. O próprio prompt pendente não pode autorizar novo reveal;
+controle remoto de um prompt próprio pendente pode ser reconhecido para
+não travar o ACK perdido, mas não habilita envio antes do catálogo confirmado.
+
+Na UI candidata, biblioteca mostra perguntas recebidas do par e permite
+responder no cofre local. Resposta de pergunta do par grava explícita
+proveniência peer/epoch (não inferir atual parceiro numa troca de vínculo);
+a exportação pessoal remove identificadores de transporte e mantém marcador
+de origem sem autorização para compartilhar automaticamente após restauração.
+O pool diário inclui built-ins elegíveis e catálogo custom confirmado, espera
+ACK local pendente, continua sujeito a digest/ID exatos no outro aparelho,
+não rerrola um dia. Se os catálogos/modos mudarem entre sorteio e recepção,
+a atribuição permanece e a interface não inventa outra; convergência
+semântica de pool/fuso entre dois aparelhos continua ponto de QA e melhoria.
+Não há compartilhamento de perguntas recebidas a terceiros, nem servidor.
+
+QA: primeira rodada encontrou recursão questionCatalog->peerProjection->
+ANSWER fence->questionCatalog; corrigida iterando somente slots QUESTION
+diretamente. Única nova rodada permitida: **900 verificações Java PASS**
+(340 + 143 + 134 + 57 + 63 + 111 + 20 + 17 + 15). Fixtures de catálogo
+próprio pendente/ACK, IDs de autores diferentes, resposta/reveal exato,
+edição e revogação sem reaparecimento, pool rejeita custom não confirmada.
+Dart/Android (incluindo redaction no org.json e UI) não executados, SDK
+ausente. Gate OFF e nenhuma publicação.

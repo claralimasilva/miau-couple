@@ -137,6 +137,23 @@ final class VaultStorage {
         finally {Arrays.fill(plain,(byte)0);}
     }
 
+    synchronized String readForPersonalBackup() throws Exception {
+        String personal=read();
+        // Only peer-answer provenance needs redaction; preserve exact legacy
+        // bytes for snapshots without transport metadata.
+        if(!personal.contains("\"questionPeer\"")&&!personal.contains("\"questionEpoch\""))return personal;
+        org.json.JSONObject data=new org.json.JSONObject(personal);
+        org.json.JSONArray answers=data.getJSONArray("answers");
+        for(int i=0;i<answers.length();i++) {
+            org.json.JSONObject row=answers.getJSONObject(i);
+            if(row.has("questionPeer")||row.has("questionEpoch")) {
+                row.put("peerQuestion",true); // restored answer stays local-only
+                row.remove("questionPeer");row.remove("questionEpoch");
+            }
+        }
+        return data.toString();
+    }
+
     synchronized void save(String json) throws Exception {
         AutoSnapshot.State before=pendingSnapshot();
         if(before!=null&&before.pending()!=null)throw new IOException("Pending automatic commit must be resolved");

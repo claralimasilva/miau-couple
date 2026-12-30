@@ -321,6 +321,20 @@ class SharedLink {
     await _enabled('queueAnswer',{...binding.scope.fields,'source':binding.source,'id':binding.network,
       ...displayed.fields,'response':'','when':'','deleted':true,'proof':proof?.fields??<String,Object>{}},stillCurrent);
   }
+  Future<List<SharedQuestion>> questionCatalog(SharedScope scope) async {
+    final raw=await _enabled('questionCatalog',scope.fields);
+    if(raw is! List||raw.length>512)throw const FormatException('Catálogo compartilhado inválido');
+    final result=<SharedQuestion>[];
+    final ids=<String>{};
+    for(final row in raw) {
+      final m=sharedExact(row,{'authorScope','questionId','prompt'});
+      final author=sharedPin(m['authorScope']);
+      final q=SharedQuestion(author,sharedOpaque(m['questionId']),sharedText(m,'prompt',1600));
+      if(!ids.add('${q.authorScope}:${q.stableId}'))throw const FormatException('Catálogo compartilhado ambíguo');
+      result.add(q);
+    }
+    return List.unmodifiable(result);
+  }
   Future<SharedPool> dailyPool(SharedScope scope,List<SharedQuestion> locallyVerifiedPool) async {
     return SharedPool.decode(await _enabled('dailyPool',{...scope.fields,
       'pool':[for(final q in locallyVerifiedPool)q.fields]}));

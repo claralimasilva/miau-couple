@@ -71,6 +71,7 @@ final class SharedJournalTest {
             case DATES -> List.of("marriage","2020-01-01","2024-02-29");
             case NAME -> List.of("Pessoa A");
             case DAILY -> List.of("builtin:daily-001","f".repeat(64));
+            case QUESTION -> List.of("custom-1","Pergunta personalizada");
         };
     }
     private static String subject(Category c) {
@@ -258,17 +259,20 @@ final class SharedJournalTest {
         String edited=SharedJournal.answerSubject(A,"custom-1","Versão editada");
         String otherAuthor=SharedJournal.answerSubject(B,"custom-1","Versão original");
         check(!custom.equals(edited) && !custom.equals(otherAuthor),"author and version scoped");
-        Pair customBoth=reveal(both,custom);
+        Pair catalog=grant(both,Category.QUESTION);
+        catalog=deliver(new Pair(catalog.a().queue(id(404),Category.QUESTION,"",false,List.of("custom-1","Versão original")),catalog.b()),0);
+        Pair customBoth=reveal(catalog,custom);
         reject(()->customBoth.a().queue(id(405),Category.ANSWER,edited,false,
                 List.of("Versão editada","resposta","2026-12-30T01:00:00Z")),"edited custom not auto-granted");
         reject(()->customBoth.b().queue(id(406),Category.ANSWER,otherAuthor,false,
                 List.of("Versão original","resposta","2026-12-30T01:00:00Z")),"same local ID other owner not granted");
         String outsider=SharedJournal.answerSubject(OTHER,"custom-1","Versão original");
         reject(()->both.a().allowReveal(outsider,true),"unpaired author not allowed");
-        Pair explicitNew=reveal(customBoth,edited);
+        Pair updated=deliver(new Pair(customBoth.a().queue(id(404),Category.QUESTION,"",false,List.of("custom-1","Versão editada")),customBoth.b()),0);
+        Pair explicitNew=reveal(updated,edited);
         var editedEntry=explicitNew.a().queue(id(407),Category.ANSWER,edited,false,
                 List.of("Versão editada","resposta","2026-12-30T01:00:00Z"));
-        check(explicitNew.b().accept(editedEntry.pending().get(0)).next().peerProjection().size()==1,
+        check(explicitNew.b().accept(editedEntry.pending().get(0)).next().peerProjection().stream().anyMatch(r->r.category()==Category.ANSWER&&r.subject().equals(edited)),
                 "new explicit bilateral grant permitted");
     }
     private static byte[] replaceAscii(byte[] original, String from, String to) {

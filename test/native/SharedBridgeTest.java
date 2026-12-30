@@ -92,7 +92,7 @@ final class SharedBridgeTest {
         check(map(SharedBridge.dispatch(false,"capabilities",null,f)).equals(Map.of("version",2,"enabled",false,"resources",List.of())),
                 "disabled capability exact and no private state");
         for(String operation:List.of("connection","invite","connect","confirm","cancel","forget","allow","answerGrant","allowAnswer",
-                "lookupRecord","lookupAnswer","reserveRecord","reserveAnswer","recordProof","answerProof","queueRecord","queueAnswer","dailyPool","assignDaily","records"))
+                "questionCatalog","lookupRecord","lookupAnswer","reserveRecord","reserveAnswer","recordProof","answerProof","queueRecord","queueAnswer","dailyPool","assignDaily","records"))
             reject(()->SharedBridge.dispatch(false,operation,null,f),"disabled "+operation);
         check(f.calls==0&&f.mutations==0,"disabled gate untouched session");
     }
@@ -177,6 +177,13 @@ final class SharedBridgeTest {
         f.mutually(SharedJournal.Category.DAILY);
         var q1=Map.of("authorScope","builtin","questionId","q1","prompt",prompt);
         var q2=Map.of("authorScope",OWN,"questionId","custom1","prompt","Outra pergunta?");
+        reject(()->call(f,"dailyPool",args("pool",List.of(q1,q2))),"unpublished custom not eligible");
+        f.mutually(SharedJournal.Category.QUESTION);
+        f.own=f.own.queue(ID2,SharedJournal.Category.QUESTION,"",false,List.of("custom1","Outra pergunta?"));
+        check(((List<?>)call(f,"questionCatalog",args())).isEmpty(),"own pending custom not projected");
+        var customFrame=f.own.pending().stream().filter(r->r.id().equals(ID2)).findFirst().orElseThrow();
+        var customAccepted=f.peer.accept(customFrame);f.peer=customAccepted.next();f.own=f.own.accept(customAccepted.receipt());
+        check(((List<?>)call(f,"questionCatalog",args())).equals(List.of(q2)),"acknowledged custom catalog");
         var p=map(call(f,"dailyPool",args("pool",List.of(q1,q2))));
         var reversed=map(call(f,"dailyPool",args("pool",List.of(q2,q1))));
         check(p.equals(reversed),"canonical stable digest independent of order");

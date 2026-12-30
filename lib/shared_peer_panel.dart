@@ -92,6 +92,7 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
       SharedDatesPayload p => ('Datas propostas pelo meu par','Juntos desde: ${date(p.start)}\n${p.wedding.isEmpty?'': 'Casamento: ${date(p.wedding)}'}'),
       SharedNamePayload p => ('Nome exibido',p.displayName),
       SharedDailyPayload _ => ('Pergunta do dia','Consulte a pergunta verificada na tela de Perguntas.'),
+      SharedQuestionPayload p => ('Pergunta personalizada',p.prompt),
     };
     return Card(
       child:Padding(

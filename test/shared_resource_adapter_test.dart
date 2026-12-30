@@ -341,4 +341,29 @@ void main() {
     expect(automaticDiff(before,after,SharedConnection.decode(connection(allowed:false)),DateTime.utc(2026,12,30)),isEmpty);
   });
 
+
+  test('new custom question is automatic only under its own category; old custom stays private',(){
+    final d=CoupleData()..customQuestions.add(const Question('local-1','Personalizadas','Antiga?'));
+    final next=CoupleData.decode(d.encode())..customQuestions.add(const Question('local-2','Personalizadas','Nova?'));
+    final result=automaticDiff(d,next,SharedConnection.decode(connection()),DateTime.utc(2026,12,30));
+    expect(result.length,1);
+    expect(result.single.kind,AutomaticKind.create);
+    expect(result.single.selection.category,SharedCategory.question);
+    expect(result.single.selection.payload.fields,{'questionId':'local-2','prompt':'Nova?'});
+  });
+
+  test('peer question answer carries the exact current scope; old or redacted provenance is local-only',(){
+    final q=const Question('local-1','Personalizadas do meu par','Pergunta?');
+    final d=CoupleData()..answers.add(Answer(q.id,q.text,'Resposta','2026-12-30T00:00:00Z',
+      localId:'local-3',peerQuestion:true,questionPeer:peer,questionEpoch:epoch));
+    final restored=CoupleData.decode(d.encode());
+    final selection=LocalShareSelection.answer(restored,'local-3',q,own,scope:SharedScope(epoch,peer));
+    expect(selection.question!.authorScope,peer);
+    expect(()=>LocalShareSelection.answer(restored,'local-3',q,own,scope:SharedScope(
+      '341e388e-9ccf-43d6-8016-a9039c3c2787',peer)),throwsFormatException);
+    final noTransport=CoupleData()..answers.add(Answer(q.id,q.text,'Resposta','2026-12-30T00:00:00Z',
+      localId:'local-3',peerQuestion:true));
+    expect(()=>LocalShareSelection.answer(noTransport,'local-3',q,own,scope:SharedScope(epoch,peer)),throwsFormatException);
+  });
+
 }

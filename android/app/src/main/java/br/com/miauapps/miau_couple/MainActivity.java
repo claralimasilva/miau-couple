@@ -236,7 +236,7 @@ public class MainActivity extends FlutterActivity {
         generatedCode = null;
         String snapshot;
         try {
-            snapshot = vault.read();
+            snapshot = vault.readForPersonalBackup();
         } catch (java.io.FileNotFoundException empty) {
             result.error("EMPTY", "Salve um registro antes de criar uma cópia.", null);
             return;

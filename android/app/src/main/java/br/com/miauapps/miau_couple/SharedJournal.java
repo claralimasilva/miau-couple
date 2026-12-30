@@ -38,7 +38,7 @@ final class SharedJournal {
     private static final int MAX_CYCLE_USED = 4096;
 
     enum Category {
-        MOOD, CALENDAR, INTIMACY, ANSWER, MEMORY, PLAN, LIST, GIFT, DATES, NAME, DAILY
+        MOOD, CALENDAR, INTIMACY, ANSWER, MEMORY, PLAN, LIST, GIFT, DATES, NAME, DAILY, QUESTION
     }
 
     record Version(long number, boolean allowed) {
@@ -294,6 +294,7 @@ final class SharedJournal {
 
     SharedJournal allowReveal(String question, boolean value) {
         requireAnswerScope(question);
+        if(value)requireCurrentCustom(question,false);
         if (!mutuallyAllowed(Category.ANSWER)) throw invalid("Answers not shared");
         Version was = localReveal(question);
         Version next = was.change(value);
@@ -307,6 +308,7 @@ final class SharedJournal {
     SharedJournal accept(Reveal message) {
         requirePeer(message);
         requireAnswerScope(message.question());
+        if(message.value().allowed())requireCurrentCustom(message.question(),true);
         if (!mutuallyAllowed(Category.ANSWER)
                 || message.senderConsent() != remoteConsent(Category.ANSWER).number()
                 || message.receiverConsent() != localConsent(Category.ANSWER).number())
@@ -336,6 +338,22 @@ final class SharedJournal {
             localReveals.clear();
             remoteReveals.clear();
         }
+        if(category==Category.QUESTION) {
+            // Retire custom answer content and permissions while keeping
+            // builtin question reveals independent. No custom history replay.
+            sent.replaceAll((id,s)->s.category()==Category.ANSWER&&!answerRef(s.subject()).scope().equals("builtin")?s.retire():s);
+            received.replaceAll((id,s)->s.category()==Category.ANSWER&&!answerRef(s.subject()).scope().equals("builtin")?s.retire():s);
+            localReveals.replaceAll((q,v)->answerRef(q).scope().equals("builtin")?v:v.change(false));
+            remoteReveals.replaceAll((q,v)->answerRef(q).scope().equals("builtin")?v:new Version(v.number(),false));
+        }
+    }
+
+    private void retireCustomEdition(Change previous) {
+        if(previous==null||previous.deleted()||previous.category()!=Category.QUESTION)return;
+        String q=answerSubject(previous.sender(),previous.fields().get(0),previous.fields().get(1));
+        retireSubject(q);
+        if(localReveals.containsKey(q))localReveals.put(q,localReveal(q).change(false));
+        if(remoteReveals.containsKey(q))remoteReveals.put(q,new Version(remoteReveal(q).number(),false));
     }
 
     private void retireSubject(String question) {
@@ -352,6 +370,7 @@ final class SharedJournal {
         long ownReveal = 0, peerReveal = 0;
         if (category == Category.ANSWER) {
             requireAnswerScope(subject);
+            requireCurrentCustom(subject,false);
             Version a = localReveal(subject), b = remoteReveal(subject);
             if (!a.allowed() || !b.allowed()) throw invalid("Mutual reveal required");
             ownReveal = a.number(); peerReveal = b.number();
@@ -379,6 +398,8 @@ final class SharedJournal {
         Change change = new Change(epoch, own, id, category, revision, subject,
                 deleted, fields, grant);
         SharedJournal result = new SharedJournal(this);
+        if(category==Category.QUESTION&&before!=null&&before.change()!=null&&
+                (deleted||!before.change().fields().equals(fields)))result.retireCustomEdition(before.change());
         result.sent.put(id, new Slot(category, subject, revision, change, true));
         return result.checked();
     }
@@ -623,6 +644,61 @@ final class SharedJournal {
         return immutable(result);
     }
 
+    /** Only currently authorized published custom questions. Own pending
+     * questions are excluded until the peer durably acknowledges the exact
+     * record, so a local draft never becomes tomorrow's shared question. */
+    List<Change> questionCatalog() {
+        if(!mutuallyAllowed(Category.QUESTION))return List.of();
+        List<Change> result=new ArrayList<>();
+        for(Slot slot:sent.values()) {
+            Change c=slot.change();
+            if(c!=null&&c.category()==Category.QUESTION&&!slot.pending()&&!c.deleted()&&isCurrent(c))result.add(c);
+        }
+        // Iterate QUESTION slots directly; peerProjection also evaluates
+        // ANSWER fences, which in turn require this catalog.
+        for(Slot slot:received.values()) {
+            Change c=slot.change();
+            if(c!=null&&c.category()==Category.QUESTION&&!c.deleted()&&isCurrent(c))result.add(c);
+        }
+        return immutable(result);
+    }
+    boolean knownCustomQuestion(String author,String id,String prompt) {
+        if(!author.equals(own)&&!author.equals(peer))return false;
+        int matches=0;
+        for(Change c:questionCatalog())if(c.sender().equals(author)&&c.fields().get(0).equals(id)) {
+            if(!c.fields().get(1).equals(prompt))return false;
+            matches++;
+        }
+        return matches==1;
+    }
+
+    private void requireCurrentCustom(String subject,boolean includeOwnPending) {
+        AnswerRef ref=answerRef(subject);
+        if(ref.scope().equals("builtin"))return;
+        if(!mutuallyAllowed(Category.QUESTION))throw invalid("Custom catalog not authorized");
+        int matches=0;
+        for(Change c:questionCatalog())if(c.sender().equals(ref.scope())&&c.fields().get(0).equals(ref.id())) {
+            if(!answerSubject(c.sender(),c.fields().get(0),c.fields().get(1)).equals(subject))
+                throw invalid("Ambiguous custom question edition");
+            matches++;
+        }
+        if(matches==1)return;
+        if(matches>1)throw invalid("Ambiguous custom question identity");
+        if(includeOwnPending&&ref.scope().equals(own)) {
+            for(Slot slot:sent.values()) {
+                Change c=slot.change();
+                if(c!=null&&c.category()==Category.QUESTION&&!c.deleted()&&isCurrent(c)&&
+                   c.fields().get(0).equals(ref.id())) {
+                    if(!answerSubject(c.sender(),c.fields().get(0),c.fields().get(1)).equals(subject))
+                        throw invalid("Ambiguous pending custom edition");
+                    matches++;
+                }
+            }
+            if(matches==1)return;
+        }
+        throw invalid("Custom question edition unavailable");
+    }
+
     List<Change> peerProjection() {
         List<Change> result = new ArrayList<>();
         for (Slot slot : received.values()) {
@@ -666,6 +742,8 @@ final class SharedJournal {
         // A deleted/updated record may be first seen because an offline outbox
         // coalesces local revisions. It never resurrects an older revision.
         SharedJournal result = new SharedJournal(this);
+        if(message.category()==Category.QUESTION&&previous!=null&&previous.change()!=null&&
+                (message.deleted()||!previous.change().fields().equals(message.fields())))result.retireCustomEdition(previous.change());
         result.received.put(message.id(), new Slot(message.category(), message.subject(),
                 message.revision(), message, false));
         return new Applied(result.checked(), ack);
@@ -864,6 +942,9 @@ final class SharedJournal {
             case NAME -> {
                 count(f, 1); string(f.get(0), 320, false, false);
             }
+            case QUESTION -> {
+                count(f,2);questionId(f.get(0));string(f.get(1),1600,true,false);
+            }
             case DAILY -> {
                 // A preinstalled stable ID or explicitly shared custom question ID,
                 // not an arbitrary private answer/profile or local snapshot.
@@ -1051,12 +1132,13 @@ final class SharedJournal {
             if (!result.epoch.equals(epoch) || !result.own.equals(own) || !result.peer.equals(peer))
                 throw new IOException("Wrong journal peer/epoch");
             int n = in.readInt();
-            if (n != Category.values().length) throw new IOException("Consent count");
+            if (n != Category.values().length && n != Category.values().length-1) throw new IOException("Consent count");
             for (int i=0; i<n; i++) {
                 Category c=readCategory(in);
                 if (result.local.put(c,readVersion(in)) != null) throw new IOException("Duplicate consent");
                 result.remote.put(c,readVersion(in));
             }
+            if(n==Category.values().length-1&&(result.local.containsKey(Category.QUESTION)||result.local.size()!=n))throw new IOException("Legacy consent count");
             readReveals(in,result.localReveals); readReveals(in,result.remoteReveals);
             for (String key : result.localReveals.keySet()) result.requireAnswerScope(key);
             for (String key : result.remoteReveals.keySet()) result.requireAnswerScope(key);
@@ -1065,6 +1147,8 @@ final class SharedJournal {
                 throw new IOException("Reveal without category consent");
             result.readSlots(in,result.sent,true,MAX_RECORDS);
             result.readSlots(in,result.received,false,MAX_RECORDS-result.sent.size());
+            for(Slot slot:result.sent.values())if(slot.change()!=null&&!result.isCurrent(slot.change()))throw new IOException("Outgoing record fence");
+            for(Slot slot:result.received.values())if(slot.change()!=null&&!result.isCurrent(slot.change()))throw new IOException("Incoming record fence");
             if (in.available()>0) result.readLocal(in);
             if (in.read()!=-1) throw new IOException("Trailing journal");
             return result;
@@ -1184,8 +1268,7 @@ final class SharedJournal {
                 in.readFully(payload);
                 Message message=decodeMessage(payload);
                 if(!(message instanceof Change record) || !id.equals(record.id())
-                        || !epoch.equals(record.epoch()) || !(outgoing ? own : peer).equals(record.sender())
-                        || !isCurrent(record))
+                        || !epoch.equals(record.epoch()) || !(outgoing ? own : peer).equals(record.sender()))
                     throw new IOException("Record binding/fence");
                 change=record;
             }

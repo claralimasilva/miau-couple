@@ -23,6 +23,7 @@ const sharedCategoryLabels = <SharedCategory,String>{
   SharedCategory.dates: 'Datas do relacionamento',
   SharedCategory.name: 'Nome exibido',
   SharedCategory.daily: 'Pergunta do dia',
+  SharedCategory.question: 'Perguntas personalizadas',
 };
 
 /// Real v2 pairing and consent route. Only reachable after the native

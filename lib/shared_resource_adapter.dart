@@ -51,6 +51,11 @@ class LocalShareSelection {
         entry.done, entry.category.name));
   }
 
+  static LocalShareSelection customQuestion(CoupleData data,String id) {
+    final question=_one(data.customQuestions.where((q)=>q.id==id));
+    return LocalShareSelection._('question:${sharedOpaque(id)}',SharedQuestionPayload(question.id,question.text));
+  }
+
   static LocalShareSelection dates(CoupleData data, DateTime now) {
     if (!validRelationshipDates(data.start, data.wedding, now) ||
         data.start == null) {
@@ -70,11 +75,18 @@ class LocalShareSelection {
   }
 
   static LocalShareSelection answer(CoupleData data, String id,
-      Question displayed, String ownFingerprint) {
+      Question displayed, String ownFingerprint,{SharedScope? scope}) {
     final answer = _one(data.answers.where((a) => a.localId == id));
     if (answer.questionId != displayed.id || answer.question != displayed.text) {
       throw const FormatException('Pergunta escolhida não corresponde à resposta');
     }
+    String author;
+    if(answer.peerQuestion) {
+      if(scope==null||answer.questionPeer!=scope.peer||answer.questionEpoch!=scope.epoch) {
+        throw const FormatException('Pergunta pertence a outro vínculo');
+      }
+      author=scope.peer;
+    } else {
     final builtIn = builtInQuestions.where((q) =>
       q.id == displayed.id && q.text == displayed.text).toList();
     final custom = data.customQuestions.where((q) =>
@@ -82,7 +94,8 @@ class LocalShareSelection {
     if (builtIn.length + custom.length != 1) {
       throw const FormatException('Versão da pergunta não encontrada no catálogo local');
     }
-    final author = builtIn.isNotEmpty ? 'builtin' : sharedPin(ownFingerprint);
+    author = builtIn.isNotEmpty ? 'builtin' : sharedPin(ownFingerprint);
+    }
     final stamp = DateTime.tryParse(answer.when);
     if (stamp == null || !stamp.isUtc || answer.text.trim().isEmpty) {
       throw const FormatException('Resposta local inválida');
@@ -176,7 +189,7 @@ class LocalResourceSharing {
 /// Peer custom questions require a distinct future accepted-catalog UI; they
 /// must not be inferred from an incoming answer or a daily ID.
 List<SharedQuestion> sharedDailyQuestions(CoupleData data, String own,
-    {Set<String> explicitlySelectedCustom = const {}}) {
+    {Set<String> explicitlySelectedCustom = const {},List<SharedQuestion> confirmedCatalog=const []}) {
   final known = data.customQuestions.map((q) => q.id).toSet();
   if (!known.containsAll(explicitlySelectedCustom) ||
       known.length != data.customQuestions.length) {
@@ -191,6 +204,7 @@ List<SharedQuestion> sharedDailyQuestions(CoupleData data, String own,
     for (final q in data.customQuestions)
       if (explicitlySelectedCustom.contains(q.id))
         SharedQuestion(sharedPin(own), q.id, q.text),
+    ...confirmedCatalog,
   ]);
 }
 
@@ -401,6 +415,9 @@ List<AutomaticItem> automaticDiff(CoupleData before,CoupleData after,
       };
       if(allowed(c))add(LocalShareSelection.entry(data,row.id));
     }
+    if(allowed(SharedCategory.question)) {
+      for(final row in data.customQuestions)add(LocalShareSelection.customQuestion(data,row.id));
+    }
     if(allowed(SharedCategory.calendar)) {
       for(final row in data.calendarEvents)add(LocalShareSelection.calendar(data,row.id));
     }
@@ -412,9 +429,14 @@ List<AutomaticItem> automaticDiff(CoupleData before,CoupleData after,
       for(final answer in data.answers) {
         final id=answer.localId;
         if(id==null)continue;
-        final q=[...builtInQuestions,...data.customQuestions].where((q)=>q.id==answer.questionId&&q.text==answer.question).toList();
-        if(q.length!=1)continue; // old/unknown version remains private
-        add(LocalShareSelection.answer(data,id,q.single,state.own));
+        if(answer.peerQuestion) {
+          if(answer.questionPeer!=state.scope?.peer||answer.questionEpoch!=state.scope?.epoch)continue;
+          add(LocalShareSelection.answer(data,id,Question(answer.questionId,'Personalizadas',answer.question),state.own,scope:state.scope));
+        } else {
+          final q=[...builtInQuestions,...data.customQuestions].where((q)=>q.id==answer.questionId&&q.text==answer.question).toList();
+          if(q.length!=1)continue; // old/unknown version remains private
+          add(LocalShareSelection.answer(data,id,q.single,state.own));
+        }
       }
     }
     return rows;

@@ -132,7 +132,7 @@ bool validRelationshipDates(String? start, String? wedding, DateTime today) {
 }
 
 class Answer {
-  Answer(this.questionId, this.question, this.text, this.when, {this.localId});
+  Answer(this.questionId, this.question, this.text, this.when, {this.localId,this.peerQuestion=false,this.questionPeer,this.questionEpoch});
 
   final String questionId;
   final String question;
@@ -141,9 +141,15 @@ class Answer {
   // Stable local identity; old encrypted snapshots can omit it. The sharing
   // adapter must require a persisted ID before reserving a network ID.
   final String? localId;
+  /// Peer-authored prompt provenance. The transport identifiers stay in the
+  /// encrypted local vault and are stripped from personal backup exports.
+  /// Restored older peer answers without identity remain local-only.
+  final bool peerQuestion;
+  final String? questionPeer,questionEpoch;
 
   factory Answer.fromJson(Map<String, dynamic> json) =>
-      Answer(json['questionId'], json['question'], json['text'], json['when'], localId: json['localId']);
+      Answer(json['questionId'], json['question'], json['text'], json['when'], localId: json['localId'],
+        peerQuestion:json['peerQuestion']==true,questionPeer:json['questionPeer'],questionEpoch:json['questionEpoch']);
 
   Map<String, dynamic> toJson() => {
     'questionId': questionId,
@@ -151,6 +157,9 @@ class Answer {
     'text': text,
     'when': when,
     if (localId != null) 'localId': localId,
+    if(peerQuestion)'peerQuestion':true,
+    if(peerQuestion&&questionPeer!=null)'questionPeer':questionPeer,
+    if(peerQuestion&&questionEpoch!=null)'questionEpoch':questionEpoch,
   };
 }
 
@@ -275,7 +284,7 @@ class CoupleData {
       }
       answers[index] = Answer(
         answer.questionId, answer.question, answer.text, answer.when,
-        localId: id,
+        localId: id,peerQuestion:answer.peerQuestion,questionPeer:answer.questionPeer,questionEpoch:answer.questionEpoch,
       );
     }
   }

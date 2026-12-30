@@ -135,6 +135,9 @@ class _CoupleShellState extends State<CoupleShell> {
   bool probingShared = false;
   SharedConnection? sharedConnection;
   SharedMoodPayload? peerSharedMood;
+  List<SharedQuestion> sharedCustomCatalog=const [];
+  bool sharedCatalogVerified=false;
+  SharedQuestion? resolvedSharedQuestion;
   bool peerMoodConflict = false;
   bool dailyReading=false;
   Question? resolvedSharedDaily;
@@ -218,15 +221,25 @@ class _CoupleShellState extends State<CoupleShell> {
           }
         } catch (_) { mood=null; }
       }
+      List<SharedQuestion> catalog=const [];
+      var catalogVerified=next.grants[SharedCategory.question]?.mutual!=true;
+      final scope=next.scope;
+      if(next.ready&&scope!=null&&next.grants[SharedCategory.question]?.mutual==true) {
+        try {
+          final rows=await link.questionCatalog(scope);
+          if(rows.any((q)=>q.authorScope!=next.own&&q.authorScope!=scope.peer))throw const FormatException('Autor inválido');
+          catalog=rows;catalogVerified=true;
+        } catch (_) {catalog=const [];catalogVerified=false;}
+      }
       if(!sharedCurrent||revision!=lanRevision) return;
-      setState(() { sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict; });
+      setState(() { sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified; });
       lanStatus.value=(phase:next.phase,message:next.message,qr:'',matrix:'',code:'',
         confirmationToken:'',paired:next.ready,pending:next.grants.values.any((g)=>g.pending>0),
         peerMood:null,receivedAt:0,receivedSequence:0);
       unawaited(refreshDaily());
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
-        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;});
+        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;sharedCustomCatalog=const [];sharedCatalogVerified=false;});
         lanStatus.value=unavailableLanStatus;
       }
     } finally { if(mounted&&revision==lanRevision) lanReading=false; }
@@ -559,6 +572,7 @@ class _CoupleShellState extends State<CoupleShell> {
     SharedNamePayload v => v.displayName,
     SharedAnswerPayload v => '${v.prompt}\n${v.response}',
     SharedDailyPayload _ => 'Pergunta do dia',
+    SharedQuestionPayload v => v.prompt,
   };
 
   bool canShare(SharedCategory category) => sharedCurrent&&
@@ -897,6 +911,9 @@ class _CoupleShellState extends State<CoupleShell> {
     if(sharedConnection==null)return null;
     final day=dayKey(now);
     if(wantsSharedDaily) {
+      final resolved=resolvedSharedQuestion;
+      if(resolved!=null&&resolved.authorScope!='builtin'&&!sharedCustomCatalog.any((q)=>
+        q.authorScope==resolved.authorScope&&q.stableId==resolved.stableId&&q.prompt==resolved.prompt))return null;
       return resolvedDailyDay==day&&dailyScope==sharedConnection?.scope?.epoch?resolvedSharedDaily:null;
     }
     return data.soloQuestions[day]?.question;
@@ -922,14 +939,21 @@ class _CoupleShellState extends State<CoupleShell> {
           final ok=await widget.save((d){d.ensureSoloDaily(now);chosen=true;},inlineError:true);
           if(!ok||!chosen)throw StateError('Pergunta não salva');
         }
-        if(sharedCurrent&&(resolvedSharedDaily!=null||resolvedDailyDay!=null||dailyScope!=null||dailyError!=null))setState((){resolvedSharedDaily=null;resolvedDailyDay=null;dailyScope=null;dailyError=null;});
+        if(sharedCurrent&&(resolvedSharedDaily!=null||resolvedDailyDay!=null||dailyScope!=null||dailyError!=null))setState((){resolvedSharedDaily=null;resolvedSharedQuestion=null;resolvedDailyDay=null;dailyScope=null;dailyError=null;});
         return;
       }
       if(scope==null)throw StateError('Vínculo indisponível');
-      if(resolvedDailyDay==day&&dailyScope==scope.epoch&&resolvedSharedDaily!=null&&dailyAttempt==key)return;
+      if(resolvedDailyDay==day&&dailyScope==scope.epoch&&activeDaily!=null&&dailyAttempt==key)return;
       if(!explicit&&!state.dailyCoordinator&&dailyAttempt==key&&dailyPeerCount==grant?.received&&dailyError==null)return;
       bool stillCurrent()=>sharedCurrent&&wantsSharedDaily&&sharedConnection?.scope?.same(scope)==true&&dayKey(now)==day&&data.mode==mode;
-      final pool=sharedDailyQuestions(data,state.own);
+      // Do not select from an own pending custom question before peer ACK.
+      // A divergent catalog/digest stays pending rather than choosing another.
+      if(state.grants[SharedCategory.question]?.mutual==true&&!sharedCatalogVerified)return;
+      if(state.dailyCoordinator&&(state.grants[SharedCategory.question]?.pending??0)>0) {
+        if(stillCurrent())setState(()=>dailyError=null);
+        return;
+      }
+      final pool=sharedDailyQuestions(data,state.own,confirmedCatalog:sharedCustomCatalog);
       SharedDailyPayload? assignment;
       if(state.dailyCoordinator) {
         final verified=await link.dailyPool(scope,pool);
@@ -950,9 +974,11 @@ class _CoupleShellState extends State<CoupleShell> {
       if(assignment!=null)question=await resolveSharedDaily(link,scope,assignment,pool,stillCurrent:stillCurrent);
       if(!stillCurrent())return;
       final resolved=question;
-      final matches=resolved==null?<Question>[]:[...builtInQuestions,...data.customQuestions]
-        .where((q)=>q.id==resolved.stableId&&q.text==resolved.prompt).toList();
+      final matches=resolved==null?<Question>[]:resolved.authorScope==scope.peer
+        ? [Question(resolved.stableId,'Personalizadas do meu par',resolved.prompt)]
+        : [...builtInQuestions,...data.customQuestions].where((q)=>q.id==resolved.stableId&&q.text==resolved.prompt).toList();
       setState(() {
+        resolvedSharedQuestion=matches.length==1?resolved:null;
         resolvedSharedDaily=matches.length==1?matches.single:null;
         resolvedDailyDay=day;dailyScope=scope.epoch;dailyAttempt=key;dailyPeerCount=grant?.received;
         dailyError=assignment!=null&&matches.length!=1?'Os catálogos de perguntas não coincidem. A pergunta não foi substituída.':null;
@@ -970,6 +996,9 @@ class _CoupleShellState extends State<CoupleShell> {
   bool dailyAnswered(Question q) => data.answers.any(
     (answer) =>
         answer.questionId == q.id && answer.question==q.text &&
+        (wantsSharedDaily&&resolvedSharedQuestion?.authorScope==sharedConnection?.scope?.peer
+          ?answer.peerQuestion&&answer.questionPeer==sharedConnection?.scope?.peer&&answer.questionEpoch==sharedConnection?.scope?.epoch
+          :!answer.peerQuestion) &&
         dayKey(DateTime.parse(answer.when).toLocal()) == dayKey(now),
   );
 
@@ -1571,18 +1600,18 @@ class _CoupleShellState extends State<CoupleShell> {
               const SizedBox(height: 8),
               OutlinedButton(
                 onPressed: () =>
-                    answer(daily, initial: 'Quero conversar pessoalmente.'),
+                    answer(daily, initial: 'Quero conversar pessoalmente.',sharedQuestion:wantsSharedDaily?resolvedSharedQuestion:null),
                 child: const Text('Quero conversar pessoalmente'),
               ),
               const SizedBox(height: 8),
               OutlinedButton(
-                onPressed: () => answer(daily, initial: 'Ainda não sei.'),
+                onPressed: () => answer(daily, initial: 'Ainda não sei.',sharedQuestion:wantsSharedDaily?resolvedSharedQuestion:null),
                 child: const Text('Ainda não sei'),
               ),
             ],
             const SizedBox(height: 8),
             FilledButton(
-              onPressed: () => answer(daily),
+              onPressed: () => answer(daily,sharedQuestion:wantsSharedDaily?resolvedSharedQuestion:null),
               child: Text(
                 answered ? 'Escrever outra resposta' : 'Escrever resposta',
               ),
@@ -1625,6 +1654,8 @@ class _CoupleShellState extends State<CoupleShell> {
 
   Widget questions() {
     if (!showQuestionLibrary) return dailyQuestionPage();
+    final peerQuestions=sharedCustomCatalog.where((q)=>q.authorScope==sharedConnection?.scope?.peer&&
+      normalizeSearch(q.prompt).contains(normalizeSearch(query))).toList();
     final results = searchQuestions(
       [...builtInQuestions, ...data.customQuestions],
       query: query,
@@ -1698,6 +1729,14 @@ class _CoupleShellState extends State<CoupleShell> {
                         label: const Text('Criar pergunta'),
                       ),
                     ),
+                    if(peerQuestions.isNotEmpty&&(theme==null||theme=='Personalizadas')) ...[
+                      const SizedBox(height:8),
+                      const Section('Perguntas do meu par'),
+                      for(final question in peerQuestions)
+                        ListTile(contentPadding:EdgeInsets.zero,title:Text(question.prompt),subtitle:const Text('Personalizada compartilhada'),
+                          trailing:const Icon(Icons.chevron_right),
+                          onTap:()=>answer(Question(question.stableId,'Personalizadas do meu par',question.prompt),sharedQuestion:question)),
+                    ],
                     const SizedBox(height: 8),
                     Semantics(
                       liveRegion: true,
@@ -1769,7 +1808,10 @@ class _CoupleShellState extends State<CoupleShell> {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                     title: Text(q.text),
                     subtitle: Text(q.theme),
-                    trailing: const Icon(Icons.chevron_right),
+                    trailing: data.customQuestions.any((row)=>row.id==q.id&&row.text==q.text)&&canShare(SharedCategory.question)
+                      ?IconButton(tooltip:'Compartilhar pergunta existente',icon:const Icon(Icons.send_outlined),
+                        onPressed:localMutationBlocked?null:()=>shareLocalItem((d)=>LocalShareSelection.customQuestion(d,q.id),'Compartilhar pergunta personalizada?'))
+                      :const Icon(Icons.chevron_right),
                     onTap: () => answer(q),
                   );
                 },
@@ -1795,8 +1837,15 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
-  Future<void> answer(Question q, {String initial = ''}) async {
+  Future<void> answer(Question q, {String initial = '',SharedQuestion? sharedQuestion}) async {
     if(localMutationBlocked)return;
+    final scope=sharedConnection?.scope;
+    if(sharedQuestion!=null&&sharedQuestion.authorScope!='builtin'&&
+      (scope==null||(sharedQuestion.authorScope!=scope.peer&&sharedQuestion.authorScope!=sharedConnection?.own)))return;
+    final peerOrigin=sharedQuestion!=null&&scope!=null&&sharedQuestion.authorScope==scope.peer;
+    bool currentQuestion()=>!peerOrigin||(sharedCurrent&&sharedConnection?.scope?.same(scope!)==true&&
+      sharedCustomCatalog.any((row)=>row.authorScope==sharedQuestion!.authorScope&&row.stableId==q.id&&row.prompt==q.text));
+    if(!currentQuestion())return;
     await edit(
       heading: 'Responder pergunta',
       initial: initial,
@@ -1808,14 +1857,15 @@ class _CoupleShellState extends State<CoupleShell> {
         final expectedNext=data.nextId;
         final id='local-$expectedNext';
         if(sharedEnabled&&sharedConnection?.ready==true) {
-          final author=builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text)
+          final author=peerOrigin?scope!.peer:builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text)
               ?'builtin':sharedConnection!.own;
           if(!await reserveForLocalSave(SharedCategory.answer,'answer:$id',
             question:SharedQuestion(author,q.id,q.text)))return false;
         }
-        if(!mounted||data.nextId!=expectedNext)return false;
+        if(!mounted||data.nextId!=expectedNext||!currentQuestion())return false;
         return widget.save((d)=>d.answers.add(
-          Answer(q.id,q.text,text,now.toUtc().toIso8601String(),localId:d.newId()),
+          Answer(q.id,q.text,text,now.toUtc().toIso8601String(),localId:d.newId(),
+            peerQuestion:peerOrigin,questionPeer:peerOrigin?scope!.peer:null,questionEpoch:peerOrigin?scope!.epoch:null),
         ),inlineError:true);
       },
     );
@@ -1824,9 +1874,16 @@ class _CoupleShellState extends State<CoupleShell> {
   LocalShareSelection answerSelection(CoupleData d,Answer entry) {
     final id=entry.localId;
     if(id==null)throw const FormatException('Resposta ainda sem identidade');
+    final connection=sharedConnection;
+    if(connection==null||!connection.ready)throw const FormatException('Pergunta não verificada');
+    if(entry.peerQuestion) {
+      final exact=sharedCustomCatalog.where((q)=>q.authorScope==entry.questionPeer&&q.stableId==entry.questionId&&q.prompt==entry.question).toList();
+      if(exact.length!=1)throw const FormatException('Pergunta do par indisponível');
+      return LocalShareSelection.answer(d,id,Question(entry.questionId,'Personalizadas do meu par',entry.question),connection.own,scope:connection.scope);
+    }
     final matches=[...builtInQuestions,...d.customQuestions].where((q)=>q.id==entry.questionId&&q.text==entry.question).toList();
-    if(matches.length!=1||sharedConnection?.ready!=true)throw const FormatException('Pergunta não verificada');
-    return LocalShareSelection.answer(d,id,matches.single,sharedConnection!.own);
+    if(matches.length!=1)throw const FormatException('Pergunta não verificada');
+    return LocalShareSelection.answer(d,id,matches.single,connection.own);
   }
 
   Future<void> shareAnswerEntry(Answer entry) async =>
