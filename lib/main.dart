@@ -120,7 +120,8 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
       backgrounded = true;
       if (data != null) {
         autoPrompted = false;

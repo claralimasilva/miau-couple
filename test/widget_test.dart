@@ -26,7 +26,10 @@ class TestVault implements Vault {
   Future<String?> unlock() async {
     unlockAttempts++;
     if (cancelUnlock) {
-      throw PlatformException(code: 'CANCELLED', message: 'Desbloqueio cancelado.');
+      throw PlatformException(
+        code: 'CANCELLED',
+        message: 'Desbloqueio cancelado.',
+      );
     }
     final gate = unlockGate;
     unlockGate = null;
@@ -260,10 +263,12 @@ void main() {
   testWidgets('married mode keeps separate real dates', (tester) async {
     screen(tester, const Size(360, 800));
     final vault = TestVault()
-      ..raw = (CoupleData()
-        ..mode = RelationshipMode.marriage
-        ..start = '2026-12-25'
-        ..wedding = '2026-12-28').encode();
+      ..raw =
+          (CoupleData()
+                ..mode = RelationshipMode.marriage
+                ..start = '2026-12-25'
+                ..wedding = '2026-12-28')
+              .encode();
     await enter(tester, vault);
     expect(find.text('4'), findsOneWidget);
     expect(find.text('1 dia de casamento'), findsOneWidget);
@@ -307,34 +312,35 @@ void main() {
     expect(find.text('4'), findsOneWidget);
   });
 
-  testWidgets('resumed screen waits for delayed background lock before prompt', (
-    tester,
-  ) async {
-    final vault = TestVault()
-      ..raw = (CoupleData()..start = '2026-12-25').encode();
-    await enter(tester, vault);
-    final pendingLock = Completer<void>();
-    vault.lockGate = pendingLock;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
-    expect(vault.lockAttempts, 1);
-    expect(vault.unlockAttempts, 1);
-    expect(find.text('4'), findsNothing);
-    final pendingUnlock = Completer<String?>();
-    vault.unlockGate = pendingUnlock;
-    pendingLock.complete();
-    await tester.pumpAndSettle();
-    expect(vault.open, isFalse);
-    expect(vault.unlockAttempts, 2);
-    expect(find.text('4'), findsNothing);
-    expect(find.text('Desbloqueando…'), findsOneWidget);
-    pendingUnlock.complete(vault.raw);
-    await tester.pumpAndSettle();
-    expect(vault.open, isTrue);
-    expect(vault.unlockAttempts, 2);
-    expect(find.text('4'), findsOneWidget);
-  });
+  testWidgets(
+    'resumed screen waits for delayed background lock before prompt',
+    (tester) async {
+      final vault = TestVault()
+        ..raw = (CoupleData()..start = '2026-12-25').encode();
+      await enter(tester, vault);
+      final pendingLock = Completer<void>();
+      vault.lockGate = pendingLock;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(vault.lockAttempts, 1);
+      expect(vault.unlockAttempts, 1);
+      expect(find.text('4'), findsNothing);
+      final pendingUnlock = Completer<String?>();
+      vault.unlockGate = pendingUnlock;
+      pendingLock.complete();
+      await tester.pumpAndSettle();
+      expect(vault.open, isFalse);
+      expect(vault.unlockAttempts, 2);
+      expect(find.text('4'), findsNothing);
+      expect(find.text('Desbloqueando…'), findsOneWidget);
+      pendingUnlock.complete(vault.raw);
+      await tester.pumpAndSettle();
+      expect(vault.open, isTrue);
+      expect(vault.unlockAttempts, 2);
+      expect(find.text('4'), findsOneWidget);
+    },
+  );
 
   testWidgets('daily skip survives closing, remains local and reversible', (
     tester,
@@ -358,56 +364,63 @@ void main() {
     await tap(tester, find.bySemanticsLabel('Perguntas'));
     expect(find.text('Pergunta pausada por hoje.'), findsOneWidget);
     await tap(tester, find.text('Escrever resposta'));
-    await tester.enterText(find.byType(TextField).last, 'Resposta depois da pausa.');
+    await tester.enterText(
+      find.byType(TextField).last,
+      'Resposta depois da pausa.',
+    );
     await tap(tester, find.text('Salvar resposta'));
     final updated = CoupleData.decode(vault.raw!);
     expect(updated.answers.single.text, 'Resposta depois da pausa.');
     expect(find.text('Respondida hoje.'), findsOneWidget);
   });
 
-  testWidgets('category survives adding, editing and checking a real list item', (
-    tester,
-  ) async {
-    screen(tester, const Size(360, 800));
-    final vault = TestVault();
-    await enter(tester, vault);
-    final plans = find.text('Planos e listas');
-    await tester.scrollUntilVisible(plans, 240);
-    await tap(tester, plans);
-    final group = find.byKey(const ValueKey('entry-group:list:films'));
-    final add = find.descendant(
-      of: group,
-      matching: find.text('Adicionar item da lista'),
-    );
-    await tester.scrollUntilVisible(add, 240);
-    await tap(tester, add);
-    final title = find.widgetWithText(TextField, 'Título');
-    await tester.enterText(title, 'Filme sintético');
-    await tap(tester, find.text('Salvar'));
-    final added = CoupleData.decode(vault.raw!).entries.single;
-    expect(added.kind, ItemKind.list);
-    expect(added.category, ListCategory.films);
-    final record = find.byKey(ValueKey('entry:${added.id}'));
-    await tester.scrollUntilVisible(record, 240);
-    expect(
-      find.descendant(of: group, matching: find.text('Filme sintético')),
-      findsOneWidget,
-    );
-    await tap(tester, find.byTooltip('Opções de Filme sintético'));
-    await tap(tester, find.text('Editar'));
-    await tester.enterText(title, 'Filme editado');
-    await tap(tester, find.text('Salvar'));
-    final edited = CoupleData.decode(vault.raw!).entries.single;
-    expect(edited.id, added.id);
-    expect(edited.category, ListCategory.films);
-    expect(edited.title, 'Filme editado');
-    final checkbox = find.descendant(of: record, matching: find.byType(Checkbox));
-    await tester.scrollUntilVisible(checkbox, 200);
-    await tap(tester, checkbox);
-    final done = CoupleData.decode(vault.raw!).entries.single;
-    expect(done.id, added.id);
-    expect(done.category, ListCategory.films);
-    expect(done.done, isTrue);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'category survives adding, editing and checking a real list item',
+    (tester) async {
+      screen(tester, const Size(360, 800));
+      final vault = TestVault();
+      await enter(tester, vault);
+      final plans = find.text('Planos e listas');
+      await tester.scrollUntilVisible(plans, 240);
+      await tap(tester, plans);
+      final group = find.byKey(const ValueKey('entry-group:list:films'));
+      final add = find.descendant(
+        of: group,
+        matching: find.text('Adicionar item da lista'),
+      );
+      await tester.scrollUntilVisible(add, 240);
+      await tap(tester, add);
+      final title = find.widgetWithText(TextField, 'Título');
+      await tester.enterText(title, 'Filme sintético');
+      await tap(tester, find.text('Salvar'));
+      final added = CoupleData.decode(vault.raw!).entries.single;
+      expect(added.kind, ItemKind.list);
+      expect(added.category, ListCategory.films);
+      final record = find.byKey(ValueKey('entry:${added.id}'));
+      await tester.scrollUntilVisible(record, 240);
+      expect(
+        find.descendant(of: group, matching: find.text('Filme sintético')),
+        findsOneWidget,
+      );
+      await tap(tester, find.byTooltip('Opções de Filme sintético'));
+      await tap(tester, find.text('Editar'));
+      await tester.enterText(title, 'Filme editado');
+      await tap(tester, find.text('Salvar'));
+      final edited = CoupleData.decode(vault.raw!).entries.single;
+      expect(edited.id, added.id);
+      expect(edited.category, ListCategory.films);
+      expect(edited.title, 'Filme editado');
+      final checkbox = find.descendant(
+        of: record,
+        matching: find.byType(Checkbox),
+      );
+      await tester.scrollUntilVisible(checkbox, 200);
+      await tap(tester, checkbox);
+      final done = CoupleData.decode(vault.raw!).entries.single;
+      expect(done.id, added.id);
+      expect(done.category, ListCategory.films);
+      expect(done.done, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

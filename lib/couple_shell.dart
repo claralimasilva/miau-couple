@@ -525,7 +525,8 @@ class _CoupleShellState extends State<CoupleShell> {
       lastDate: latest,
       helpText: 'Desde quando vocês estão juntos?',
     );
-    if (date != null && mounted &&
+    if (date != null &&
+        mounted &&
         validRelationshipDates(dayKey(date), data.wedding, now)) {
       await widget.save((d) => d.start = dayKey(date));
     }
@@ -544,7 +545,9 @@ class _CoupleShellState extends State<CoupleShell> {
       return;
     }
     final stored = data.wedding == null ? today : DateTime.parse(data.wedding!);
-    final initial = stored.isAfter(today) ? today : (stored.isBefore(first) ? first : stored);
+    final initial = stored.isAfter(today)
+        ? today
+        : (stored.isBefore(first) ? first : stored);
     final date = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -552,7 +555,8 @@ class _CoupleShellState extends State<CoupleShell> {
       lastDate: today,
       helpText: 'Em que data vocês se casaram?',
     );
-    if (date != null && mounted &&
+    if (date != null &&
+        mounted &&
         validRelationshipDates(data.start, dayKey(date), now)) {
       await widget.save((d) => d.wedding = dayKey(date));
     }
@@ -566,9 +570,11 @@ class _CoupleShellState extends State<CoupleShell> {
     final days = DateUtils.getDaysInMonth(month.year, month.month);
     final dateKey = dayKey(selectedDay);
     final registered = data.intimateDays.contains(dateKey);
-    final monthRecords = data.intimateDays.where(
-      (date) => date.startsWith(dayKey(month).substring(0, 7)),
-    ).toList()..sort();
+    final monthRecords =
+        data.intimateDays
+            .where((date) => date.startsWith(dayKey(month).substring(0, 7)))
+            .toList()
+          ..sort();
     final visibleRecords = monthRecords.length;
     return page([
       const Text(
@@ -588,108 +594,113 @@ class _CoupleShellState extends State<CoupleShell> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-      Row(
-        children: [
-          IconButton(
-            tooltip: 'Mês anterior',
-            onPressed: month.isAfter(firstMonth)
-                ? () => setState(
-                    () => month = DateTime(month.year, month.month - 1),
-                  )
-                : null,
-            icon: const Icon(Icons.chevron_left),
-          ),
-          Expanded(
-            child: Text(
-              locale.formatMonthYear(month),
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-          ),
-          IconButton(
-            tooltip: 'Próximo mês',
-            onPressed: month.isBefore(currentMonth)
-                ? () => setState(
-                    () => month = DateTime(month.year, month.month + 1),
-                  )
-                : null,
-            icon: const Icon(Icons.chevron_right),
-          ),
-        ],
-      ),
-      GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: 7 + ((offset + days + 6) ~/ 7) * 7,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 7,
-          mainAxisExtent: 48,
-        ),
-        itemBuilder: (context, index) {
-          if (index < 7) {
-            return Center(
-              child: ExcludeSemantics(
-                child: Text(
-                  locale.narrowWeekdays[(index + locale.firstDayOfWeekIndex) %
-                      7],
-                ),
-              ),
-            );
-          }
-          final day = index - 7 - offset + 1;
-          if (day < 1 || day > days) return const SizedBox.shrink();
-          final date = DateTime(month.year, month.month, day);
-          final allowed = !date.isAfter(now);
-          final marked = data.intimateDays.contains(dayKey(date));
-          final chosen = DateUtils.isSameDay(selectedDay, date);
-          return Semantics(
-            label:
-                '${locale.formatFullDate(date)}${marked ? ', registrado' : ''}',
-            selected: chosen,
-            button: true,
-            enabled: allowed,
-            child: InkWell(
-              onTap: allowed ? () => setState(() => selectedDay = date) : null,
-              borderRadius: BorderRadius.circular(11),
-              child: Container(
-                margin: const EdgeInsets.all(1),
-                decoration: BoxDecoration(
-                  color: marked ? colors.primaryContainer : null,
-                  borderRadius: BorderRadius.circular(11),
-                  border: chosen
-                      ? Border.all(color: colors.primary, width: 2)
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Mês anterior',
+                  onPressed: month.isAfter(firstMonth)
+                      ? () => setState(
+                          () => month = DateTime(month.year, month.month - 1),
+                        )
                       : null,
+                  icon: const Icon(Icons.chevron_left),
                 ),
-                child: ExcludeSemantics(
-                  child: Center(
-                    child: FittedBox(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '$day',
-                            style: TextStyle(
-                              color: allowed ? null : colors.onSurfaceVariant,
+                Expanded(
+                  child: Text(
+                    locale.formatMonthYear(month),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Próximo mês',
+                  onPressed: month.isBefore(currentMonth)
+                      ? () => setState(
+                          () => month = DateTime(month.year, month.month + 1),
+                        )
+                      : null,
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: 7 + ((offset + days + 6) ~/ 7) * 7,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 7,
+                mainAxisExtent: 48,
+              ),
+              itemBuilder: (context, index) {
+                if (index < 7) {
+                  return Center(
+                    child: ExcludeSemantics(
+                      child: Text(
+                        locale.narrowWeekdays[(index +
+                                locale.firstDayOfWeekIndex) %
+                            7],
+                      ),
+                    ),
+                  );
+                }
+                final day = index - 7 - offset + 1;
+                if (day < 1 || day > days) return const SizedBox.shrink();
+                final date = DateTime(month.year, month.month, day);
+                final allowed = !date.isAfter(now);
+                final marked = data.intimateDays.contains(dayKey(date));
+                final chosen = DateUtils.isSameDay(selectedDay, date);
+                return Semantics(
+                  label:
+                      '${locale.formatFullDate(date)}${marked ? ', registrado' : ''}',
+                  selected: chosen,
+                  button: true,
+                  enabled: allowed,
+                  child: InkWell(
+                    onTap: allowed
+                        ? () => setState(() => selectedDay = date)
+                        : null,
+                    borderRadius: BorderRadius.circular(11),
+                    child: Container(
+                      margin: const EdgeInsets.all(1),
+                      decoration: BoxDecoration(
+                        color: marked ? colors.primaryContainer : null,
+                        borderRadius: BorderRadius.circular(11),
+                        border: chosen
+                            ? Border.all(color: colors.primary, width: 2)
+                            : null,
+                      ),
+                      child: ExcludeSemantics(
+                        child: Center(
+                          child: FittedBox(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '$day',
+                                  style: TextStyle(
+                                    color: allowed
+                                        ? null
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                ),
+                                if (marked)
+                                  Icon(
+                                    Icons.favorite,
+                                    size: 10,
+                                    color: colors.primary,
+                                  ),
+                              ],
                             ),
                           ),
-                          if (marked)
-                            Icon(
-                              Icons.favorite,
-                              size: 10,
-                              color: colors.primary,
-                            ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
-          );
-        },
-      ),
-      const SizedBox(height: 10),
-      const Divider(),
+            const SizedBox(height: 10),
+            const Divider(),
             Text(
               locale.formatFullDate(selectedDay),
               style: Theme.of(context).textTheme.titleMedium,
@@ -727,19 +738,21 @@ class _CoupleShellState extends State<CoupleShell> {
                 ),
               ],
             ),
-      const SizedBox(height: 10),
-      responsivePair(
-        metricCard(
-          '$visibleRecords',
-          visibleRecords == 1 ? 'dia registrado no mês' : 'dias registrados no mês',
-        ),
-        metricCard(
-          monthRecords.isEmpty
-              ? 'Nenhum'
-              : locale.formatShortDate(DateTime.parse(monthRecords.last)),
-          'Último registro no mês',
-        ),
-      ),
+            const SizedBox(height: 10),
+            responsivePair(
+              metricCard(
+                '$visibleRecords',
+                visibleRecords == 1
+                    ? 'dia registrado no mês'
+                    : 'dias registrados no mês',
+              ),
+              metricCard(
+                monthRecords.isEmpty
+                    ? 'Nenhum'
+                    : locale.formatShortDate(DateTime.parse(monthRecords.last)),
+                'Último registro no mês',
+              ),
+            ),
           ],
         ),
       ),
@@ -794,7 +807,8 @@ class _CoupleShellState extends State<CoupleShell> {
               const Text('Escolha uma opção ou escreva sua resposta.'),
               const SizedBox(height: 8),
               OutlinedButton(
-                onPressed: () => answer(daily, initial: 'Quero conversar pessoalmente.'),
+                onPressed: () =>
+                    answer(daily, initial: 'Quero conversar pessoalmente.'),
                 child: const Text('Quero conversar pessoalmente'),
               ),
               OutlinedButton(
@@ -804,7 +818,9 @@ class _CoupleShellState extends State<CoupleShell> {
             ],
             FilledButton(
               onPressed: () => answer(daily),
-              child: Text(answered ? 'Escrever outra resposta' : 'Escrever resposta'),
+              child: Text(
+                answered ? 'Escrever outra resposta' : 'Escrever resposta',
+              ),
             ),
             if (!answered && !skipped)
               TextButton(
@@ -861,7 +877,8 @@ class _CoupleShellState extends State<CoupleShell> {
               sliver: SliverList.list(
                 children: [
                   TextButton.icon(
-                    onPressed: () => setState(() => showQuestionLibrary = false),
+                    onPressed: () =>
+                        setState(() => showQuestionLibrary = false),
                     icon: const Icon(Icons.arrow_back),
                     label: const Text('Pergunta do dia'),
                   ),
@@ -1068,7 +1085,9 @@ class _CoupleShellState extends State<CoupleShell> {
           ),
           if (showPartnerGifts)
             const Panel(
-              child: Text('A lista do seu par está indisponível no modo individual.'),
+              child: Text(
+                'A lista do seu par está indisponível no modo individual.',
+              ),
             )
           else
             entryGroup(shown),
@@ -1093,11 +1112,13 @@ class _CoupleShellState extends State<CoupleShell> {
               OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   backgroundColor: data.mode == RelationshipMode.dating
-                      ? colors.primaryContainer : null,
+                      ? colors.primaryContainer
+                      : null,
                 ),
                 onPressed: widget.saving
                     ? null
-                    : () => widget.save((d) => d.mode = RelationshipMode.dating),
+                    : () =>
+                          widget.save((d) => d.mode = RelationshipMode.dating),
                 child: Semantics(
                   selected: data.mode == RelationshipMode.dating,
                   child: const Text('Namoro'),
@@ -1106,11 +1127,14 @@ class _CoupleShellState extends State<CoupleShell> {
               OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   backgroundColor: data.mode == RelationshipMode.marriage
-                      ? colors.primaryContainer : null,
+                      ? colors.primaryContainer
+                      : null,
                 ),
                 onPressed: widget.saving
                     ? null
-                    : () => widget.save((d) => d.mode = RelationshipMode.marriage),
+                    : () => widget.save(
+                        (d) => d.mode = RelationshipMode.marriage,
+                      ),
                 child: Semantics(
                   selected: data.mode == RelationshipMode.marriage,
                   child: const Text('Casamento'),
@@ -1153,7 +1177,9 @@ class _CoupleShellState extends State<CoupleShell> {
             children: [
               Text(
                 '${DateTime.parse('${planDates.first.date}T00:00:00Z').difference(DateTime.parse('${dayKey(now)}T00:00:00Z')).inDays}',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(color: colors.primary),
+                style: Theme.of(
+                  context,
+                ).textTheme.titleLarge?.copyWith(color: colors.primary),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1161,7 +1187,9 @@ class _CoupleShellState extends State<CoupleShell> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text('dias para nossa próxima data'),
-                    Text('${localizations.formatShortDate(DateTime.parse(planDates.first.date))} · ${planDates.first.title}'),
+                    Text(
+                      '${localizations.formatShortDate(DateTime.parse(planDates.first.date))} · ${planDates.first.title}',
+                    ),
                   ],
                 ),
               ),
@@ -1219,14 +1247,20 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Widget entryGroup(ItemKind kind, {ListCategory? category}) {
-    final entries = data.entries.where(
-      (e) => e.kind == kind && (category == null || e.category == category),
-    ).toList().reversed;
+    final entries = data.entries
+        .where(
+          (e) => e.kind == kind && (category == null || e.category == category),
+        )
+        .toList()
+        .reversed;
     return Column(
       key: ValueKey('entry-group:${kind.name}:${category?.name ?? ''}'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Section(category?.label ?? (kind == ItemKind.goal ? 'Metas em comum' : kind.label)),
+        Section(
+          category?.label ??
+              (kind == ItemKind.goal ? 'Metas em comum' : kind.label),
+        ),
         if (kind == ItemKind.memory)
           const Text('Pequenas lembranças e datas que merecem ser guardadas.'),
         if (kind == ItemKind.gift)
@@ -1343,7 +1377,11 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
-  Future<void> editEntry(ItemKind kind, {Entry? entry, ListCategory? category}) async {
+  Future<void> editEntry(
+    ItemKind kind, {
+    Entry? entry,
+    ListCategory? category,
+  }) async {
     await edit(
       heading: '${entry == null ? 'Adicionar' : 'Editar'} ${kind.singular}',
       label: kind == ItemKind.gift ? 'Presente desejado' : 'Título',

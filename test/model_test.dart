@@ -84,18 +84,37 @@ void main() {
     final restored = CoupleData.decode(legacy.encode());
     expect(restored.start, '2024-02-29');
     expect(restored.wedding, isNull);
-    expect(validRelationshipDates(restored.start, null, DateTime(2026, 1, 1)), isTrue);
-    expect(validRelationshipDates('2024-02-29', '2024-03-01', DateTime(2026, 1, 1)), isTrue);
-    expect(validRelationshipDates('2024-02-29', '2024-02-28', DateTime(2026, 1, 1)), isFalse);
-    expect(validRelationshipDates('2024-02-29', '2026-01-02', DateTime(2026, 1, 1)), isFalse);
-    expect(validRelationshipDates('2024-02-30', null, DateTime(2026, 1, 1)), isFalse);
-    expect(validRelationshipDates(null, '2024-03-01', DateTime(2026, 1, 1)), isFalse);
+    expect(
+      validRelationshipDates(restored.start, null, DateTime(2026, 1, 1)),
+      isTrue,
+    );
+    expect(
+      validRelationshipDates('2024-02-29', '2024-03-01', DateTime(2026, 1, 1)),
+      isTrue,
+    );
+    expect(
+      validRelationshipDates('2024-02-29', '2024-02-28', DateTime(2026, 1, 1)),
+      isFalse,
+    );
+    expect(
+      validRelationshipDates('2024-02-29', '2026-01-02', DateTime(2026, 1, 1)),
+      isFalse,
+    );
+    expect(
+      validRelationshipDates('2024-02-30', null, DateTime(2026, 1, 1)),
+      isFalse,
+    );
+    expect(
+      validRelationshipDates(null, '2024-03-01', DateTime(2026, 1, 1)),
+      isFalse,
+    );
     restored.wedding = '2024-03-01';
     expect(CoupleData.decode(restored.encode()).wedding, '2024-03-01');
-    final data = CoupleData()..entries.add(
-      Entry('old', ItemKind.list, 'Legacy', '', ''),
+    final data = CoupleData()
+      ..entries.add(Entry('old', ItemKind.list, 'Legacy', '', ''));
+    data.entries.add(
+      Entry('new', ItemKind.list, 'Film', '', '', category: ListCategory.films),
     );
-    data.entries.add(Entry('new', ItemKind.list, 'Film', '', '', category: ListCategory.films));
     final roundtrip = CoupleData.decode(data.encode());
     expect(roundtrip.entries.first.category, ListCategory.general);
     expect(roundtrip.entries.last.category, ListCategory.films);
