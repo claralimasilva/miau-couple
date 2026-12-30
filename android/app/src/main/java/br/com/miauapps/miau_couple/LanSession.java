@@ -50,8 +50,8 @@ final class LanSession implements SharedBridge.Session {
     private Socket activeSocket;
     private ServerSocket activeListener;
     private boolean automaticSession;
-    private int autoBatches;
-    private long autoRetryAfter;
+    private final SharedReconnect.Retry reconnectRetry=new SharedReconnect.Retry();
+    private boolean reconcileNeeded=true;
 
     LanSession(Context context, VaultStorage vault) {
         this.context = context.getApplicationContext();
@@ -59,7 +59,7 @@ final class LanSession implements SharedBridge.Session {
     }
 
     synchronized void foreground(boolean value) {
-        if(value&&!foreground){autoBatches=0;autoRetryAfter=0;}
+        if(value&&!foreground){reconnectRetry.reset();reconcileNeeded=true;}
         foreground = value;
         if (!value) stop();
     }
@@ -423,7 +423,7 @@ final class LanSession implements SharedBridge.Session {
             if (phase.equals("offline") || phase.equals("error")) return;
             throw new IOException("Wrong connection protocol");
         }
-        if(vault.readLan().sharedReady())autoRetryAfter=Long.MAX_VALUE;
+        if(vault.readLan().sharedReady())reconnectRetry.block();
         stop();
     }
 
@@ -471,7 +471,7 @@ final class LanSession implements SharedBridge.Session {
                 // No stale in-flight frame can outlive a reveal change caused
                 // by waiting creation/removal. Recovery also fences sockets.
                 stop();
-                autoBatches=0;autoRetryAfter=0;
+                reconnectRetry.restartIfActive();reconcileNeeded=true;
             }
             vault.saveShared(recovery.next(),journal.own());
         }
@@ -527,7 +527,7 @@ final class LanSession implements SharedBridge.Session {
         vault.writeAutoSnapshot(new AutoSnapshot.State(personal,batch));
         try {
             drainAutomatic();
-            if(AutoSnapshot.changesAnswerFence(batch))maybeAutoReconnect();
+            maybeAutoReconnect();
             return Map.of("saved",true,"pendingIntent",false);
         } catch(Exception pending) {
             // Personal save is already durable. Do NOT tell Flutter it failed,
@@ -547,7 +547,7 @@ final class LanSession implements SharedBridge.Session {
         // already received by the other person cannot be recalled.
         stop();
         vault.saveShared(next, before.own());
-        autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
+        reconnectRetry.restartIfActive();reconcileNeeded=true;maybeAutoReconnect();
     }
 
     @Override public synchronized void seedCurrentProfile(String epoch,String peer,
@@ -585,7 +585,7 @@ final class LanSession implements SharedBridge.Session {
         if(next==before)return;
         stop();
         vault.saveShared(next,before.own());
-        autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
+        reconnectRetry.restartIfActive();reconcileNeeded=true;maybeAutoReconnect();
     }
 
     @Override public synchronized void allowSharedAnswer(String epoch, String peer, String authorScope, String stableId,
@@ -596,7 +596,7 @@ final class LanSession implements SharedBridge.Session {
         if (next == before) return;
         stop();
         vault.saveShared(next, before.own());
-        autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
+        reconnectRetry.restartIfActive();reconcileNeeded=true;maybeAutoReconnect();
     }
 
     // The stable source reservation, local sharing intent, daily assignment and
@@ -617,7 +617,7 @@ final class LanSession implements SharedBridge.Session {
             :before.shareSource(id,category,source,subject,fields,expected);
         if (next!=before) {
             if(deleted&&category==SharedJournal.Category.ANSWER) {
-                stop();autoBatches=0;autoRetryAfter=0;
+                stop();reconnectRetry.restartIfActive();reconcileNeeded=true;
             }
             vault.saveShared(next,before.own());
             if(deleted&&category==SharedJournal.Category.ANSWER)maybeAutoReconnect();
@@ -639,7 +639,7 @@ final class LanSession implements SharedBridge.Session {
         if(next==before)return;
         stop();
         vault.saveShared(next,before.own());
-        autoBatches=0;autoRetryAfter=0;
+        reconnectRetry.reset();reconcileNeeded=true;
         if(!paused)maybeAutoReconnect();
     }
 
@@ -653,7 +653,7 @@ final class LanSession implements SharedBridge.Session {
             if(!before.own().equals(own)||!before.peer().equals(peer))return;
             SharedJournal next=before.rememberReconnectHost(address.getHostAddress());
             if(next!=before)vault.saveShared(next,own);
-            autoBatches=0;autoRetryAfter=0;
+            reconnectRetry.reset();reconcileNeeded=true;
         } catch(Exception unavailable) {
             // Endpoint is optional; already confirmed QR sharing remains valid.
         }
@@ -661,13 +661,16 @@ final class LanSession implements SharedBridge.Session {
 
     synchronized void maybeAutoReconnect() {
         if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||!foreground||!vault.isUnlocked()||
-           !(phase.equals("offline")||phase.equals("error"))||autoBatches>=3||
-           SystemClock.elapsedRealtime()<autoRetryAfter)return;
+           !(phase.equals("offline")||phase.equals("error"))||
+           !reconnectRetry.due(SystemClock.elapsedRealtime()))return;
         try {
             LanState pair=vault.readLan();
             if(!pair.sharedReady())return;
             SharedJournal journal=localShared();
-            if(journal.reconnectPaused()||journal.reconnectHost().isEmpty())return;
+            if(!SharedReconnect.needsReconciliation(journal,reconcileNeeded)||journal.reconnectHost().isEmpty())return;
+            // Schedule before checking the network so an absent Wi-Fi/subnet
+            // also observes capped monotonic backoff instead of one check/sec.
+            reconnectRetry.attempted(SystemClock.elapsedRealtime());
             Wifi network=wifi();
             String host=journal.reconnectHost();
             if(!SharedReconnect.validPrivateHost(host))return;
@@ -678,15 +681,14 @@ final class LanSession implements SharedBridge.Session {
             automaticSession=true;
             activeProtocol=LanPairing.Protocol.SHARED;
             long generation=serial;
-            int attempts=++autoBatches;
-            autoRetryAfter=SystemClock.elapsedRealtime()+(attempts==1?15000:attempts==2?45000:120000);
             phase="starting";message="Aguardando meu par na rede Wi-Fi.";
             String epoch=journal.epoch(),own=journal.own(),peer=journal.peer();
             worker.execute(()->runReconnect(generation,epoch,own,peer,destination));
         } catch(Exception unavailable) {
-            // No repeated network probing while unavailable. Next explicit
-            // foreground/credential action may retry; QR remains available.
-            autoBatches++;autoRetryAfter=SystemClock.elapsedRealtime()+45000;
+            // An absent network/storage read is retried only under the
+            // foreground paired policy, not on every status poll.
+            long now=SystemClock.elapsedRealtime();
+            if(reconnectRetry.due(now))reconnectRetry.attempted(now);
         }
     }
 
@@ -705,7 +707,7 @@ final class LanSession implements SharedBridge.Session {
             Wifi network=wifi();
             if(!network.contains(destination))throw new IOException("Reconnect subnet changed");
             LanTls.Identity identity=identity();
-            if(!LanTls.fingerprint(identity.certificate()).equals(own))throw new IOException("Local identity changed");
+            if(!LanTls.fingerprint(identity.certificate()).equals(own))throw new SharedReconnect.AuthenticationFailure("Local identity changed");
             boolean server=SharedReconnect.serverRole(own,peer);
             if(server) {
                 try(ServerSocket listener=new ServerSocket()) {
@@ -719,10 +721,11 @@ final class LanSession implements SharedBridge.Session {
                         try(Socket raw=listener.accept()) {
                             register(generation,raw);
                             if(!network.contains(raw.getInetAddress())||!destination.equals(raw.getInetAddress()))
-                                throw new IOException("Unexpected reconnect address");
+                                throw new SharedReconnect.AuthenticationFailure("Unexpected reconnect address");
                             exchangeReconnect(generation,epoch,own,peer,identity,raw,true);
                         } catch(Exception failure) {
                             reconnectCurrent(generation,epoch,own,peer);
+                            if(SharedReconnect.authenticationFailure(failure))throw failure;
                             failures++;
                             synchronized(this){phase="starting";message="Aguardando meu par na rede Wi-Fi.";}
                         }
@@ -737,7 +740,20 @@ final class LanSession implements SharedBridge.Session {
         } catch(Exception unavailable) {
             synchronized(this) {
                 if(generation==serial&&foreground&&vault.isUnlocked()) {
-                    phase="offline";message="Meu par está indisponível no Wi-Fi. O registro continua salvo.";
+                    phase="offline";
+                    if(SharedReconnect.authenticationFailure(unavailable)) {
+                        // A verified mismatch is not an offline retry. Keep
+                        // personal data and block further automatic attempts.
+                        reconnectRetry.block();
+                        message="Não foi possível confirmar o aparelho conhecido. Confira o vínculo e o QR.";
+                        try {
+                            SharedJournal journal=localShared(epoch,peer);
+                            if(journal.own().equals(own)&&!journal.reconnectPaused())
+                                vault.saveShared(journal.pauseReconnect(true),own);
+                        } catch(Exception ignored) { /* transient block remains */ }
+                    } else {
+                        message="Meu par está indisponível no Wi-Fi. O registro continua salvo.";
+                    }
                 }
             }
         } finally {
@@ -768,7 +784,13 @@ final class LanSession implements SharedBridge.Session {
             while(true) {
                 gate.check();
                 if(server)SharedExchange.serverRound(in,out,store);
-                else {SharedExchange.clientRound(in,out,store);Thread.sleep(1500);}
+                else SharedExchange.clientRound(in,out,store);
+                synchronized(this) {
+                    reconnectCurrent(generation,epoch,own,peer);
+                    reconnectRetry.completedRound(SystemClock.elapsedRealtime());
+                    reconcileNeeded=false;
+                }
+                if(!server)Thread.sleep(1500);
             }
         }
     }

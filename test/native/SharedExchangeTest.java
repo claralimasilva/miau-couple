@@ -245,9 +245,126 @@ final class SharedExchangeTest {
         return List.of("Memória de teste",note,"2026-12-30","0","general");
     }
 
+    /** Reuse the actual reconnect handshake and both persisted encrypted
+     * stores. No second QR, manual queue call, or fixture-only receipt. */
+    private static boolean reconnectRounds(LanTls.Identity ai,LanTls.Identity bi,
+            FixtureStore a,FixtureStore b,int rounds)throws Exception {
+        boolean aServer=SharedReconnect.serverRole(a.own,b.own);
+        LanTls.Identity si=aServer?ai:bi,ci=aServer?bi:ai;
+        FixtureStore server=aServer?a:b,client=aServer?b:a;
+        server.deactivate();client.deactivate();
+        var worker=Executors.newSingleThreadExecutor();
+        try(ServerSocket listener=new ServerSocket(0,1,InetAddress.getLoopbackAddress())) {
+            listener.setSoTimeout(6000);
+            Future<Boolean> rs=worker.submit(()->{
+                try(Socket raw=listener.accept();
+                    SSLSocket tls=LanTls.secure(raw,si,server.peer,true)) {
+                    tls.setSoTimeout(6000);
+                    var in=new DataInputStream(tls.getInputStream());
+                    var out=new DataOutputStream(tls.getOutputStream());
+                    server.activate();
+                    SharedReconnect.server(in,out,EPOCH,server.own,server.peer,LanTls.peerPin(tls),server::current);
+                    for(int round=0;round<rounds;round++)SharedExchange.serverRound(in,out,server);
+                    return true;
+                } catch(Exception failure){return false;}
+                finally{server.deactivate();}
+            });
+            boolean ok=false;
+            try(Socket raw=new Socket(listener.getInetAddress(),listener.getLocalPort());
+                SSLSocket tls=LanTls.secure(raw,ci,client.peer,false)) {
+                tls.setSoTimeout(6000);
+                var in=new DataInputStream(tls.getInputStream());
+                var out=new DataOutputStream(tls.getOutputStream());
+                client.activate();
+                SharedReconnect.client(in,out,EPOCH,client.own,client.peer,LanTls.peerPin(tls),client::current);
+                for(int round=0;round<rounds;round++)SharedExchange.clientRound(in,out,client);
+                ok=true;
+            }catch(Exception failure){/* assert both outcomes */}
+            finally{client.deactivate();}
+            boolean serverOk=rs.get(8,TimeUnit.SECONDS);
+            return serverOk&&ok;
+        }finally{worker.shutdownNow();}
+    }
+
+    private static SharedJournal.AutoBatch savedMemory(SharedJournal j,String source,String note) {
+        return new SharedJournal.AutoBatch(java.util.UUID.randomUUID().toString(),j.epoch(),j.own(),j.peer(),List.of(
+            new SharedJournal.AutoChange(SharedJournal.AutoKind.CREATE,Category.MEMORY,source,"",memory(note),
+                j.currentProof(Category.MEMORY,""))));
+    }
+    private static SharedJournal.AutoBatch savedAnswer(SharedJournal j,String source,String subject,String prompt,String answer) {
+        var proof=j.newAnswerProof(source,subject);
+        if(proof==null)throw new AssertionError("Missing eligible auto-answer proof");
+        return new SharedJournal.AutoBatch(java.util.UUID.randomUUID().toString(),j.epoch(),j.own(),j.peer(),List.of(
+            new SharedJournal.AutoChange(SharedJournal.AutoKind.WAIT_CREATE,Category.ANSWER,source,subject,
+                List.of(prompt,answer,"2026-12-30T14:20:00Z"),
+                new SharedJournal.Fence(j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),0,0),
+                j.autoAnswerPolicy().number(),proof.id(),proof.localReveal(),proof.peerReveal())));
+    }
+    private static void recoverSaved(FixtureStore store,SharedJournal.AutoBatch batch,String personal)throws Exception {
+        // Same production pending-snapshot codec and replay/recovery helper;
+        // the FixtureStore persists the recovered journal encrypted.
+        var saved=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State(personal,batch)));
+        check(saved.personal().equals(personal)&&saved.pending().equals(batch),"actual typed snapshot intent survives reopen");
+        store.user(j->{
+            var r=AutoSnapshot.recover(j,saved.pending());
+            if(r.discarded())throw new AssertionError("Expected current synthetic grant");
+            return r.next();
+        });
+        store.user(j->{
+            var replay=AutoSnapshot.recover(j,saved.pending());
+            if(replay.discarded()||replay.next()!=j)throw new AssertionError("Snapshot receipt not idempotent");
+            return j;
+        });
+    }
+    private static void savedRecordsAfterReconnect(LanTls.Identity ai,LanTls.Identity bi,String aPin,String bPin)throws Exception {
+        var a=new FixtureStore(aPin,bPin);var b=new FixtureStore(bPin,aPin);
+        success(run(ai,bi,a,b,true));
+        a.user(j->j.allow(Category.MEMORY,true).allow(Category.ANSWER,true));
+        b.user(j->j.allow(Category.MEMORY,true).allow(Category.ANSWER,true));
+        check(reconnectRounds(ai,bi,a,b,1),"new category grants reconcile on existing pair");
+        check(a.disk().mutuallyAllowed(Category.MEMORY)&&b.disk().mutuallyAllowed(Category.MEMORY),"exact bilateral memory grant");
+        String memorySource="entry:local-1";
+        a.user(j->j.reserveSource(Category.MEMORY,memorySource,"").next());
+        var memoryIntent=savedMemory(a.disk(),memorySource,"Lembrança nova salva");
+        recoverSaved(a,memoryIntent,"{\"entries\":[{\"id\":\"local-1\"}],\"private\":\"fixture-only\"}");
+        check(a.disk().pending().size()==1&&b.disk().peerProjection().isEmpty(),"saved memory queued before link available");
+        b.disconnectAfterDataCommit=true;
+        check(!reconnectRounds(ai,bi,a,b,1),"receiver interruption before durable ACK");
+        check(a.disk().pending().size()==1&&b.disk().peerProjection().size()==1,"memory queued until receipt");
+        check(reconnectRounds(ai,bi,a,b,2),"same paired devices reconnect and acknowledge");
+        check(a.disk().pending().isEmpty()&&b.disk().peerProjection().size()==1&&
+                b.disk().peerProjection().get(0).fields().equals(memory("Lembrança nova salva")),
+                "actual automatic memory exactly once, no private snapshot");
+        check(!a.disk().autoAnswerPolicy().allowed()&&!b.disk().autoAnswerPolicy().allowed(),"category grant alone is not reveal");
+        String prompt="Pergunta do dia exata?",id="daily-fixture";
+        String subject=SharedJournal.answerSubject("builtin",id,prompt);
+        check(a.disk().newAnswerProof("answer:local-2",subject)==null,"no automatic reveal before explicit preference");
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),true));
+        b.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),true));
+        a.user(j->j.reserveSource(Category.ANSWER,"answer:local-2",subject).next());
+        var aIntent=savedAnswer(a.disk(),"answer:local-2",subject,prompt,"Resposta A");
+        AutoSnapshot.verifyAnswerChanges(aIntent,List.of(),List.of(new AutoSnapshot.AnswerRow("local-2",id,prompt,
+                "Resposta A","2026-12-30T14:20:00Z",false,"","")));
+        recoverSaved(a,aIntent,"{\"answers\":[{\"id\":\"local-2\"}]}");
+        check(reconnectRounds(ai,bi,a,b,2)&&a.disk().waitingAnswerCount()==1&&
+                b.disk().peerProjection().stream().noneMatch(c->c.category()==Category.ANSWER),"one answer waits across reopened TLS, no text sent");
+        b.user(j->j.reserveSource(Category.ANSWER,"answer:local-7",subject).next());
+        var bIntent=savedAnswer(b.disk(),"answer:local-7",subject,prompt,"Resposta B");
+        AutoSnapshot.verifyAnswerChanges(bIntent,List.of(),List.of(new AutoSnapshot.AnswerRow("local-7",id,prompt,
+                "Resposta B","2026-12-30T14:20:00Z",false,"","")));
+        recoverSaved(b,bIntent,"{\"answers\":[{\"id\":\"local-7\"}]}");
+        check(reconnectRounds(ai,bi,a,b,3),"both saved exact new answers reconcile on known pair");
+        check(a.disk().waitingAnswerCount()==0&&b.disk().waitingAnswerCount()==0&&
+                a.disk().pending().isEmpty()&&b.disk().pending().isEmpty(),"both receipts durable");
+        check(a.disk().peerProjection().stream().anyMatch(c->c.subject().equals(subject)&&c.fields().get(1).equals("Resposta B"))&&
+                b.disk().peerProjection().stream().anyMatch(c->c.subject().equals(subject)&&c.fields().get(1).equals("Resposta A")),
+                "both exact answers visible only after mutual save/reveal");
+    }
+
     public static void main(String[] args) throws Exception {
         LanTls.Identity ai=identity(args[0]),bi=identity(args[1]);
         String aPin=LanTls.fingerprint(ai.certificate()),bPin=LanTls.fingerprint(bi.certificate());
+        savedRecordsAfterReconnect(ai,bi,aPin,bPin);
         FixtureStore a=new FixtureStore(aPin,bPin),b=new FixtureStore(bPin,aPin);
         // Old format preserved exactly unless v2 marker was durably installed.
         LanState old=LanState.EMPTY.pair(bPin,EPOCH).queue("love");

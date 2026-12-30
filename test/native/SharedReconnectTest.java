@@ -76,8 +76,34 @@ final class SharedReconnectTest {
             return new Result(result.get(8,TimeUnit.SECONDS),clientOk,exchanged.get());
         }finally{pool.shutdownNow();}
     }
+    static void retryPolicy()throws Exception {
+        var retry=new SharedReconnect.Retry();
+        check(retry.due(0),"initial paired foreground reconciliation");
+        retry.attempted(0);check(!retry.due(14999)&&retry.due(15000),"first retry waits 15s");
+        retry.attempted(15000);check(!retry.due(59999)&&retry.due(60000),"second retry waits 45s");
+        retry.attempted(60000);check(!retry.due(179999)&&retry.due(180000),"third retry waits 120s");
+        retry.attempted(180000);check(!retry.due(299999)&&retry.due(300000),"late peer can reopen after third attempt");
+        retry.attempted(300000);check(!retry.due(419999)&&retry.due(420000),"backoff saturates, no busy loop");
+        retry.completedRound(310000);check(!retry.due(324999)&&retry.due(325000),"fully reconciled peer resets backoff");
+        retry.attempted(325000);check(!retry.due(339999)&&retry.due(340000),"post-success first retry bounded");
+        retry.block();retry.restartIfActive();check(!retry.due(Long.MAX_VALUE),"canceled flow not resumed by local save");
+        retry.reset();check(retry.due(0),"explicit resume can restore scheduling");
+        check(SharedReconnect.authenticationFailure(new SharedReconnect.AuthenticationFailure("Wrong epoch")),"invalid reconnect proof blocks retry");
+        check(SharedReconnect.authenticationFailure(new javax.net.ssl.SSLHandshakeException("Bad certificate")),"TLS authentication blocks retry");
+        check(!SharedReconnect.authenticationFailure(new IOException("Peer stopped",new EOFException())),"ordinary transport loss may retry");
+        var transientHandshake=new javax.net.ssl.SSLHandshakeException("Connection closed");
+        transientHandshake.initCause(new EOFException());
+        check(!SharedReconnect.authenticationFailure(transientHandshake),"peer activity closes socket, not a pin mismatch");
+        String own="1".repeat(64),peer="2".repeat(64);
+        var journal=new SharedJournal(EPOCH,own,peer);
+        check(!SharedReconnect.needsReconciliation(journal,false),"no grants or control need means idle");
+        check(SharedReconnect.needsReconciliation(journal,true),"first foreground control reconcile");
+        var enabled=journal.allow(SharedJournal.Category.MEMORY,true);
+        check(SharedReconnect.needsReconciliation(enabled,false),"granted category can receive peer updates");
+        check(!SharedReconnect.needsReconciliation(enabled.pauseReconnect(true),true),"explicit durable pause always wins");
+    }
     public static void main(String[] args)throws Exception{
-        metadata();
+        metadata();retryPolicy();
         var a=load(args[0]);var b=load(args[1]);
         var ok=exchange(a,b,EPOCH,false,false);
         check(ok.server()&&ok.client()&&ok.exchanged()==2,"pinned TLS reconnect no new QR");
