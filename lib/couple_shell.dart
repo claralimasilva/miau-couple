@@ -13,6 +13,11 @@ import 'questions.dart';
 import 'record_editor.dart';
 import 'vault.dart';
 import 'welcome.dart';
+import 'shared_link.dart';
+import 'shared_model.dart';
+import 'shared_resource_adapter.dart';
+import 'shared_pair_panel.dart';
+import 'shared_peer_panel.dart';
 
 const _catChoices = {
   'rosa-lilas': 'Rosa e lilás',
@@ -84,6 +89,7 @@ class CoupleShell extends StatefulWidget {
     required this.lock,
     required this.vault,
     this.lan,
+    this.shared,
     required this.notify,
     required this.clock,
   });
@@ -93,6 +99,7 @@ class CoupleShell extends StatefulWidget {
   final Future<void> Function() lock;
   final Vault vault;
   final LanLink? lan;
+  final SharedLink? shared;
   final void Function(String) notify;
   final DateTime Function() clock;
 
@@ -123,6 +130,16 @@ class _CoupleShellState extends State<CoupleShell> {
   bool lanReading = false;
   bool hasLanStatus = false;
   int lanRevision = 0;
+  bool sharedCapabilityKnown = false;
+  bool sharedEnabled = false;
+  bool probingShared = false;
+  SharedConnection? sharedConnection;
+  SharedMoodPayload? peerSharedMood;
+  bool peerMoodConflict = false;
+  bool dailyReading=false;
+  Question? resolvedSharedDaily;
+  String? resolvedDailyDay,dailyAttempt,dailyError,dailyScope;
+  int? dailyPeerCount;
 
   CoupleData get data => widget.data;
   DateTime get now => widget.clock();
@@ -133,8 +150,10 @@ class _CoupleShellState extends State<CoupleShell> {
     super.initState();
     selectedDay = now;
     month = DateTime(now.year, now.month);
+    sharedCapabilityKnown = widget.shared == null;
+    if (widget.shared != null) unawaited(probeShared());
     if (widget.lan != null) {
-      unawaited(refreshLan());
+      if (sharedCapabilityKnown) unawaited(refreshLan());
       lanPoll = Timer.periodic(const Duration(seconds: 1), (_) => refreshLan());
     }
   }
@@ -146,7 +165,75 @@ class _CoupleShellState extends State<CoupleShell> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(covariant CoupleShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if(sharedEnabled&&(oldWidget.data.welcomeStep!=data.welcomeStep||oldWidget.data.mode!=data.mode)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)unawaited(refreshDaily());});
+    }
+  }
+
+  Future<void> probeShared() async {
+    final link = widget.shared;
+    if (!mounted || link == null || probingShared || sharedCapabilityKnown) return;
+    probingShared = true;
+    try {
+      final features = await link.capabilities();
+      if (!mounted) return;
+      setState(() {
+        sharedCapabilityKnown = true;
+        sharedEnabled = features.enabled;
+      });
+      await refreshLan();
+    } catch (_) {
+      if (mounted) lanStatus.value = unavailableLanStatus;
+    } finally {
+      probingShared = false;
+    }
+  }
+
+  bool get sharedCurrent => mounted && sharedEnabled && widget.shared != null;
+
+  Future<void> refreshShared({bool afterAction = false}) async {
+    final link = widget.shared;
+    if (!sharedCurrent || link==null || (!afterAction&&(lanBusy||lanReading))) return;
+    final revision = lanRevision;
+    lanReading = true;
+    try {
+      final next = await link.connection();
+      SharedMoodPayload? mood;
+      var conflict=false;
+      if (next.ready && next.grants[SharedCategory.mood]?.mutual==true &&
+          (next.grants[SharedCategory.mood]?.received??0)>0) {
+        try {
+          final view=await SharedPeerView.load(link,next,SharedCategory.mood,
+            stillUnlocked:()=>sharedCurrent&&revision==lanRevision);
+          final values=view.records.map((r)=>r.payload).whereType<SharedMoodPayload>().toList();
+          if(values.isNotEmpty) {
+            values.sort((a,b)=>b.day.compareTo(a.day));
+            final latest=values.where((v)=>v.day==values.first.day).toList();
+            conflict=latest.map((v)=>v.mood).toSet().length>1;
+            if(!conflict) mood=latest.first;
+          }
+        } catch (_) { mood=null; }
+      }
+      if(!sharedCurrent||revision!=lanRevision) return;
+      setState(() { sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict; });
+      lanStatus.value=(phase:next.phase,message:next.message,qr:'',matrix:'',code:'',
+        confirmationToken:'',paired:next.ready,pending:next.grants.values.any((g)=>g.pending>0),
+        peerMood:null,receivedAt:0,receivedSequence:0);
+      unawaited(refreshDaily());
+    } catch (_) {
+      if(sharedCurrent&&revision==lanRevision) {
+        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;});
+        lanStatus.value=unavailableLanStatus;
+      }
+    } finally { if(mounted&&revision==lanRevision) lanReading=false; }
+  }
+
   Future<void> refreshLan({bool afterAction = false}) async {
+    if(!sharedCapabilityKnown) return;
+    if(sharedEnabled) { await refreshShared(afterAction:afterAction); return; }
     final link = widget.lan;
     if (link == null || !mounted || (!afterAction && (lanBusy || lanReading)))
       return;
@@ -174,7 +261,7 @@ class _CoupleShellState extends State<CoupleShell> {
 
   Future<bool> lanAction(String method, [String? value]) async {
     final link = widget.lan;
-    if (link == null || lanBusy || !mounted) return false;
+    if (link == null || lanBusy || !mounted || !sharedCapabilityKnown || sharedEnabled) return false;
     setState(() => lanBusy = true);
     lanRevision++;
     try {
@@ -191,7 +278,39 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
+  Future<void> showSharedPanel({LanPanelLaunch? launch}) async {
+    final link=widget.shared;
+    final camera=widget.lan;
+    if(!sharedCurrent||link==null||camera==null||lanBusy||lanPanelOpen) return;
+    final onboarding=data.welcomeStep==WelcomeStep.connect;
+    ++lanRevision;
+    lanReading=false;
+    setState(()=>lanPanelOpen=true);
+    try {
+      final skip=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>SharedPairPanel(
+        link:link,camera:camera,current:()=>sharedCurrent&&lanPanelOpen,
+        onboarding:onboarding,launch:launch,
+      )));
+      if(!sharedCurrent) return;
+      var latest=await link.connection();
+      if(!sharedCurrent) return;
+      if(!latest.ready && latest.sharedTransport) {
+        await link.cancel(stillCurrent:()=>sharedCurrent&&lanPanelOpen);
+        if(!sharedCurrent) return;
+        latest=await link.connection();
+      }
+      if(skip==true&&onboarding&&!latest.ready&&sharedCurrent&&data.welcomeStep==WelcomeStep.connect) {
+        await widget.save((d)=>d.welcomeStep=WelcomeStep.complete);
+      }
+      if(sharedCurrent) await refreshShared(afterAction:true);
+    } catch (_) {
+      if(sharedCurrent) widget.notify('Não foi possível atualizar o vínculo. Seus registros pessoais continuam salvos.');
+    } finally { if(mounted) setState(()=>lanPanelOpen=false); }
+  }
+
   Future<void> showLanPanel({LanPanelLaunch? launch}) async {
+    if(!sharedCapabilityKnown) {await probeShared(); if(!mounted||!sharedCapabilityKnown) return;}
+    if(sharedEnabled) {await showSharedPanel(launch:launch);return;}
     final link = widget.lan;
     if (link == null || lanBusy || lanPanelOpen) return;
     final onboarding = data.welcomeStep == WelcomeStep.connect;
@@ -253,8 +372,17 @@ class _CoupleShellState extends State<CoupleShell> {
       enableDrag: false,
       builder: (_) => EditLocalProfile(
         profile: data.profile,
-        save: (profile) =>
-            widget.save((d) => d.profile = profile, inlineError: true),
+        save: (profile) async {
+          if(sharedEnabled&&profile.name!=data.profile.name) {
+            if(profile.name.isEmpty&&data.profile.name.isNotEmpty) {
+              if(!await retireLocalItem((d)=>LocalShareSelection.name(d),'Retirar o nome compartilhado?'))return false;
+            } else if(profile.name.isNotEmpty) {
+              await reserveForLocalSave(SharedCategory.name,'display-name');
+            }
+          }
+          if(!mounted)return false;
+          return widget.save((d)=>d.profile=profile,inlineError:true);
+        },
       ),
     );
   }
@@ -295,7 +423,9 @@ class _CoupleShellState extends State<CoupleShell> {
     ),
   );
 
-  Widget moodPair(Mood? local) => ValueListenableBuilder<LanStatus>(
+  Widget moodPair(Mood? local) {
+    if(sharedEnabled) return sharedMoodPair(local);
+    return ValueListenableBuilder<LanStatus>(
     valueListenable: lanStatus,
     builder: (context, status, _) {
       final last = status.receivedAt > 0
@@ -374,6 +504,184 @@ class _CoupleShellState extends State<CoupleShell> {
     },
   );
 
+  }
+
+  Future<void> shareLocalItem(LocalShareSelection Function(CoupleData) select,String title) async {
+    final link=widget.shared;
+    final connection=sharedConnection;
+    if(!sharedCurrent||link==null||connection==null||lanBusy||widget.saving) return;
+    LocalShareSelection displayed;
+    SharedShareProof proof;
+    final sharing=LocalResourceSharing(link);
+    setState(()=>lanBusy=true);
+    try {
+      displayed=select(data);
+      proof=await sharing.captureProof(connection,displayed);
+    } catch (_) {
+      if(mounted) {
+        setState(()=>lanBusy=false);
+        widget.notify('Confira a autorização dos dois aparelhos. Seu registro permanece privado.');
+      }
+      return;
+    }
+    if(!mounted||!sharedCurrent) return;
+    final accepted=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+      title:Text(title),
+      scrollable:true,
+      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(localSharePreview(displayed.payload),style:Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height:10),
+        const Text('Somente este registro irá para a fila cifrada deste vínculo. Outros registros e o perfil privado permanecem neste aparelho.'),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Compartilhar'))],
+    ));
+    if(!sharedCurrent) return;
+    if(accepted!=true) {setState(()=>lanBusy=false);return;}
+    final revision=++lanRevision;
+    lanReading=false;
+    try {
+      await sharing.shareSelected(displayedConnection:connection,displayed:displayed,displayedProof:proof,
+        currentSelection:()=>sharedCurrent&&!widget.saving?select(data):null,
+        stillUnlocked:()=>sharedCurrent&&revision==lanRevision);
+      if(sharedCurrent) widget.notify('Registro guardado na fila deste vínculo. A entrega ocorre pela conexão Wi-Fi entre os aparelhos.');
+    } catch (_) {
+      if(sharedCurrent) widget.notify('Não foi possível compartilhar. Confira a autorização atual; seu registro pessoal ficou salvo.');
+    } finally {
+      if(sharedCurrent) {setState(()=>lanBusy=false);await refreshShared(afterAction:true);}
+    }
+  }
+
+  String localSharePreview(SharedPayload p) => switch(p) {
+    SharedMoodPayload v => '${v.day} · ${Mood.values.byName(v.mood.name).label}',
+    SharedCalendarPayload v => '${v.title}\n${v.day}\n${v.note}',
+    SharedIntimacyPayload v => 'Registro de ${v.day}',
+    SharedEntryPayload v => '${v.title}\n${v.note}',
+    SharedDatesPayload v => 'Juntos desde ${v.start}${v.wedding.isEmpty?'':'\nCasamento: ${v.wedding}'}',
+    SharedNamePayload v => v.displayName,
+    SharedAnswerPayload v => '${v.prompt}\n${v.response}',
+    SharedDailyPayload _ => 'Pergunta do dia',
+  };
+
+  bool canShare(SharedCategory category) => sharedCurrent&&
+      sharedConnection?.ready==true&&sharedConnection?.grants[category]?.mutual==true;
+
+  SharedCategory itemCategory(ItemKind kind) => switch(kind) {
+    ItemKind.memory=>SharedCategory.memory,ItemKind.goal=>SharedCategory.plan,
+    ItemKind.list=>SharedCategory.list,ItemKind.gift=>SharedCategory.gift,
+  };
+
+  Widget peerButton(SharedCategory category,{String? label,ListCategory? listCategory}) {
+    if(!canShare(category)) return const SizedBox.shrink();
+    final captured=sharedConnection!;
+    final grant=captured.grants[category]!;
+    return TextButton.icon(
+      onPressed:lanBusy?null:()=>showPeer(captured,category,listCategory:listCategory),
+      icon:const Icon(Icons.people_outline),
+      label:Text(label??'${sharedCategoryLabels[category]} do meu par (${grant.received})'),
+    );
+  }
+
+  Future<void> showPeer(SharedConnection captured,SharedCategory category,{ListCategory? listCategory}) async {
+    final link=widget.shared;
+    final scope=captured.scope;
+    if(!canShare(category)||link==null||scope==null)return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>SharedPeerPanel(
+      link:link,scope:scope,category:category,listCategory:listCategory?.name,
+      current:()=>sharedCurrent&&sharedConnection?.scope?.same(scope)==true&&canShare(category),
+    )));
+  }
+
+  /// Reserve existing/new source identity before a local edit while a v2
+  /// pair is ready. No data is collected or sent. A failed reservation
+  /// leaves a local-only save possible; sharing must be explicitly retried.
+  Future<bool> reserveForLocalSave(SharedCategory category,String source,{SharedQuestion? question}) async {
+    if(!sharedEnabled)return true;
+    final link=widget.shared;
+    final state=sharedConnection;
+    final scope=state?.scope;
+    if(link==null||state==null||scope==null||!state.ready||state.grants[category]?.mutual!=true)return true;
+    try {
+      bool current()=>sharedCurrent&&sharedConnection?.scope?.same(scope)==true;
+      if(question==null) {
+        await link.reserveRecord(scope,category,source,stillCurrent:current);
+      } else {
+        await link.reserveAnswer(scope,source,question,stillCurrent:current);
+      }
+      return current();
+    } catch (_) {return false;}
+  }
+
+  /// Confirm retirement under the exact proof visible before the removal
+  /// dialog. If the local-only save later fails, personal history remains,
+  /// and the already-retired shared item is never silently resurrected.
+  Future<bool> retireLocalItem(LocalShareSelection Function(CoupleData) select,String title) async {
+    if(!sharedEnabled)return confirm(title);
+    final link=widget.shared;
+    if(link==null||!sharedCurrent)return false;
+    try {
+      final displayed=select(data);
+      final state=await link.connection();
+      if(!sharedCurrent)return false;
+      final scope=state.scope;
+      if(!state.ready||scope==null) {
+        if(state.pairingPhase=='NONE') return confirm(title);
+        widget.notify('Conclua a recuperação do vínculo antes de remover este registro.');
+        return false;
+      }
+      final question=displayed.question;
+      final binding=question==null
+          ?await link.lookupRecord(scope,displayed.category,displayed.source)
+          :await link.lookupAnswer(scope,displayed.source,question);
+      if(!sharedCurrent)return false;
+      SharedShareProof? proof;
+      if(binding!=null&&state.grants[displayed.category]?.mutual==true) {
+        proof=question==null
+            ?await link.recordProof(scope,displayed.category)
+            :await link.answerProof(scope,question);
+      }
+      if(!sharedCurrent)return false;
+      final accepted=await confirm(title);
+      if(!accepted||!sharedCurrent||!displayed.same(select(data)))return false;
+      if(binding!=null) {
+        bool current()=>sharedCurrent&&!widget.saving&&displayed.same(select(data));
+        if(question==null) {
+          await link.removeRecord(binding,proof:proof,stillCurrent:current);
+        } else {
+          await link.removeAnswer(binding,question,proof:proof,stillCurrent:current);
+        }
+      }
+      return sharedCurrent;
+    } catch (_) {
+      if(sharedCurrent)widget.notify('Não foi possível retirar o registro compartilhado. Seu registro pessoal foi preservado.');
+      return false;
+    }
+  }
+
+  Widget sharedMoodPair(Mood? local) {
+    final state=sharedConnection;
+    final received=peerSharedMood;
+    final grant=state?.grants[SharedCategory.mood];
+    final detail=peerMoodConflict?'Há humores diferentes no mesmo dia':received!=null
+        ?'Humor de ${MaterialLocalizations.of(context).formatCompactDate(DateTime.parse(received.day))}'
+        :state?.ready!=true?'Conecte seu par':grant?.mutual!=true?'Aguardando autorização dos dois':'Sem humor recebido';
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      responsivePair(
+        moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:widget.saving?null:selectMood,local:true),
+        moodCard('Meu par',received==null?null:Mood.values.byName(received.mood.name),detail,action:showLanPanel),
+      ),
+      Wrap(spacing:8,runSpacing:4,children:[
+        TextButton.icon(onPressed:lanBusy?null:showLanPanel,icon:const Icon(Icons.qr_code_2),
+          label:Text(state?.ready==true?'Conexão e privacidade':'Vincular meu par')),
+        if(local!=null&&grant?.mutual==true)
+          TextButton.icon(onPressed:lanBusy||widget.saving?null:()=>shareLocalItem(
+            (d)=>LocalShareSelection.mood(d,dayKey(now)),'Compartilhar meu humor?'),
+            icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar meu humor')),
+      ]),
+      if((grant?.pending??0)>0) Text('${grant!.pending} humor(es) pendente(s). Abra a conexão Wi-Fi com seu par.'),
+    ]);
+  }
+
   void go(int value) => setState(() {
     tab = value;
     if (value == 4) {
@@ -403,7 +711,8 @@ class _CoupleShellState extends State<CoupleShell> {
         save: widget.save,
         clock: widget.clock,
         lock: widget.lock,
-        lanAvailable: widget.lan != null,
+        lanAvailable: widget.lan != null && sharedCapabilityKnown,
+        sharedMode: sharedEnabled,
         lanBusy: lanBusy || lanPanelOpen,
         lanStatus: lanStatus,
         openLan: (launch) => showLanPanel(launch: launch),
@@ -581,11 +890,86 @@ class _CoupleShellState extends State<CoupleShell> {
     },
   );
 
-  String get dailyKey => '${dayKey(now)}:${data.daily(now).id}';
+  bool get wantsSharedDaily => sharedConnection?.ready==true&&
+      sharedConnection?.grants[SharedCategory.daily]?.mutual==true;
+  Question? get activeDaily {
+    if(!sharedEnabled)return data.daily(now);
+    if(sharedConnection==null)return null;
+    final day=dayKey(now);
+    if(wantsSharedDaily) {
+      return resolvedDailyDay==day&&dailyScope==sharedConnection?.scope?.epoch?resolvedSharedDaily:null;
+    }
+    return data.soloQuestions[day]?.question;
+  }
+  String get dailyKey => '${dayKey(now)}:${activeDaily?.id??''}';
+
+  Future<void> refreshDaily({bool explicit=false}) async {
+    if(!sharedCurrent||dailyReading||data.welcomeStep!=WelcomeStep.complete||widget.saving)return;
+    final state=sharedConnection;
+    final link=widget.shared;
+    if(state==null||link==null)return;
+    final day=dayKey(now);
+    final scope=state.scope;
+    final grant=state.grants[SharedCategory.daily];
+    final mode=data.mode;
+    final key='$day/${scope?.epoch??'solo'}/${grant?.localRevision??0}/${grant?.peerRevision??0}/${mode.name}';
+    if(!explicit&&dailyAttempt==key&&dailyError!=null)return;
+    dailyReading=true;
+    try {
+      if(!wantsSharedDaily) {
+        if(data.soloQuestions[day]==null) {
+          var chosen=false;
+          final ok=await widget.save((d){d.ensureSoloDaily(now);chosen=true;},inlineError:true);
+          if(!ok||!chosen)throw StateError('Pergunta não salva');
+        }
+        if(sharedCurrent&&(resolvedSharedDaily!=null||resolvedDailyDay!=null||dailyScope!=null||dailyError!=null))setState((){resolvedSharedDaily=null;resolvedDailyDay=null;dailyScope=null;dailyError=null;});
+        return;
+      }
+      if(scope==null)throw StateError('Vínculo indisponível');
+      if(resolvedDailyDay==day&&dailyScope==scope.epoch&&resolvedSharedDaily!=null&&dailyAttempt==key)return;
+      if(!explicit&&!state.dailyCoordinator&&dailyAttempt==key&&dailyPeerCount==grant?.received&&dailyError==null)return;
+      bool stillCurrent()=>sharedCurrent&&wantsSharedDaily&&sharedConnection?.scope?.same(scope)==true&&dayKey(now)==day&&data.mode==mode;
+      final pool=sharedDailyQuestions(data,state.own);
+      SharedDailyPayload? assignment;
+      if(state.dailyCoordinator) {
+        final verified=await link.dailyPool(scope,pool);
+        if(!stillCurrent())return;
+        assignment=await link.assignDaily(scope,day,pool,verified,stillCurrent:stillCurrent);
+      } else {
+        if((grant?.received??0)==0) {
+          if(stillCurrent())setState((){resolvedSharedDaily=null;resolvedDailyDay=day;dailyScope=scope.epoch;dailyError=null;dailyAttempt=key;dailyPeerCount=0;});
+          return;
+        }
+        final view=await SharedPeerView.load(link,state,SharedCategory.daily,stillUnlocked:stillCurrent);
+        final rows=view.records.map((r)=>r.payload).whereType<SharedDailyPayload>().where((r)=>r.day==day).toList();
+        if(rows.length==1)assignment=rows.single;
+        if(rows.length>1)throw const FormatException('Atribuição diária ambígua');
+      }
+      if(!stillCurrent())return;
+      SharedQuestion? question;
+      if(assignment!=null)question=await resolveSharedDaily(link,scope,assignment,pool,stillCurrent:stillCurrent);
+      if(!stillCurrent())return;
+      final resolved=question;
+      final matches=resolved==null?<Question>[]:[...builtInQuestions,...data.customQuestions]
+        .where((q)=>q.id==resolved.stableId&&q.text==resolved.prompt).toList();
+      setState(() {
+        resolvedSharedDaily=matches.length==1?matches.single:null;
+        resolvedDailyDay=day;dailyScope=scope.epoch;dailyAttempt=key;dailyPeerCount=grant?.received;
+        dailyError=assignment!=null&&matches.length!=1?'Os catálogos de perguntas não coincidem. A pergunta não foi substituída.':null;
+      });
+    } catch (_) {
+      if(sharedCurrent)setState((){resolvedSharedDaily=null;dailyAttempt=key;dailyError='Não foi possível carregar a pergunta. Tente novamente.';});
+    } finally {dailyReading=false;}
+  }
+
+  Widget dailyPendingCard()=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(dailyError??(wantsSharedDaily?'Aguardando a pergunta de hoje do meu par.':'Preparando a pergunta local.')),
+    TextButton.icon(onPressed:dailyReading?null:()=>refreshDaily(explicit:true),icon:const Icon(Icons.refresh),label:const Text('Atualizar pergunta')),
+  ]));
 
   bool dailyAnswered(Question q) => data.answers.any(
     (answer) =>
-        answer.questionId == q.id &&
+        answer.questionId == q.id && answer.question==q.text &&
         dayKey(DateTime.parse(answer.when).toLocal()) == dayKey(now),
   );
 
@@ -593,7 +977,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final start = data.start;
     final wedding = data.wedding;
     final mood = data.moods[dayKey(now)];
-    final daily = data.daily(now);
+    final daily = activeDaily;
     return page([
       if (data.profile.name.isNotEmpty)
         Padding(
@@ -675,7 +1059,7 @@ class _CoupleShellState extends State<CoupleShell> {
       const Section('Como vocês estão hoje?'),
       moodPair(mood),
       const Section('Pergunta do dia'),
-      Panel(
+      if(daily==null) dailyPendingCard() else Panel(
         color: colors.primaryContainer,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -793,6 +1177,9 @@ class _CoupleShellState extends State<CoupleShell> {
         ),
       ),
     );
+    if(selected!=null&&mounted) {
+      await reserveForLocalSave(SharedCategory.mood,'mood:$day');
+    }
     if (selected != null &&
         mounted &&
         await widget.save((d) => d.moods[day] = selected) &&
@@ -817,7 +1204,8 @@ class _CoupleShellState extends State<CoupleShell> {
     if (date != null &&
         mounted &&
         validRelationshipDates(dayKey(date), data.wedding, now)) {
-      await widget.save((d) => d.start = dayKey(date));
+      await reserveForLocalSave(SharedCategory.dates,'relationship');
+      if(mounted&&validRelationshipDates(dayKey(date),data.wedding,now))await widget.save((d) => d.start = dayKey(date));
     }
   }
 
@@ -847,7 +1235,8 @@ class _CoupleShellState extends State<CoupleShell> {
     if (date != null &&
         mounted &&
         validRelationshipDates(data.start, dayKey(date), now)) {
-      await widget.save((d) => d.wedding = dayKey(date));
+      await reserveForLocalSave(SharedCategory.dates,'relationship');
+      if(mounted&&validRelationshipDates(data.start,dayKey(date),now))await widget.save((d) => d.wedding = dayKey(date));
     }
   }
 
@@ -877,18 +1266,18 @@ class _CoupleShellState extends State<CoupleShell> {
           ..sort();
     final visibleRecords = monthRecords.length;
     return page([
-      const Text(
-        'Calendário privado',
-        style: TextStyle(
+      Text(
+        sharedEnabled?'Calendário':'Calendário privado',
+        style: const TextStyle(
           fontFamily: 'Quicksand',
           fontSize: 23,
           fontWeight: FontWeight.bold,
         ),
       ),
       const SizedBox(height: 5),
-      const Text(
-        'Seu registro de intimidade. Os dias marcados ficam neste aparelho.',
-      ),
+      Text(sharedEnabled
+        ? 'Seus dias registrados são privados até você escolher compartilhá-los.'
+        : 'Seu registro de intimidade. Os dias marcados ficam neste aparelho.'),
       const SizedBox(height: 10),
       Panel(
         inset: 8,
@@ -1016,9 +1405,12 @@ class _CoupleShellState extends State<CoupleShell> {
                   onPressed: widget.saving
                       ? null
                       : () async {
-                          if (registered &&
-                              !await confirm('Remover registro deste dia?'))
-                            return;
+                          if (registered) {
+                            if(!await retireLocalItem((d)=>LocalShareSelection.intimacy(d,dateKey),
+                                'Remover registro deste dia?'))return;
+                          } else {
+                            await reserveForLocalSave(SharedCategory.intimacy,'intimacy:$dateKey');
+                          }
                           if (!mounted) return;
                           await widget.save((d) {
                             if (registered) {
@@ -1037,6 +1429,10 @@ class _CoupleShellState extends State<CoupleShell> {
                   icon: const Icon(Icons.event_outlined),
                   label: const Text('Escolher data'),
                 ),
+                if(registered&&canShare(SharedCategory.intimacy))
+                  TextButton.icon(onPressed:lanBusy?null:()=>shareLocalItem(
+                    (d)=>LocalShareSelection.intimacy(d,dateKey),'Compartilhar este registro?'),
+                    icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar dia')),
               ],
             ),
             const SizedBox(height: 10),
@@ -1057,7 +1453,51 @@ class _CoupleShellState extends State<CoupleShell> {
           ],
         ),
       ),
+      if(sharedEnabled) ...[
+        peerButton(SharedCategory.intimacy,label:'Dias compartilhados pelo meu par'),
+        const Section('Eventos do calendário'),
+        FilledButton.tonalIcon(onPressed:widget.saving?null:()=>editCalendarEvent(),
+          icon:const Icon(Icons.add),label:const Text('Adicionar evento')),
+        for(final event in (data.calendarEvents.where((e)=>e.day==dateKey||e.day.compareTo(dayKey(now))>=0).toList()..sort((a,b)=>a.day.compareTo(b.day))))
+          Padding(padding:const EdgeInsets.only(top:8),child:Panel(child:ListTile(
+            contentPadding:EdgeInsets.zero,title:Text(event.title),subtitle:Text('${locale.formatShortDate(DateTime.parse(event.day))}${event.note.isEmpty?'':'\n${event.note}'}'),
+            trailing:PopupMenuButton<String>(tooltip:'Opções de ${event.title}',
+              onSelected:(value)async{
+                if(value=='edit')await editCalendarEvent(event:event);
+                else if(value=='share')await shareLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Compartilhar evento?');
+                else if(await retireLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Remover evento?')&&mounted) {
+                  await widget.save((d)=>d.calendarEvents.removeWhere((row)=>row.id==event.id));
+                }
+              },itemBuilder:(_)=>[
+                const PopupMenuItem(value:'edit',child:Text('Editar')),
+                if(canShare(SharedCategory.calendar))const PopupMenuItem(value:'share',child:Text('Compartilhar')),
+                PopupMenuItem(value:'remove',child:Text('Remover',style:TextStyle(color:colors.error))),
+              ]),
+          ))),
+        peerButton(SharedCategory.calendar,label:'Eventos do meu par'),
+      ],
     ]);
+  }
+
+  Future<void> editCalendarEvent({CalendarEvent? event}) async {
+    await edit(
+      heading:event==null?'Adicionar evento':'Editar evento',
+      label:'Título',limit:160,action:'Salvar evento',initial:event?.title??'',
+      note:event?.note??'',date:event?.day??dayKey(selectedDay),withDate:true,
+      commit:(title,note,date)async{
+        if(!isCivilDate(date)||!mounted)return false;
+        final expectedNext=data.nextId;
+        final id=event?.id??'local-$expectedNext';
+        await reserveForLocalSave(SharedCategory.calendar,'calendar:$id');
+        if(!mounted||(event==null?data.nextId!=expectedNext:!data.calendarEvents.any((e)=>e.id==event.id&&e.day==event.day&&e.title==event.title&&e.note==event.note)))return false;
+        return widget.save((d){
+          final actualId=event?.id??d.newId();
+          final row=CalendarEvent(actualId,date,title,note);
+          final index=d.calendarEvents.indexWhere((e)=>e.id==actualId);
+          if(index<0)d.calendarEvents.add(row);else d.calendarEvents[index]=row;
+        },inlineError:true);
+      },
+    );
   }
 
   Widget metricCard(String value, String label) => Panel(
@@ -1088,12 +1528,21 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Widget dailyQuestionPage() {
-    final daily = data.daily(now);
-    final skipped = data.skippedDailyKey == dailyKey;
+    final daily = activeDaily;
+    if(daily==null)return page([
+      const Section('Perguntas a dois'),dailyPendingCard(),
+      TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=false;}),child:const Text('100 perguntas')),
+      TextButton(onPressed:createQuestion,child:const Text('Criar pergunta')),
+      TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=true;}),child:const Text('Meu histórico')),
+      if(sharedEnabled)peerButton(SharedCategory.answer,label:'Respostas do meu par'),
+    ]);
+    final key=dailyKey;
+    final skipped = data.skippedDailyKey == key;
     final answered = dailyAnswered(daily);
     return page([
       const Section('Perguntas a dois'),
-      const Text('Respostas ficam neste aparelho.'),
+      if(sharedEnabled)Text(wantsSharedDaily?'Pergunta compartilhada':'Pergunta local'),
+      Text(sharedEnabled?'Respostas ficam privadas até vocês autorizarem a mesma pergunta.':'Respostas ficam neste aparelho.'),
       const SizedBox(height: 12),
       Panel(
         child: Column(
@@ -1146,7 +1595,7 @@ class _CoupleShellState extends State<CoupleShell> {
               TextButton(
                 onPressed: widget.saving
                     ? null
-                    : () => widget.save((d) => d.skippedDailyKey = dailyKey),
+                    : () => widget.save((d) => d.skippedDailyKey = key),
                 child: const Text('Pular pergunta'),
               ),
           ],
@@ -1174,6 +1623,7 @@ class _CoupleShellState extends State<CoupleShell> {
         }),
         child: const Text('Meu histórico'),
       ),
+      if(sharedEnabled) peerButton(SharedCategory.answer,label:'Respostas reveladas pelo meu par'),
     ]);
   }
 
@@ -1264,6 +1714,10 @@ class _CoupleShellState extends State<CoupleShell> {
                   ] else ...[
                     const SizedBox(height: 8),
                     const Text('Respostas salvas neste aparelho.'),
+                    if(sharedEnabled&&data.answers.any((a)=>a.localId==null))
+                      TextButton(onPressed:widget.saving?null:()=>widget.save((d)=>d.assignAnswerIds()),
+                        child:const Text('Permitir selecionar respostas antigas')),
+                    if(sharedEnabled) peerButton(SharedCategory.answer,label:'Respostas do meu par'),
                     if (data.answers.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 16),
@@ -1301,6 +1755,14 @@ class _CoupleShellState extends State<CoupleShell> {
                             ),
                             const SizedBox(height: 5),
                             Text(entry.text),
+                            if(entry.localId!=null&&canShare(SharedCategory.answer)) ...[
+                              Wrap(spacing:6,children:[
+                                TextButton.icon(onPressed:lanBusy?null:()=>toggleAnswerReveal(entry),
+                                  icon:const Icon(Icons.shield_outlined),label:const Text('Autorizar revelação')),
+                                TextButton.icon(onPressed:lanBusy?null:()=>shareAnswerEntry(entry),
+                                  icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar resposta')),
+                              ]),
+                            ],
                           ],
                         ),
                       ),
@@ -1345,13 +1807,67 @@ class _CoupleShellState extends State<CoupleShell> {
       label: 'Sua resposta',
       limit: 4000,
       action: 'Salvar resposta',
-      commit: (text, _, _) => widget.save(
-        (d) => d.answers.add(
-          Answer(q.id, q.text, text, now.toUtc().toIso8601String(), localId: d.newId()),
-        ),
-        inlineError: true,
-      ),
+      commit: (text, _, _) async {
+        final expectedNext=data.nextId;
+        final id='local-$expectedNext';
+        if(sharedEnabled&&sharedConnection?.ready==true) {
+          final author=builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text)
+              ?'builtin':sharedConnection!.own;
+          await reserveForLocalSave(SharedCategory.answer,'answer:$id',
+            question:SharedQuestion(author,q.id,q.text));
+        }
+        if(!mounted||data.nextId!=expectedNext)return false;
+        return widget.save((d)=>d.answers.add(
+          Answer(q.id,q.text,text,now.toUtc().toIso8601String(),localId:d.newId()),
+        ),inlineError:true);
+      },
     );
+  }
+
+  LocalShareSelection answerSelection(CoupleData d,Answer entry) {
+    final id=entry.localId;
+    if(id==null)throw const FormatException('Resposta ainda sem identidade');
+    final matches=[...builtInQuestions,...d.customQuestions].where((q)=>q.id==entry.questionId&&q.text==entry.question).toList();
+    if(matches.length!=1||sharedConnection?.ready!=true)throw const FormatException('Pergunta não verificada');
+    return LocalShareSelection.answer(d,id,matches.single,sharedConnection!.own);
+  }
+
+  Future<void> shareAnswerEntry(Answer entry) async =>
+      shareLocalItem((d)=>answerSelection(d,entry),'Compartilhar esta resposta?');
+
+  Future<void> toggleAnswerReveal(Answer entry) async {
+    final link=widget.shared;
+    final scope=sharedConnection?.scope;
+    if(link==null||scope==null||!canShare(SharedCategory.answer)||lanBusy)return;
+    setState(()=>lanBusy=true);
+    try {
+      final selected=answerSelection(data,entry);
+      final q=selected.question!;
+      final grant=await link.answerGrant(scope,q);
+      if(!mounted||!sharedCurrent)return;
+      final allow=!grant.localAllowed;
+      final ok=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+        scrollable:true,title:Text(allow?'Autorizar esta pergunta?':'Revogar revelação?'),
+        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(q.prompt),const SizedBox(height:8),
+          Text(allow?'A resposta continua privada até os dois autorizarem esta versão da pergunta. Depois escolha qual resposta deseja compartilhar.':'As respostas recebidas e pendentes desta pergunta deixam de aparecer neste vínculo. Seu histórico pessoal permanece salvo.'),
+          Text(grant.peerAllowed?'Seu par autorizou.':'Seu par ainda não autorizou.'),
+        ]),actions:[
+          TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
+          FilledButton(onPressed:()=>Navigator.pop(context,true),child:Text(allow?'Autorizar':'Revogar')),
+        ],
+      ));
+      if(ok!=true||!sharedCurrent||!selected.same(answerSelection(data,entry)))return;
+      final revision=++lanRevision;
+      lanReading=false;
+      await link.allowAnswer(grant,allow,stillCurrent:()=>sharedCurrent&&revision==lanRevision&&selected.same(answerSelection(data,entry)));
+      if(sharedCurrent) {
+        widget.notify(allow?'Autorização guardada neste vínculo. Abra a conexão para trocá-la com seu par.':'Revelação revogada neste aparelho.');
+        await refreshShared(afterAction:true);
+      }
+    } catch (_) {
+      if(sharedCurrent)widget.notify('A pergunta ou autorização mudou. Confira novamente.');
+    } finally {if(mounted)setState(()=>lanBusy=false);}
   }
 
   ItemKind? openKind;
@@ -1428,8 +1944,11 @@ class _CoupleShellState extends State<CoupleShell> {
                     selected: data.mode == mode,
                     onSelected: widget.saving
                         ? null
-                        : (selected) {
-                            if (selected) widget.save((d) => d.mode = mode);
+                        : (selected) async {
+                            if(selected) {
+                              await reserveForLocalSave(SharedCategory.dates,'relationship');
+                              if(mounted)await widget.save((d)=>d.mode=mode);
+                            }
                           },
                   ),
               ],
@@ -1463,6 +1982,10 @@ class _CoupleShellState extends State<CoupleShell> {
               onPressed: chooseCats,
               child: const Text('Personalizar gatinhos'),
             ),
+            if(start!=null&&canShare(SharedCategory.dates))
+              TextButton.icon(onPressed:lanBusy?null:()=>shareLocalItem((d)=>LocalShareSelection.dates(d,now),'Compartilhar minhas datas?'),
+                icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar datas')),
+            if(sharedEnabled)peerButton(SharedCategory.dates,label:'Datas informadas pelo meu par'),
           ],
         ),
       ),
@@ -1534,6 +2057,10 @@ class _CoupleShellState extends State<CoupleShell> {
               icon: const Icon(Icons.person_outline),
               label: const Text('Editar meu perfil'),
             ),
+            if(data.profile.name.isNotEmpty&&canShare(SharedCategory.name))
+              TextButton.icon(onPressed:lanBusy?null:()=>shareLocalItem((d)=>LocalShareSelection.name(d),'Compartilhar meu nome exibido?'),
+                icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar nome exibido')),
+            if(sharedEnabled)peerButton(SharedCategory.name,label:'Nome exibido pelo meu par'),
             if (widget.lan != null)
               TextButton.icon(
                 onPressed: lanBusy || lanPanelOpen ? null : showLanPanel,
@@ -1626,21 +2153,7 @@ class _CoupleShellState extends State<CoupleShell> {
                           semanticLabel: 'Concluído: ${entry.title}',
                           onChanged: widget.saving
                               ? null
-                              : (checked) => widget.save((d) {
-                                  final index = d.entries.indexWhere(
-                                    (e) => e.id == entry.id,
-                                  );
-                                  if (index != -1)
-                                    d.entries[index] = Entry(
-                                      entry.id,
-                                      kind,
-                                      entry.title,
-                                      entry.note,
-                                      entry.date,
-                                      done: checked ?? false,
-                                      category: entry.category,
-                                    );
-                                }),
+                              : (checked) => toggleEntry(entry,checked??false),
                         ),
                       Expanded(
                         child: Padding(
@@ -1656,10 +2169,11 @@ class _CoupleShellState extends State<CoupleShell> {
                         onSelected: (value) async {
                           if (value == 'edit') {
                             await editEntry(kind, entry: entry);
-                          } else if (await confirm(
-                                'Remover “${entry.title}”?',
-                              ) &&
-                              mounted) {
+                          } else if(value=='share') {
+                            await shareLocalItem((d)=>LocalShareSelection.entry(d,entry.id),'Compartilhar este item?');
+                          } else if (await retireLocalItem(
+                                (d)=>LocalShareSelection.entry(d,entry.id),'Remover “${entry.title}”?',
+                              ) && mounted) {
                             await widget.save(
                               (d) => d.entries.removeWhere(
                                 (e) => e.id == entry.id,
@@ -1672,6 +2186,8 @@ class _CoupleShellState extends State<CoupleShell> {
                             value: 'edit',
                             child: Text('Editar'),
                           ),
+                          if(canShare(itemCategory(kind)))
+                            const PopupMenuItem(value:'share',child:Text('Compartilhar')),
                           PopupMenuItem(
                             value: 'remove',
                             child: Text(
@@ -1700,8 +2216,24 @@ class _CoupleShellState extends State<CoupleShell> {
               ),
             ),
           ),
+        if(sharedEnabled)
+          peerButton(itemCategory(kind),listCategory:category,
+            label:category==null?null:'${category.label} do meu par'),
       ],
     );
+  }
+
+  bool unchangedEntry(Entry previous) => data.entries.any((e)=>e.id==previous.id&&
+    e.kind==previous.kind&&e.title==previous.title&&e.note==previous.note&&e.date==previous.date&&
+    e.done==previous.done&&e.category==previous.category);
+
+  Future<void> toggleEntry(Entry entry,bool done) async {
+    await reserveForLocalSave(itemCategory(entry.kind),'entry:${entry.id}');
+    if(!mounted||!unchangedEntry(entry))return;
+    await widget.save((d){
+      final index=d.entries.indexWhere((e)=>e.id==entry.id);
+      if(index>=0)d.entries[index]=Entry(entry.id,entry.kind,entry.title,entry.note,entry.date,done:done,category:entry.category);
+    });
   }
 
   Future<void> editEntry(
@@ -1718,7 +2250,12 @@ class _CoupleShellState extends State<CoupleShell> {
       note: entry?.note ?? '',
       date: entry?.date ?? (kind == ItemKind.memory ? dayKey(now) : ''),
       withDate: kind == ItemKind.goal || kind == ItemKind.memory,
-      commit: (title, note, date) => widget.save((d) {
+      commit: (title, note, date) async {
+        final expectedNext=data.nextId;
+        final sourceId=entry?.id??'local-$expectedNext';
+        await reserveForLocalSave(itemCategory(kind),'entry:$sourceId');
+        if(!mounted||(entry==null?data.nextId!=expectedNext:!unchangedEntry(entry)))return false;
+        return widget.save((d) {
         final item = Entry(
           entry?.id ?? d.newId(),
           kind,
@@ -1734,7 +2271,8 @@ class _CoupleShellState extends State<CoupleShell> {
         } else {
           d.entries[index] = item;
         }
-      }, inlineError: true),
+      }, inlineError: true);
+      },
     );
   }
 

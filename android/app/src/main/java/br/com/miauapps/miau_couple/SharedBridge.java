@@ -19,8 +19,8 @@ final class SharedBridge {
         void confirmShared(String proof) throws Exception;
         void cancelShared() throws Exception;
         void forgetShared(String epoch,String peer) throws Exception;
-        void allowSharedCategories(String epoch,String peer,Map<SharedJournal.Category,Boolean> selection) throws Exception;
-        void allowSharedAnswer(String epoch,String peer,String authorScope,String stableId,String displayedPrompt,boolean enabled) throws Exception;
+        void allowSharedCategories(String epoch,String peer,Map<SharedJournal.Category,SharedJournal.GrantSelection> selection) throws Exception;
+        void allowSharedAnswer(String epoch,String peer,String authorScope,String stableId,String displayedPrompt,boolean enabled,long localConsent,long peerConsent,long localRevision,long peerRevision) throws Exception;
         SharedJournal.SourceBinding reserveSharedSource(String epoch,String peer,SharedJournal.Category category,String source,String subject) throws Exception;
         void shareSharedSource(String epoch,String peer,String id,SharedJournal.Category category,String source,String subject,boolean deleted,List<String> fields,SharedJournal.Fence expected) throws Exception;
         SharedJournal.DailyAssignment assignSharedDaily(String epoch,String peer,String day,List<String> eligible,String digest) throws Exception;
@@ -46,18 +46,43 @@ final class SharedBridge {
                 var m=exact(arguments,"epoch","peer","selection"); var scope=bound(session,m);
                 if(!(m.get("selection") instanceof Map<?,?> values) || values.isEmpty()
                         || values.size()>SharedJournal.Category.values().length) throw invalid("Category selection");
-                var selection=new EnumMap<SharedJournal.Category,Boolean>(SharedJournal.Category.class);
+                var selection=new EnumMap<SharedJournal.Category,SharedJournal.GrantSelection>(SharedJournal.Category.class);
                 for(var e:values.entrySet()) {
-                    if(!(e.getKey() instanceof String key) || !(e.getValue() instanceof Boolean value))
-                        throw invalid("Category selection type");
-                    selection.put(category(key),value);
+                    if(!(e.getKey() instanceof String key)) throw invalid("Category selection type");
+                    var value=exact(e.getValue(),"allowed","localRevision","peerRevision");
+                    selection.put(category(key),new SharedJournal.GrantSelection(bool(value,"allowed"),
+                            revision(value,"localRevision"),revision(value,"peerRevision")));
                 }
                 session.allowSharedCategories(scope.epoch(),scope.peer(),selection); return null;
             }
+            case "answerGrant" -> {
+                var m=exact(arguments,"epoch","peer","authorScope","questionId","prompt");var scope=bound(session,m);
+                var grant=scope.journal().answerGrant(SharedJournal.answerSubject(text(m,"authorScope",64),
+                        text(m,"questionId",160),text(m,"prompt",1600)));
+                return Map.of("localConsent",grant.localConsent(),"peerConsent",grant.peerConsent(),
+                        "localRevision",grant.localReveal().number(),"peerRevision",grant.peerReveal().number(),
+                        "localAllowed",grant.localReveal().allowed(),"peerAllowed",grant.peerReveal().allowed());
+            }
             case "allowAnswer" -> {
-                var m=exact(arguments,"epoch","peer","authorScope","questionId","prompt","enabled"); var scope=bound(session,m);
+                var m=exact(arguments,"epoch","peer","authorScope","questionId","prompt","enabled","expected"); var scope=bound(session,m);
+                var expected=exact(m.get("expected"),"localConsent","peerConsent","localRevision","peerRevision");
                 session.allowSharedAnswer(scope.epoch(),scope.peer(),text(m,"authorScope",64),
-                        text(m,"questionId",160),text(m,"prompt",1600),bool(m,"enabled")); return null;
+                        text(m,"questionId",160),text(m,"prompt",1600),bool(m,"enabled"),
+                        revision(expected,"localConsent"),revision(expected,"peerConsent"),
+                        revision(expected,"localRevision"),revision(expected,"peerRevision")); return null;
+            }
+            case "lookupRecord" -> {
+                var m=exact(arguments,"epoch","peer","source","category");var scope=bound(session,m);
+                var c=category(text(m,"category",16));
+                if(c==SharedJournal.Category.ANSWER||c==SharedJournal.Category.DAILY) throw invalid("Use explicit answer/daily");
+                var source=text(m,"source",160);var binding=scope.journal().lookupSource(c,source,"");
+                return binding==null?Map.of("found",false):Map.of("found",true,"id",binding.id(),"category",c.name(),"source",source);
+            }
+            case "lookupAnswer" -> {
+                var m=exact(arguments,"epoch","peer","source","authorScope","questionId","prompt");var scope=bound(session,m);
+                String subject=SharedJournal.answerSubject(text(m,"authorScope",64),text(m,"questionId",160),text(m,"prompt",1600));
+                var source=text(m,"source",160);var binding=scope.journal().lookupSource(SharedJournal.Category.ANSWER,source,subject);
+                return binding==null?Map.of("found",false):Map.of("found",true,"id",binding.id(),"category","ANSWER","source",source);
             }
             case "reserveRecord" -> {
                 var m=exact(arguments,"epoch","peer","source","category"); var scope=bound(session,m);
@@ -160,6 +185,7 @@ final class SharedBridge {
             for(var category:SharedJournal.Category.values())
                 grants.add(Map.of("category",category.name(),"localAllowed",j.localConsent(category).allowed(),
                         "peerAllowed",j.remoteConsent(category).allowed(),
+                        "localRevision",j.localConsent(category).number(),"peerRevision",j.remoteConsent(category).number(),
                         "pending",pending.stream().filter(r->r.category()==category).count(),
                         "received",received.stream().filter(r->r.category()==category).count()));
         }

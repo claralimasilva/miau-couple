@@ -227,6 +227,27 @@ final class SharedJournal {
         return immutable(frames);
     }
 
+    record GrantSelection(boolean allowed,long localRevision,long peerRevision) {
+        GrantSelection {
+            if(localRevision<0 || peerRevision<0) throw invalid("Grant revision");
+        }
+    }
+
+    /** CAS all displayed grant revisions before any category change. */
+    SharedJournal allowSelection(Map<Category,GrantSelection> selections) {
+        if(selections.isEmpty()||selections.size()>Category.values().length)
+            throw invalid("Grant selection");
+        for(var e:selections.entrySet()) {
+            GrantSelection choice=e.getValue();
+            if(localConsent(e.getKey()).number()!=choice.localRevision()
+                    || remoteConsent(e.getKey()).number()!=choice.peerRevision())
+                throw invalid("Consent selection changed");
+        }
+        SharedJournal next=this;
+        for(var e:selections.entrySet()) next=next.allow(e.getKey(),e.getValue().allowed());
+        return next;
+    }
+
     SharedJournal allow(Category category, boolean value) {
         Version was = localConsent(category);
         Version next = was.change(value);
@@ -245,6 +266,22 @@ final class SharedJournal {
         result.remote.put(message.category(), message.value());
         result.retireCategory(message.category());
         return result.checked();
+    }
+
+    record AnswerGrant(long localConsent,long peerConsent,Version localReveal,Version peerReveal) {}
+    AnswerGrant answerGrant(String question) {
+        requireAnswerScope(question);
+        if(!mutuallyAllowed(Category.ANSWER)) throw invalid("Answers not shared");
+        return new AnswerGrant(localConsent(Category.ANSWER).number(),remoteConsent(Category.ANSWER).number(),
+                localReveal(question),remoteReveal(question));
+    }
+    SharedJournal allowRevealSelection(String question,boolean value,long localConsent,long peerConsent,
+                                       long localRevision,long peerRevision) {
+        AnswerGrant old=answerGrant(question);
+        if(old.localConsent()!=localConsent||old.peerConsent()!=peerConsent||
+                old.localReveal().number()!=localRevision||old.peerReveal().number()!=peerRevision)
+            throw invalid("Reveal selection changed");
+        return allowReveal(question,value);
     }
 
     SharedJournal allowReveal(String question, boolean value) {
@@ -343,6 +380,14 @@ final class SharedJournal {
             if (!b.retired() && b.category()==category && b.source().equals(source)) return b;
         }
         return null;
+    }
+
+    SourceBinding lookupSource(Category category,String source,String subject) {
+        if (category==Category.ANSWER) requireAnswerScope(subject);
+        if (!source.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Local source identity");
+        SourceBinding binding=sourceBinding(category,source);
+        if (binding!=null&&!binding.subject().equals(subject)) throw invalid("Local subject changed");
+        return binding;
     }
 
     /** Reserve before saving/displaying a new local item. It sends nothing. */

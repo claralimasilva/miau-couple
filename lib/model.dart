@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'questions.dart';
 
@@ -216,6 +217,21 @@ class CalendarEvent {
   };
 }
 
+class SoloDailyAssignment {
+  const SoloDailyAssignment(this.day,this.question);
+  final String day;
+  final Question question;
+  Map<String,Object> toJson()=>{'day':day,'id':question.id,'theme':question.theme,'text':question.text};
+  factory SoloDailyAssignment.fromJson(Map<String,dynamic> row) {
+    final day=row['day'],id=row['id'],theme=row['theme'],text=row['text'];
+    if(day is! String||!isCivilDate(day)||id is! String||id.isEmpty||id.length>160||
+       theme is! String||theme.isEmpty||theme.length>120||text is! String||text.trim().isEmpty||text.length>1600) {
+      throw const FormatException('Histórico de pergunta inválido');
+    }
+    return SoloDailyAssignment(day,Question(id,theme,text));
+  }
+}
+
 class CoupleData {
   RelationshipMode mode = RelationshipMode.dating;
   WelcomeStep welcomeStep = WelcomeStep.complete;
@@ -232,6 +248,9 @@ class CoupleData {
   final answers = <Answer>[];
   final entries = <Entry>[];
   final calendarEvents = <CalendarEvent>[];
+  final soloQuestions = <String,SoloDailyAssignment>{};
+  final soloCycleUsed = <String>{};
+  String? soloCycleStart;
 
   String newId() => 'local-${nextId++}';
 
@@ -258,6 +277,83 @@ class CoupleData {
         answer.questionId, answer.question, answer.text, answer.when,
         localId: id,
       );
+    }
+  }
+
+  /// Local-only random schedule. Save the candidate in the encrypted
+  /// personal vault before showing the question. Paired DAILY has its own
+  /// authoritative native schedule; never upload this history.
+  Question ensureSoloDaily(DateTime now,{int Function(int)? choose}) {
+    final day=dayKey(now);
+    final existing=soloQuestions[day];
+    if(existing!=null)return existing.question;
+    if(soloQuestions.length>=3650||soloQuestions.keys.any((d)=>d.compareTo(day)>0)) {
+      throw const FormatException('Histórico de perguntas indisponível para esta data');
+    }
+    final eligible=[
+      for(final q in builtInQuestions)
+        if((q.theme!='Namoro'&&q.theme!='Casamento')||
+            (q.theme=='Namoro'&&mode==RelationshipMode.dating)||
+            (q.theme=='Casamento'&&mode==RelationshipMode.marriage))q,
+      ...customQuestions,
+    ];
+    if(eligible.isEmpty||eligible.length>512||
+       eligible.map((q)=>q.id).toSet().length!=eligible.length) {
+      throw const FormatException('Lista de perguntas inválida');
+    }
+    var choices=eligible.where((q)=>!soloCycleUsed.contains(q.id)).toList();
+    final reset=choices.isEmpty;
+    if(reset)choices=eligible;
+    // On first upgrade preserve a question already answered/paused today.
+    final previous=daily(now);
+    final keep=soloQuestions.isEmpty&&(
+      skippedDailyKey=='$day:${previous.id}'||
+      answers.any((a)=>a.questionId==previous.id&&a.question==previous.text&&
+        dayKey(DateTime.parse(a.when).toLocal())==day));
+    Question selected;
+    if(keep&&choices.any((q)=>q.id==previous.id&&q.text==previous.text)) {
+      selected=previous;
+    } else {
+      final index=(choose??Random.secure().nextInt)(choices.length);
+      if(index<0||index>=choices.length)throw const FormatException('Sorteio inválido');
+      selected=choices[index];
+    }
+    if(!reset&&soloCycleUsed.length>=4096)throw const FormatException('Limite do ciclo de perguntas');
+    if(reset||soloCycleStart==null){soloCycleUsed.clear();soloCycleStart=day;}
+    soloCycleUsed.add(selected.id);
+    soloQuestions[day]=SoloDailyAssignment(day,selected);
+    return selected;
+  }
+
+  void _readSolo(Object? raw) {
+    if(raw==null)return;
+    if(raw is! Map||raw.keys.toSet().length!=3||!raw.containsKey('assigned')||
+        !raw.containsKey('used')||!raw.containsKey('cycleStart')) {
+      throw const FormatException('Agenda local inválida');
+    }
+    final assigned=raw['assigned'],used=raw['used'],start=raw['cycleStart'];
+    if(assigned is! List||assigned.isEmpty||assigned.length>3650||used is! List||
+        used.length>4096||start is! String||!isCivilDate(start)) {
+      throw const FormatException('Agenda local inválida');
+    }
+    for(final row in assigned) {
+      final item=SoloDailyAssignment.fromJson(Map<String,dynamic>.from(row as Map));
+      if(soloQuestions.containsKey(item.day))throw const FormatException('Dia repetido');
+      soloQuestions[item.day]=item;
+    }
+    if(!soloQuestions.containsKey(start))throw const FormatException('Ciclo local inválido');
+    soloCycleStart=start;
+    for(final id in used) {
+      if(id is! String||id.isEmpty||id.length>160||!soloCycleUsed.add(id)) {
+        throw const FormatException('Ciclo local inválido');
+      }
+    }
+    final expected=<String>{};
+    for(final item in soloQuestions.values.where((a)=>a.day.compareTo(start)>=0)) {
+      if(!expected.add(item.question.id))throw const FormatException('Pergunta repetida no ciclo');
+    }
+    if(expected.length!=soloCycleUsed.length||!expected.containsAll(soloCycleUsed)) {
+      throw const FormatException('Ciclo local divergente');
     }
   }
 
@@ -300,6 +396,11 @@ class CoupleData {
     'entries': entries.map((e) => e.toJson()).toList(),
     if (calendarEvents.isNotEmpty)
       'calendarEvents': calendarEvents.map((e) => e.toJson()).toList(),
+    if(soloQuestions.isNotEmpty) 'soloDaily':{
+      'assigned':soloQuestions.values.map((e)=>e.toJson()).toList(),
+      'used':soloCycleUsed.toList(),
+      'cycleStart':soloCycleStart,
+    },
   });
 
   factory CoupleData.decode(String raw) {
@@ -336,7 +437,8 @@ class CoupleData {
       ..entries.addAll((json['entries'] as List).map((e) => Entry.fromJson(e)))
       ..calendarEvents.addAll(
         (json['calendarEvents'] as List? ?? const []).map((e) => CalendarEvent.fromJson(e)),
-      );
+      )
+      .._readSolo(json['soloDaily']);
   }
 
   CoupleData();

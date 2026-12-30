@@ -8,6 +8,7 @@ import 'model.dart';
 import 'lan_link.dart';
 import 'couple_shell.dart';
 import 'vault.dart';
+import 'shared_link.dart';
 
 void main() => runApp(const MiauCouple());
 
@@ -81,10 +82,11 @@ ThemeData miauTheme(Brightness brightness) {
 }
 
 class MiauCouple extends StatefulWidget {
-  const MiauCouple({super.key, this.vault = constVault, this.clock, this.lan});
+  const MiauCouple({super.key, this.vault = constVault, this.clock, this.lan, this.shared});
   static const constVault = AndroidVault();
   final Vault vault;
   final LanLink? lan;
+  final SharedLink? shared;
   final DateTime Function()? clock;
 
   @override
@@ -326,6 +328,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
                   (widget.vault is AndroidVault
                       ? const AndroidLanLink()
                       : null),
+              shared: widget.shared ?? (widget.vault is AndroidVault ? const SharedLink() : null),
               notify: notify,
               clock: widget.clock ?? DateTime.now,
             ),

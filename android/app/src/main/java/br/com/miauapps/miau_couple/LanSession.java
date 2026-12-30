@@ -426,12 +426,11 @@ final class LanSession implements SharedBridge.Session {
     }
 
     @Override public synchronized void allowSharedCategories(String epoch, String peer,
-            Map<SharedJournal.Category, Boolean> selection) throws Exception {
+            Map<SharedJournal.Category, SharedJournal.GrantSelection> selection) throws Exception {
         if (selection.isEmpty() || selection.size() > SharedJournal.Category.values().length)
             throw new IOException("Invalid consent selection");
         SharedJournal before = localShared(epoch, peer);
-        SharedJournal next = before;
-        for (var e : selection.entrySet()) next = next.allow(e.getKey(), e.getValue());
+        SharedJournal next = before.allowSelection(selection);
         if (next == before) return;
         // Close the connection before changing grant generations. A data frame
         // already received by the other person cannot be recalled.
@@ -440,10 +439,10 @@ final class LanSession implements SharedBridge.Session {
     }
 
     @Override public synchronized void allowSharedAnswer(String epoch, String peer, String authorScope, String stableId,
-                                        String displayedPrompt, boolean enabled) throws Exception {
+                                        String displayedPrompt, boolean enabled,long localConsent,long peerConsent,long localRevision,long peerRevision) throws Exception {
         SharedJournal before = localShared(epoch, peer);
         String reference = SharedJournal.answerSubject(authorScope, stableId, displayedPrompt);
-        SharedJournal next = before.allowReveal(reference, enabled);
+        SharedJournal next = before.allowRevealSelection(reference, enabled,localConsent,peerConsent,localRevision,peerRevision);
         if (next == before) return;
         stop();
         vault.saveShared(next, before.own());

@@ -21,15 +21,16 @@ class SharedCapabilities {
   }
 }
 class SharedGrant {
-  const SharedGrant(this.category,this.localAllowed,this.peerAllowed,this.pending,this.received);
+  const SharedGrant(this.category,this.localAllowed,this.peerAllowed,this.localRevision,this.peerRevision,this.pending,this.received);
   final SharedCategory category;
   final bool localAllowed,peerAllowed;
-  final int pending,received;
+  final int localRevision,peerRevision,pending,received;
   bool get mutual => localAllowed && peerAllowed;
   factory SharedGrant.decode(Object? raw) {
-    final m=sharedExact(raw,{'category','localAllowed','peerAllowed','pending','received'});
+    final m=sharedExact(raw,{'category','localAllowed','peerAllowed','localRevision','peerRevision','pending','received'});
     return SharedGrant(SharedCategory.fromWire(m['category']),sharedBool(m,'localAllowed'),
-      sharedBool(m,'peerAllowed'),sharedInt(m,'pending',0,1024),sharedInt(m,'received',0,1024));
+      sharedBool(m,'peerAllowed'),sharedInt(m,'localRevision',0,0x7fffffffffffffff),sharedInt(m,'peerRevision',0,0x7fffffffffffffff),
+      sharedInt(m,'pending',0,1024),sharedInt(m,'received',0,1024));
   }
 }
 class SharedConnection {
@@ -71,7 +72,7 @@ class SharedConnection {
     final grants=<SharedCategory,SharedGrant>{};
     for(final rawGrant in values) {
       final grant=SharedGrant.decode(rawGrant);
-      if(grants.containsKey(grant.category)||(!grant.mutual&&(grant.pending>0||grant.received>0))) {
+      if(grants.containsKey(grant.category)||(grant.localAllowed&&grant.localRevision==0)||(grant.peerAllowed&&grant.peerRevision==0)||(!grant.mutual&&(grant.pending>0||grant.received>0))) {
         throw const FormatException('Consentimento inválido');
       }
       grants[grant.category]=grant;
@@ -98,6 +99,24 @@ class SharedRecordPage {
       throw const FormatException('Página compartilhada inconsistente');
     }
     return SharedRecordPage(sharedPin(m['token']),next,List.unmodifiable(records));
+  }
+}
+
+class SharedAnswerGrant {
+  SharedAnswerGrant._(this.scope,this.question,this.localAllowed,this.peerAllowed,this.expected);
+  final SharedScope scope;
+  final SharedQuestion question;
+  final bool localAllowed,peerAllowed;
+  final Map<String,Object> expected;
+  factory SharedAnswerGrant.decode(Object? raw,SharedScope scope,SharedQuestion question) {
+    final m=sharedExact(raw,{'localConsent','peerConsent','localRevision','peerRevision','localAllowed','peerAllowed'});
+    final local=sharedBool(m,'localAllowed'),peer=sharedBool(m,'peerAllowed');
+    final a=sharedInt(m,'localConsent',1,0x7fffffffffffffff),b=sharedInt(m,'peerConsent',1,0x7fffffffffffffff);
+    final c=sharedInt(m,'localRevision',0,0x7fffffffffffffff),d=sharedInt(m,'peerRevision',0,0x7fffffffffffffff);
+    if((local&&c==0)||(peer&&d==0)) throw const FormatException('Consentimento da pergunta inválido');
+    return SharedAnswerGrant._(scope,question,local,peer,Map.unmodifiable({
+      'localConsent':a,'peerConsent':b,'localRevision':c,'peerRevision':d,
+    }));
   }
 }
 
@@ -167,22 +186,54 @@ class SharedLink {
   }
   Future<SharedConnection> connection() async =>
       SharedConnection.decode(await _enabled('connection'));
-  Future<void> invite() async { await _enabled('invite'); }
-  Future<void> connect(String qr) async { await _enabled('connect',{'qr':qr}); }
-  Future<void> confirm(SharedConnection displayed) async {
+  Future<void> invite({bool Function()? stillCurrent}) async { await _enabled('invite',null,stillCurrent); }
+  Future<void> connect(String qr,{bool Function()? stillCurrent}) async { await _enabled('connect',{'qr':qr},stillCurrent); }
+  Future<void> confirm(SharedConnection displayed,{bool Function()? stillCurrent}) async {
     final proof=displayed.displayedProof;
     if(proof==null) throw const FormatException('Confirme o código exibido');
-    await _enabled('confirm',{'proof':proof});
+    await _enabled('confirm',{'proof':proof},stillCurrent);
   }
-  Future<void> cancel() async { await _enabled('cancel'); }
-  Future<void> forget(SharedScope scope) async { await _enabled('forget',scope.fields); }
-  Future<void> allow(SharedScope scope,Map<SharedCategory,bool> selected) async {
-    if(selected.isEmpty) throw const FormatException('Escolha categorias');
-    await _enabled('allow',{...scope.fields,'selection':{for(final e in selected.entries)e.key.wire:e.value}});
+  Future<void> cancel({bool Function()? stillCurrent}) async { await _enabled('cancel',null,stillCurrent); }
+  Future<void> forget(SharedScope scope,{bool Function()? stillCurrent}) async { await _enabled('forget',scope.fields,stillCurrent); }
+  Future<void> allow(SharedConnection displayed,Map<SharedCategory,bool> selected,{bool Function()? stillCurrent}) async {
+    final scope=displayed.scope;
+    if(!displayed.ready||scope==null||selected.isEmpty||
+        selected.keys.any((key)=>!displayed.grants.containsKey(key))) {
+      throw const FormatException('Escolha categorias no vínculo atual');
+    }
+    await _enabled('allow',{...scope.fields,'selection':{
+      for(final e in selected.entries)e.key.wire:{
+        'allowed':e.value,
+        'localRevision':displayed.grants[e.key]!.localRevision,
+        'peerRevision':displayed.grants[e.key]!.peerRevision,
+      },
+    }},stillCurrent);
   }
-  Future<void> allowAnswer(SharedScope scope,SharedQuestion displayed,bool enabled) async {
-    await _enabled('allowAnswer',{...scope.fields,...displayed.fields,'enabled':enabled});
+  Future<SharedAnswerGrant> answerGrant(SharedScope scope,SharedQuestion displayed) async =>
+      SharedAnswerGrant.decode(await _enabled('answerGrant',{...scope.fields,...displayed.fields}),scope,displayed);
+  Future<void> allowAnswer(SharedAnswerGrant displayed,bool enabled,{bool Function()? stillCurrent}) async {
+    await _enabled('allowAnswer',{...displayed.scope.fields,...displayed.question.fields,
+      'enabled':enabled,'expected':displayed.expected},stillCurrent);
   }
+  SharedIdentityBinding? _decodeLookup(Object? raw,SharedScope scope,SharedCategory category,String source) {
+    if(raw is Map&&raw['found']==false) {
+      sharedExact(raw,{'found'});return null;
+    }
+    final m=sharedExact(raw,{'found','id','category','source'});
+    if(m['found']!=true||m['category']!=category.wire||m['source']!=source) {
+      throw const FormatException('Reserva incompatível');
+    }
+    return SharedIdentityBinding(scope,category,source,sharedUuid(m['id']));
+  }
+  Future<SharedIdentityBinding?> lookupRecord(SharedScope scope,SharedCategory category,String source) async {
+    if(category==SharedCategory.answer||category==SharedCategory.daily) throw const FormatException('Use ação específica da pergunta');
+    return _decodeLookup(await _enabled('lookupRecord',{...scope.fields,'category':category.wire,
+      'source':sharedOpaque(source)}),scope,category,source);
+  }
+  Future<SharedIdentityBinding?> lookupAnswer(SharedScope scope,String source,SharedQuestion displayed) async =>
+      _decodeLookup(await _enabled('lookupAnswer',{...scope.fields,'source':sharedOpaque(source),
+        ...displayed.fields}),scope,SharedCategory.answer,source);
+
   Future<SharedIdentityBinding> reserveRecord(
       SharedScope scope,SharedCategory category,String source,{bool Function()? stillCurrent}) async {
     if(category==SharedCategory.answer||category==SharedCategory.daily) {
@@ -230,14 +281,14 @@ class SharedLink {
     await _enabled('queueRecord',{...binding.scope.fields,'source':binding.source,'id':binding.network,
       'category':binding.category.wire,'deleted':false,'payload':payload.fields,'proof':proof.fields},stillCurrent);
   }
-  Future<void> removeRecord(SharedIdentityBinding binding,{SharedShareProof? proof}) async {
+  Future<void> removeRecord(SharedIdentityBinding binding,{SharedShareProof? proof,bool Function()? stillCurrent}) async {
     if(binding.category==SharedCategory.answer||binding.category==SharedCategory.daily) {
       throw const FormatException('Use ação específica da pergunta');
     }
     _verifyBinding(binding,binding.category);
     proof?.verify(binding);
     await _enabled('queueRecord',{...binding.scope.fields,'source':binding.source,'id':binding.network,
-      'category':binding.category.wire,'deleted':true,'payload':<String,Object>{},'proof':proof?.fields??<String,Object>{}});
+      'category':binding.category.wire,'deleted':true,'payload':<String,Object>{},'proof':proof?.fields??<String,Object>{}},stillCurrent);
   }
   Future<void> queueAnswer(SharedIdentityBinding binding,SharedQuestion displayed,
       String response,DateTime when,{required SharedShareProof proof,bool Function()? stillCurrent}) async {
@@ -246,22 +297,22 @@ class SharedLink {
     await _enabled('queueAnswer',{...binding.scope.fields,'source':binding.source,'id':binding.network,
       ...displayed.fields,'response':response,'when':when.toUtc().toIso8601String(),'deleted':false,'proof':proof.fields},stillCurrent);
   }
-  Future<void> removeAnswer(SharedIdentityBinding binding,SharedQuestion displayed,{SharedShareProof? proof}) async {
+  Future<void> removeAnswer(SharedIdentityBinding binding,SharedQuestion displayed,{SharedShareProof? proof,bool Function()? stillCurrent}) async {
     _verifyBinding(binding,SharedCategory.answer);
     proof?.verify(binding,displayed:displayed);
     await _enabled('queueAnswer',{...binding.scope.fields,'source':binding.source,'id':binding.network,
-      ...displayed.fields,'response':'','when':'','deleted':true,'proof':proof?.fields??<String,Object>{}});
+      ...displayed.fields,'response':'','when':'','deleted':true,'proof':proof?.fields??<String,Object>{}},stillCurrent);
   }
   Future<SharedPool> dailyPool(SharedScope scope,List<SharedQuestion> locallyVerifiedPool) async {
     return SharedPool.decode(await _enabled('dailyPool',{...scope.fields,
       'pool':[for(final q in locallyVerifiedPool)q.fields]}));
   }
   Future<SharedDailyPayload> assignDaily(SharedScope scope,String day,
-      List<SharedQuestion> locallyVerifiedPool,SharedPool verifiedPool) async {
+      List<SharedQuestion> locallyVerifiedPool,SharedPool verifiedPool,{bool Function()? stillCurrent}) async {
     final result=SharedPayload.decode(SharedCategory.daily,await _enabled('assignDaily',{
       ...scope.fields,'day':day,'poolDigest':verifiedPool.digest,
       'pool':[for(final q in locallyVerifiedPool)q.fields],
-    })) as SharedDailyPayload;
+    },stillCurrent)) as SharedDailyPayload;
     // A past assignment can have an older digest, but never invent a new
     // prompt. Caller must resolve against the exact local pool before display.
     if(result.day!=day) throw const FormatException('Dia compartilhado incompatível');

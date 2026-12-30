@@ -43,6 +43,7 @@ void main() {
       if(call.method=='reserveRecord') return {'id':recordId,'category':'NAME','source':'display-name'};
       if(call.method=='recordProof') return recordProof;
       if(call.method=='answerProof') return answerProof;
+      if(call.method=='answerGrant') return {'localConsent':1,'peerConsent':1,'localRevision':0,'peerRevision':0,'localAllowed':false,'peerAllowed':false};
       if(call.method=='reserveAnswer') return {'id':secondId,'category':'ANSWER','source':'answer:local-1'};
       return null;
     });
@@ -58,10 +59,11 @@ void main() {
       'payload':{'displayName':'Pessoa'},'proof':recordProof,
     });
     final question=SharedQuestion('builtin','q1','Pergunta exata');
-    await link.allowAnswer(scope,question,true);
+    final grant=await link.answerGrant(scope,question);
+    await link.allowAnswer(grant,true);
     expect(calls.last.arguments,{
       'epoch':epoch,'peer':peer,'authorScope':'builtin','questionId':'q1',
-      'prompt':'Pergunta exata','enabled':true,
+      'prompt':'Pergunta exata','enabled':true,'expected':{'localConsent':1,'peerConsent':1,'localRevision':0,'peerRevision':0},
     });
     final answerBinding=await link.reserveAnswer(scope,'answer:local-1',question);
     final revealProof=await link.answerProof(scope,question);

@@ -105,7 +105,7 @@ class _LanPairPanelState extends State<LanPairPanel> {
         return;
       }
       value = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => _ScanLanQr(link: widget.link)),
+        MaterialPageRoute(builder: (_) => ScanLanQr(link: widget.link)),
       );
     } catch (_) {
       if (mounted) {
@@ -277,7 +277,7 @@ class _LanPairPanelState extends State<LanPairPanel> {
                       child: Semantics(
                         label: 'QR de conexão válido por dois minutos',
                         image: true,
-                        child: CustomPaint(painter: _QrPainter(state.matrix)),
+                        child: CustomPaint(painter: LanQrPainter(state.matrix)),
                       ),
                     ),
                   ),
@@ -427,8 +427,8 @@ class _LanPairPanelState extends State<LanPairPanel> {
   );
 }
 
-class _QrPainter extends CustomPainter {
-  const _QrPainter(this.bits);
+class LanQrPainter extends CustomPainter {
+  const LanQrPainter(this.bits);
   final String bits;
 
   @override
@@ -460,18 +460,19 @@ class _QrPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_QrPainter oldDelegate) => oldDelegate.bits != bits;
+  bool shouldRepaint(LanQrPainter oldDelegate) => oldDelegate.bits != bits;
 }
 
-class _ScanLanQr extends StatefulWidget {
-  const _ScanLanQr({required this.link});
+class ScanLanQr extends StatefulWidget {
+  const ScanLanQr({super.key, required this.link, this.prefix = 'miau-couple-lan-v1:'});
   final LanLink link;
+  final String prefix;
 
   @override
-  State<_ScanLanQr> createState() => _ScanLanQrState();
+  State<ScanLanQr> createState() => _ScanLanQrState();
 }
 
-class _ScanLanQrState extends State<_ScanLanQr> {
+class _ScanLanQrState extends State<ScanLanQr> {
   Timer? poll;
   bool reading = false;
   String? error;
@@ -489,7 +490,7 @@ class _ScanLanQrState extends State<_ScanLanQr> {
       final value = await widget.link.takeScan();
       if (value != null && mounted) {
         poll?.cancel();
-        if (value.startsWith('miau-couple-lan-v1:')) {
+        if (value.startsWith(widget.prefix)) {
           Navigator.pop(context, value);
         } else {
           setState(

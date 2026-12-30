@@ -39,11 +39,11 @@ final class SharedBridgeTest {
             if(!EPOCH.equals(epoch)||!PEER.equals(peer)) throw new IOException("Wrong scope");
         }
         public void forgetShared(String epoch,String peer) throws Exception { bound(epoch,peer);mutations++; }
-        public void allowSharedCategories(String epoch,String remote,Map<SharedJournal.Category,Boolean> values) throws Exception {
-            bound(epoch,remote); for(var e:values.entrySet()) own=own.allow(e.getKey(),e.getValue());mutations++;
+        public void allowSharedCategories(String epoch,String remote,Map<SharedJournal.Category,SharedJournal.GrantSelection> values) throws Exception {
+            bound(epoch,remote);own=own.allowSelection(values);mutations++;
         }
-        public void allowSharedAnswer(String epoch,String remote,String author,String id,String prompt,boolean enabled) throws Exception {
-            bound(epoch,remote);own=own.allowReveal(SharedJournal.answerSubject(author,id,prompt),enabled);mutations++;
+        public void allowSharedAnswer(String epoch,String remote,String author,String id,String prompt,boolean enabled,long localConsent,long peerConsent,long localRevision,long peerRevision) throws Exception {
+            bound(epoch,remote);own=own.allowRevealSelection(SharedJournal.answerSubject(author,id,prompt),enabled,localConsent,peerConsent,localRevision,peerRevision);mutations++;
         }
         public SharedJournal.SourceBinding reserveSharedSource(String epoch,String remote,SharedJournal.Category c,String source,String subject) throws Exception {
             bound(epoch,remote);
@@ -66,8 +66,11 @@ final class SharedBridgeTest {
             for(var c:own.revealFrames()) peer=peer.accept(c);
             for(var c:peer.revealFrames()) own=own.accept(c);
         }
+        Map<String,Object> choice(SharedJournal.Category c,boolean allowed) {
+            return Map.of("allowed",allowed,"localRevision",own.localConsent(c).number(),"peerRevision",own.remoteConsent(c).number());
+        }
         void mutually(SharedJournal.Category c) throws Exception {
-            call(this,"allow",args("selection",Map.of(c.name(),true)));
+            call(this,"allow",args("selection",Map.of(c.name(),choice(c,true))));
             peer=peer.allow(c,true);syncControls();
         }
         void provide(String id,SharedJournal.Category c,List<String> fields) {
@@ -88,14 +91,16 @@ final class SharedBridgeTest {
         check(!SharedBridge.ENABLED,"production gate OFF");
         check(map(SharedBridge.dispatch(false,"capabilities",null,f)).equals(Map.of("version",2,"enabled",false,"resources",List.of())),
                 "disabled capability exact and no private state");
-        for(String operation:List.of("connection","invite","connect","confirm","cancel","forget","allow","allowAnswer",
-                "reserveRecord","reserveAnswer","recordProof","answerProof","queueRecord","queueAnswer","dailyPool","assignDaily","records"))
+        for(String operation:List.of("connection","invite","connect","confirm","cancel","forget","allow","answerGrant","allowAnswer",
+                "lookupRecord","lookupAnswer","reserveRecord","reserveAnswer","recordProof","answerProof","queueRecord","queueAnswer","dailyPool","assignDaily","records"))
             reject(()->SharedBridge.dispatch(false,operation,null,f),"disabled "+operation);
         check(f.calls==0&&f.mutations==0,"disabled gate untouched session");
     }
     static void recordsAndScope() throws Exception {
         Fixture f=new Fixture(); f.mutually(SharedJournal.Category.MEMORY);
+        check(map(call(f,"lookupRecord",args("source","local-1","category","MEMORY"))).equals(Map.of("found",false)),"lookup missing creates nothing");
         var binding=map(call(f,"reserveRecord",args("source","local-1","category","MEMORY")));
+        check(map(call(f,"lookupRecord",args("source","local-1","category","MEMORY"))).get("id").equals(binding.get("id")),"lookup exact reservation");
         check(binding.get("id").equals(ID)&&f.own.pending().isEmpty(),"reservation does not send");
         Object memoryProof=call(f,"recordProof",args("category","MEMORY"));
         call(f,"queueRecord",args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",false,"payload",
@@ -122,10 +127,13 @@ final class SharedBridgeTest {
         check(records(second).size()==1&&second.get("nextOffset").equals(-1),"exact next page");
         f.provide(ID2,SharedJournal.Category.MEMORY,List.of("Par A","edit","2026-12-30","0","general"));
         reject(()->call(f,"records",args("category","MEMORY","offset",1,"limit",1,"token",token)),"stale cursor");
-        call(f,"allow",args("selection",Map.of("MEMORY",false)));
+        var staleSelection=f.choice(SharedJournal.Category.MEMORY,false);
+        call(f,"allow",args("selection",Map.of("MEMORY",staleSelection)));
         var empty=map(call(f,"records",args("category","MEMORY","offset",0,"limit",32,"token","")));
         check(records(empty).isEmpty(),"revoked projection immediately hidden");
         f.mutually(SharedJournal.Category.MEMORY);
+        reject(()->call(f,"allow",args("selection",Map.of("MEMORY",staleSelection))),"stale category toggle rejected");
+        check(f.own.mutuallyAllowed(SharedJournal.Category.MEMORY),"stale selection did not revoke");
         reject(()->call(f,"queueRecord",args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",false,
                 "payload",Map.of("title","x","note","","day","","done",false,"listCategory","general"))),"stale displayed consent proof");
         check(f.own.pending().isEmpty(),"stale proof no enqueue");
@@ -147,7 +155,10 @@ final class SharedBridgeTest {
         Fixture f=new Fixture(); f.mutually(SharedJournal.Category.ANSWER);
         String prompt="Pergunta sintética?";
         call(f,"reserveAnswer",args("source","answer-1","authorScope","builtin","questionId","q1","prompt",prompt));
-        call(f,"allowAnswer",args("authorScope","builtin","questionId","q1","prompt",prompt,"enabled",true));
+        var revealGrant=map(call(f,"answerGrant",args("authorScope","builtin","questionId","q1","prompt",prompt)));
+        var expected=Map.of("localConsent",revealGrant.get("localConsent"),"peerConsent",revealGrant.get("peerConsent"),"localRevision",revealGrant.get("localRevision"),"peerRevision",revealGrant.get("peerRevision"));
+        call(f,"allowAnswer",args("authorScope","builtin","questionId","q1","prompt",prompt,"enabled",true,"expected",expected));
+        reject(()->call(f,"allowAnswer",args("authorScope","builtin","questionId","q1","prompt",prompt,"enabled",false,"expected",expected)),"stale reveal toggle rejected");
         reject(()->call(f,"answerProof",args("authorScope","builtin","questionId","q1","prompt",prompt)),"proof requires mutual reveal");
         reject(()->call(f,"queueAnswer",args("source","answer-1","id",ID,"proof",Map.of("localConsent",1,"peerConsent",1,"localReveal",1,"peerReveal",1),"authorScope","builtin","questionId","q1","prompt",prompt,
                 "response","um texto","when","2026-12-30T01:01:00Z","deleted",false)),"no mutual reveal");

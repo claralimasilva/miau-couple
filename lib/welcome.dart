@@ -308,6 +308,7 @@ class WelcomeFlow extends StatefulWidget {
     required this.clock,
     required this.lock,
     required this.lanAvailable,
+    this.sharedMode = false,
     required this.lanBusy,
     required this.lanStatus,
     required this.openLan,
@@ -319,6 +320,7 @@ class WelcomeFlow extends StatefulWidget {
   final DateTime Function() clock;
   final Future<void> Function() lock;
   final bool lanAvailable;
+  final bool sharedMode;
   final bool lanBusy;
   final ValueListenable<LanStatus> lanStatus;
   final Future<void> Function(LanPanelLaunch) openLan;
@@ -624,6 +626,12 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
+          if (widget.sharedMode && status.paired)
+            OutlinedButton.icon(
+              onPressed: blocked ? null : () => widget.openLan(LanPanelLaunch.invite),
+              icon: const Icon(Icons.shield_outlined),
+              label: const Text('Escolher o que compartilhar'),
+            ),
           if (!widget.lanAvailable)
             const Text(
               'A conexão local não está disponível. Você pode continuar usando o app neste aparelho.',
@@ -655,9 +663,10 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
       ),
     ),
     const SizedBox(height: 20),
-    const PrivacyNote(
-      text:
-          'Nenhum cadastro em servidor. Os dois confirmam o código antes de conectar. Só o humor que cada pessoa escolher enviar é compartilhado; perfil e registros ficam no celular.',
+    PrivacyNote(
+      text: widget.sharedMode
+          ? 'Nenhum cadastro em servidor. Os dois confirmam o código e escolhem quais categorias compartilhar. O histórico e os dados privados do perfil não saem do aparelho automaticamente.'
+          : 'Nenhum cadastro em servidor. Os dois confirmam o código antes de conectar. Só o humor que cada pessoa escolher enviar é compartilhado; perfil e registros ficam no celular.',
     ),
   ];
 

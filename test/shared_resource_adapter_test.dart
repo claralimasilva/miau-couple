@@ -42,6 +42,8 @@ Map<String, Object> connection({bool allowed = true}) => {
         'category': c.wire,
         'localAllowed': allowed,
         'peerAllowed': allowed,
+        'localRevision': 1,
+        'peerRevision': 1,
         'pending': 0,
         'received': 0,
       },

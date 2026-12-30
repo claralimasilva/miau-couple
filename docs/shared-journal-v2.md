@@ -318,3 +318,77 @@ resposta q2, ciclo com retirada/reinserção de opções, autoridade e revoke.
 Os testes Dart de modelos, adapter, seleção, identidade e projeção estão
 incluídos, **não executados** por ausência do Flutter/Dart SDK. Nenhum CI,
 APK ou publicação. O app atual continua compartilhando somente humor v1.
+
+## Etapa candidata de telas e consentimento CAS (gate OFF)
+
+As telas reais agora têm uma rota v2 apenas após a capability nativa explícita;
+`SharedBridge.ENABLED=false` permanece. Com a função desativada, continua o
+pareamento v1, o mesmo Welcome e o compartilhamento opcional de humor.
+Nenhuma mudança de rede remota, permissionamento, assinatura ou publicação.
+
+- Welcome usa QR real v2, scanner local e a mesma comparação do código
+  vinculada ao token da tentativa. A escolha de categorias aparece após o
+  vínculo. A pessoa pode conectar depois ou entrar sem liberar nenhuma
+  categoria. O vínculo v1 não migra automaticamente: remoção do antigo exige
+  consentimento explícito e identidade de par/epoch exata. A tela posterior
+  em Nós abre o mesmo painel de conexão/privacidade.
+- O native devolve revisões locais e remotas por categoria. Cada alteração
+  usa CAS do estado que o usuário viu, inclusive os grants exatos da pergunta
+  (categoria + reveal); rejeita toggles velhos, sem reenfileirar histórico.
+  Atualização/revogação fecha o socket antes da nova autorização. A UI
+  indica autorização mútua, aguardando a outra pessoa ou privado, e orienta
+  reconectar via Wi-Fi. Não há mensagem push inventada nem serviço externo.
+- Início mostra o humor efetivamente recebido, com dia civil, sem inventar
+  hora de recebimento ou escolher arbitrariamente entre humores conflitantes
+  do mesmo dia. Calendário permite eventos locais com data/título/nota,
+  compartilhamento explicitamente escolhido de eventos e dias íntimos
+  separados. Perguntas têm autorização de revelação da versão exata e
+  seleção de uma resposta; migração explícita de IDs locais de respostas
+  antigas preserva texto, ordem e datas.
+- Memórias, planos, listas (por categoria), presentes, datas e nome exibido
+  têm ação de compartilhamento de um item selecionado e acesso aos registros
+  recebidos. A confirmação mostra exatamente o conteúdo selecionado e usa a
+  prova que existia antes de abrir, sem renovar consentimento silenciosamente.
+  O perfil privado (gênero, orientação, pronomes) não é enviado.
+- Reserva de ID antes de alterações locais quando categoria bilateral está
+  ativa; reserva não envia nada. Novo ID local é definido antes do save e
+  revalidado após retorno assíncrono. Exclusão de item compartilhado consulta
+  a reserva existente, confirma e aposenta no diário antes de remover o dado
+  pessoal; se o vínculo/consentimento mudou, mantém o registro pessoal.
+  Se o save pessoal falhar após tombstone, o dado local continua e o vínculo
+  retirado não é ressuscitado automaticamente.
+- A projeção recebida usa gaveta/tela por categoria com autoria explícita,
+  sem duplicar ou mesclar no backup pessoal. Não edita no lugar do par,
+  não presume que datas discrepantes são iguais, não marca registro íntimo
+  como ato de ambos. Cursor e consentimento são rechecados; a projeção é
+  descartada em bloqueio, perda do vínculo/revogação. O usuário precisa
+  salvar e escolher compartilhar atualizações; ainda não há propagação
+  automática de edição de um item anteriormente compartilhado.
+- Agenda solo local de perguntas: seleção aleatória segura, ciclo sem
+  repetição, atribuição com texto/ID persistido no cofre antes de mostrar,
+  compatibilidade com snapshot anterior, conserva resposta/pausa do dia
+  anterior à migração. Quando DAILY bilateral estiver ativo, somente
+  coordenador gera a atribuição no diário nativo e o outro aguarda o
+  registro real do dia. O conteúdo é resolvido apenas por digest/ID exatos;
+  divergência não substitui a pergunta nem inventa resposta. A seleção
+  v2 compartilhada atualmente usa built-ins do modo; personalizadas
+  permanecem disponíveis na agenda solo e não são enviadas
+  automaticamente. Falta protocolo/catálogo de aceite de perguntas custom
+  do par, bem como tratamento explícito de dias civis de fusos diferentes.
+
+Esta etapa é **candidata e incompleta**, não autoriza acionar o gate.
+Falta integração automática de updates para itens explicitamente
+compartilhados (sem envio de históricos privados), edição em conjunto com
+decisão de conflito, catálogo compartilhado de personalizadas e resolução
+comum entre modos/fusos, maior integração de eventos recebidos no calendário
+em vez de apenas visualização por autoria, acessibilidade e QA completos
+do Flutter/Android/Keystore e QR físico em dois aparelhos. Os dados já
+recebidos por outro aparelho não podem ser recolhidos por revogação local.
+
+Prova desta etapa: uma rodada local Java source17/target17 em JRE21,
+**839 verificações sintéticas aprovadas** (340 + 143 + 129 + 57 + 59 + 111),
+incluindo CAS de categorias/reveal obsoletos, consulta de reserva ausente
+sem criar e consulta de identidade reservada. Sem Keystore Android real.
+Testes Dart adicionados para capability OFF, painel consentimento/CAS
+em 320dp/2x, confirmação token+código e agenda solo persistente.
+Flutter/Dart SDK ausente: **não executados** e nenhum APK/CI/publicação.
