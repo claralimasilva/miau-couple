@@ -24,11 +24,15 @@ def main():
     parser.add_argument("--package", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--local-pairing", action="store_true")
+    parser.add_argument("--shared-test", action="store_true")
     args = parser.parse_args()
     apk, aapt2, analyzer = args.apk, args.aapt2, args.apkanalyzer
     package = args.package
-    require(package in ("br.com.miauapps.miau_couple", "br.com.miauapps.miau_couple.teste"),
+    require(package in ("br.com.miauapps.miau_couple", "br.com.miauapps.miau_couple.teste",
+                        "br.com.miauapps.miau_couple.teste.shared"),
             "Unexpected requested package")
+    require(args.shared_test == (package == "br.com.miauapps.miau_couple.teste.shared") and
+            (not args.shared_test or args.local_pairing), "Shared test package/profile mismatch")
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     manifest = run(analyzer, "manifest", "print", apk)
@@ -104,7 +108,12 @@ def main():
 
     def resource_paths(attribute, expected_name):
         ref = app.get(ns + attribute, "")
-        if ref in (f"@xml/{expected_name}", f"@{package}:xml/{expected_name}"):
+        symbolic = {f"@xml/{expected_name}", f"@{package}:xml/{expected_name}"}
+        if args.shared_test:
+            # Binary resources can retain the namespace even with the isolated
+            # application ID; the package root and unique resource stay exact.
+            symbolic.add(f"@br.com.miauapps.miau_couple:xml/{expected_name}")
+        if ref in symbolic:
             matches = [value for value in entries.values()
                        if value["name"] == f"xml/{expected_name}"]
         else:

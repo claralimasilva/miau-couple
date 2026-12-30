@@ -292,8 +292,21 @@ final class SharedBridgeTest {
         check(Boolean.FALSE.equals(map(after.get("NAME")).get("seeded"))&&
                 Boolean.TRUE.equals(map(after.get("DATES")).get("seeded")),"revoked singleton status isolated");
     }
+    static void isolatedBuildProtocolGate() {
+        check(!SharedBridge.ENABLED,"pure/default capability gate stays off");
+        check(SharedBridge.protocolAllowed(false,LanPairing.Protocol.LEGACY),"ordinary build legacy protocol preserved");
+        check(!SharedBridge.protocolAllowed(false,LanPairing.Protocol.SHARED),"ordinary build cannot pair shared");
+        check(SharedBridge.protocolAllowed(true,LanPairing.Protocol.SHARED),"isolated build shared protocol only");
+        check(!SharedBridge.protocolAllowed(true,LanPairing.Protocol.LEGACY),"isolated build cannot downgrade");
+        for(String method:List.of("status","invite","connect","confirm","cancel","shareMood","forget")) {
+            check(SharedBridge.legacyMethodAllowed(false,method),"ordinary build legacy channel preserved");
+            check(!SharedBridge.legacyMethodAllowed(true,method),"isolated build legacy writer/read denied");
+        }
+        for(String method:List.of("requestCamera","takeScan"))
+            check(SharedBridge.legacyMethodAllowed(true,method),"isolated build camera-only legacy bridge");
+    }
     public static void main(String[] args) throws Exception {
-        gate();recordsAndScope();answersAndDaily();waitingPolicyRoute();profileSeedRoute();
+        gate();recordsAndScope();answersAndDaily();waitingPolicyRoute();profileSeedRoute();isolatedBuildProtocolGate();
         System.out.println("Typed shared bridge synthetic checks: "+checks+" passed");
     }
 }

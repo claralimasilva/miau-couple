@@ -158,7 +158,8 @@ final class LanSession implements SharedBridge.Session {
 
     synchronized void queueMood(String value) throws Exception {
         requireAccess();
-        if (activeProtocol == LanPairing.Protocol.SHARED) throw new IOException("Use shared mood consent");
+        if (!SharedBridge.legacyMethodAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,"shareMood") ||
+                activeProtocol == LanPairing.Protocol.SHARED) throw new IOException("Use shared mood consent");
         vault.saveLan(vault.pairForProtocol(LanPairing.Protocol.LEGACY).queue(value));
         message = "Humor salvo para envio.";
     }
@@ -186,7 +187,7 @@ final class LanSession implements SharedBridge.Session {
 
     private void confirm(String expectedProof, LanPairing.Protocol protocol) throws IOException {
         requireAccess();
-        if (activeProtocol != protocol) throw new IOException("Changed connection protocol");
+        if (!SharedBridge.protocolAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,protocol) || activeProtocol != protocol) throw new IOException("Changed connection protocol");
         if (!phase.equals("confirm") || confirmation == null || code.isEmpty())
             throw new IllegalStateException("No confirmation");
         // The exact token and code rendered by Flutter identify this local attempt.
@@ -207,6 +208,8 @@ final class LanSession implements SharedBridge.Session {
 
     private void invite(LanPairing.Protocol protocol) throws Exception {
         requireAccess();
+        if(!SharedBridge.protocolAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,protocol))
+            throw new IOException("Wrong build protocol");
         vault.pairForProtocol(protocol); // Orphan/retired journal also blocks legacy.
         stop();
         activeProtocol = protocol;
@@ -225,6 +228,8 @@ final class LanSession implements SharedBridge.Session {
 
     private void connect(String value, LanPairing.Protocol expected) throws Exception {
         requireAccess();
+        if(!SharedBridge.protocolAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,expected))
+            throw new IOException("Wrong build protocol");
         Invitation invitation = Invitation.parse(value);
         if (invitation.protocol() != expected)
             throw new IOException("Update both apps; wrong invitation version");
@@ -355,7 +360,7 @@ final class LanSession implements SharedBridge.Session {
             @Override public SharedJournal read() throws Exception {
                 synchronized (LanSession.this) {
                     checkShared(generation, epoch, peer);
-                    if(SharedBridge.ENABLED)drainAutomatic();
+                    if(BuildConfig.MIAU_COUPLE_SHARED_TEST)drainAutomatic();
                     checkShared(generation, epoch, peer);
                     return vault.openShared(epoch, own, peer);
                 }
@@ -401,7 +406,7 @@ final class LanSession implements SharedBridge.Session {
 
     @Override public synchronized SharedBridge.Connection sharedConnection() throws Exception {
         requireAccess();
-        if(SharedBridge.ENABLED)maybeAutoReconnect();
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)maybeAutoReconnect();
         LanState state = vault.readLan();
         boolean orphan = !state.sharedRequired() && vault.hasSharedArtifact();
         boolean isShared = activeProtocol == LanPairing.Protocol.SHARED;
@@ -431,7 +436,7 @@ final class LanSession implements SharedBridge.Session {
     }
 
     @Override public synchronized SharedJournal sharedProjection() throws Exception {
-        if(SharedBridge.ENABLED)drainAutomatic();
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)drainAutomatic();
         return localShared();
     }
 
@@ -505,7 +510,7 @@ final class LanSession implements SharedBridge.Session {
     @Override public synchronized Map<String,Object> saveAutomatic(String expected,String personal,
             SharedJournal.AutoBatch batch) throws Exception {
         requireAccess();
-        if(!SharedBridge.ENABLED)throw new IOException("Shared v2 disabled");
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST)throw new IOException("Shared v2 disabled");
         drainAutomatic();
         AutoSnapshot.State previous=vault.pendingSnapshot();
         if(!expected.equals(previous==null?"":previous.personal()))
@@ -655,7 +660,7 @@ final class LanSession implements SharedBridge.Session {
     }
 
     synchronized void maybeAutoReconnect() {
-        if(!SharedBridge.ENABLED||!foreground||!vault.isUnlocked()||
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||!foreground||!vault.isUnlocked()||
            !(phase.equals("offline")||phase.equals("error"))||autoBatches>=3||
            SystemClock.elapsedRealtime()<autoRetryAfter)return;
         try {

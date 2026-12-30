@@ -15,7 +15,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify exact isolated source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == claralimasilva/miau-couple ]]
+          [[ "$GITHUB_REF" == refs/heads/retomada/android-mvp ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git diff --quiet
+          git diff --cached --quiet
+          mkdir -p qa-evidence
+          git rev-parse HEAD > qa-evidence/source-commit.txt
+          python3 scripts/shared-test-build-policy.py --self-test
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -26,6 +39,22 @@ jobs:
           channel: stable
       - name: Restore Dart dependencies
         run: flutter pub get
+      - name: Capture deterministic Dart formatting patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --quiet
+          git diff --cached --quiet
+          # The same pinned formatter used by normal CI runs exactly once.
+          # Capture the resulting source tree even if formatting reports a
+          # parse error; no ref is updated and no APK is built on failure.
+          set +e
+          dart format lib test
+          format_result=$?
+          set -e
+          git diff --check
+          python3 scripts/shared-test-source-evidence.py --capture qa-evidence
+          exit "$format_result"
       - name: Check formatting
         run: dart format --output=none --set-exit-if-changed lib test
       - name: Analyze Flutter
@@ -73,143 +102,74 @@ jobs:
           test -x "$sdk/cmdline-tools/latest/bin/apkanalyzer"
           printf '%s\n' "ANDROID_HOME=$sdk" "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-      - name: Build isolated ARM64 test APK
-        run: flutter build apk --release --target-platform android-arm64 --no-pub
-      - name: Verify package, permissions and test signature
+      - name: Build isolated shared ARM64 test APK
+        shell: bash
+        env:
+          MIAU_COUPLE_OFFICIAL: 'false'
+          MIAU_COUPLE_SHARED_TEST: 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/shared-test-build-policy.py --verify-env
+          python3 scripts/shared-test-source-evidence.py --verify qa-evidence
+          flutter build apk --release --target-platform android-arm64 --no-pub
+          python3 scripts/shared-test-source-evidence.py --verify qa-evidence
+      - name: Verify shared test package, privacy and debug signature
         shell: bash
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           mkdir -p entregas
-          cp build/app/outputs/flutter-apk/app-release.apk entregas/Miau-Couple-teste-arm64.apk
-          apk=entregas/Miau-Couple-teste-arm64.apk
+          apk=entregas/Miau-Couple-shared-teste-arm64.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee entregas/assinatura-teste.txt
+          grep -F 'CN=Android Debug' entregas/assinatura-teste.txt
+          grep -E '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' entregas/assinatura-teste.txt
           "$tools/aapt2" dump badging "$apk" > entregas/apk-info.txt
-          grep -F "package: name='br.com.miauapps.miau_couple.teste'" entregas/apk-info.txt
+          grep -F "package: name='br.com.miauapps.miau_couple.teste.shared'" entregas/apk-info.txt
+          grep -F "sdkVersion:'30'" entregas/apk-info.txt
+          grep -F "targetSdkVersion:'36'" entregas/apk-info.txt
+          grep -F "application-label:'Miau Couple (Teste compartilhado)'" entregas/apk-info.txt
           if grep -Fq 'application-debuggable' entregas/apk-info.txt; then exit 1; fi
           "$tools/aapt2" dump permissions "$apk" > entregas/permissoes.txt
-          # Inspect the merged binary manifest and the actual referenced XML
-          # resources in the APK, even if AAPT2 shortened their file paths.
-          python3 - "$tools/aapt2" "$apk" <<'PY'
-          import os
+          python3 scripts/verify-android-privacy.py --aapt2 "$tools/aapt2" --apkanalyzer "$analyzer" \
+            --apk "$apk" --package br.com.miauapps.miau_couple.teste.shared --output entregas --local-pairing --shared-test
+          python3 - "$apk" <<'PY'
           import pathlib
           import re
-          import shutil
-          import subprocess
           import sys
-          import xml.etree.ElementTree as ET
-
-          aapt2, apk = sys.argv[1:]
-          analyzer = shutil.which("apkanalyzer") or str(
-              pathlib.Path(os.environ["ANDROID_HOME"]) / "cmdline-tools/latest/bin/apkanalyzer"
-          )
-          out = pathlib.Path("entregas")
-          def require(condition, message):
-              if not condition:
-                  raise SystemExit(message)
-
-          def run(*args):
-              return subprocess.check_output(args, text=True)
-
-          manifest = run(analyzer, "manifest", "print", apk)
-          (out / "manifest.xml").write_text(manifest, encoding="utf-8")
-          root = ET.fromstring(manifest)
-          app = root.find("application")
-          ns = "{http://schemas.android.com/apk/res/android}"
-          require(app is not None, "Missing application in packaged manifest")
-          require(app.get(ns + "allowBackup") == "false", "APK does not explicitly disable backup")
-          require(app.get(ns + "usesCleartextTraffic") == "false", "APK allows cleartext")
-          require(app.get(ns + "debuggable", "false") == "false", "APK is debuggable")
-          require(not app.get(ns + "networkSecurityConfig"), "Unexpected network security override")
-          expected_permissions = {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
-                                  "android.permission.CAMERA", "android.permission.USE_BIOMETRIC"}
-          optional_permissions = {"br.com.miauapps.miau_couple.teste.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
-          permissions = {p.get(ns + "name") for p in root.findall("uses-permission")}
-          require(expected_permissions <= permissions <= expected_permissions | optional_permissions,
-                  f"Unexpected permissions: {permissions}")
-          for component in app:
-              if component.tag in {"activity", "activity-alias", "service", "receiver", "provider"}:
-                  name = component.get(ns + "name", "")
-                  require("CaptureActivity" not in name, "Unused external camera Activity")
-                  if component.get(ns + "exported") == "true":
-                      require(component.tag == "activity" and name in {
-                          ".MainActivity", "br.com.miauapps.miau_couple.MainActivity"
-                      }, f"Unexpected exported component: {name}")
-          for feature in root.findall("uses-feature"):
-              if (feature.get(ns + "name") or "").startswith("android.hardware.camera"):
-                  require(feature.get(ns + "required") == "false", "Camera must remain optional")
-
-
-          resources = run(aapt2, "dump", "resources", apk)
-          entries = {}
-          current = None
-          for line in resources.splitlines():
-              header = re.match(r"^\s*resource\s+(0x[0-9a-fA-F]+)\s+(\S+)", line)
-              if header:
-                  resource_id = int(header.group(1), 16)
-                  current = {"name": header.group(2), "paths": set(), "non_file": False}
-                  entries[resource_id] = current
-                  continue
-              if current is None:
-                  continue
-              file = re.search(r"\(file\)\s+([^\s]+)", line)
-              if file:
-                  current["paths"].add(file.group(1))
-              elif re.match(r"^\s*\([^)]*\)\s+\S", line):
-                  current["non_file"] = True
-
-          def resource_paths(attribute, expected_name):
-              ref = app.get(ns + attribute, "")
-              # apkanalyzer can print a symbolic reference or raw resource ID.
-              if ref in (f"@xml/{expected_name}", f"@br.com.miauapps.miau_couple.teste:xml/{expected_name}",
-                         f"@br.com.miauapps.miau_couple:xml/{expected_name}"):
-                  matches = [value for value in entries.values() if value["name"] == f"xml/{expected_name}"]
-              else:
-                  numeric = re.fullmatch(r"@(?:ref/)?(0x[0-9a-fA-F]+|[0-9]+)", ref)
-                  require(numeric is not None, f"Unresolved {attribute}: {ref}")
-                  raw = numeric.group(1)
-                  value = entries.get(int(raw, 16 if raw.startswith("0x") else 10))
-                  matches = [value] if value is not None and value["name"].startswith("xml/") else []
-              require(len(matches) == 1 and matches[0]["paths"] and not matches[0]["non_file"],
-                      f"Unresolved or non-file {attribute} XML")
-              return sorted(matches[0]["paths"])
-
-          def read_rule(path, filename):
-              xml = run(analyzer, "resources", "xml", "--file", "/" + path.lstrip("/"), apk)
-              (out / filename).write_text(xml, encoding="utf-8")
-              return ET.fromstring(xml)
-
-          ordinary = {"root", "file", "database", "sharedpref", "external"}
-          device = ordinary | {"device_root", "device_file", "device_database", "device_sharedpref"}
-
-          def check_exclusions(node, domains):
-              require(node is not None, "Missing backup exclusion group")
-              require(all(child.tag == "exclude" for child in node), "Unexpected backup include or rule")
-              complete = {child.get("domain") for child in node if child.get("path") == "."}
-              require(domains <= complete, "APK backup exclusion domains are incomplete")
-
-          for i, path in enumerate(resource_paths("fullBackupContent", "no_full_backup")):
-              rule = read_rule(path, f"backup-legacy-{i}.xml")
-              require(rule.tag == "full-backup-content", "Wrong legacy backup rule")
-              check_exclusions(rule, ordinary)
-          for i, path in enumerate(resource_paths("dataExtractionRules", "no_data_extraction")):
-              rule = read_rule(path, f"backup-extraction-{i}.xml")
-              require(rule.tag == "data-extraction-rules", "Wrong data extraction rule")
-              require({child.tag for child in rule} == {"cloud-backup", "device-transfer"},
-                      "Unexpected or missing data extraction group")
-              for tag in ("cloud-backup", "device-transfer"):
-                  require(len(rule.findall(tag)) == 1, f"Duplicate or missing {tag}")
-                  check_exclusions(rule.find(tag), device)
-          (out / "privacy-checks.txt").write_text(
-              "Packaged allowBackup=false; TLS LAN permission profile; cleartext=false; debug=false; legacy/cloud/device exclusions verified.\n",
-              encoding="utf-8",
-          )
+          import zipfile
+          version = re.findall(r"^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$", pathlib.Path("pubspec.yaml").read_text(), re.M)
+          if len(version) != 1:
+              raise SystemExit("Expected one version")
+          name, code = version[0]
+          badging = pathlib.Path("entregas/apk-info.txt").read_text()
+          if f"versionCode='{code}'" not in badging or f"versionName='{name}'" not in badging:
+              raise SystemExit("APK version mismatch")
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              abis = {name.split("/")[1] for name in archive.namelist()
+                      if name.startswith("lib/") and name.endswith(".so")}
+              if abis != {"arm64-v8a"}:
+                  raise SystemExit("Unexpected ABI: " + repr(abis))
+          print("Verified arm64-v8a only.")
           PY
-          (cd entregas && sha256sum Miau-Couple-teste-arm64.apk > SHA256SUMS)
+          printf '%s\n' 'Prior .teste APK debug certificate SHA256:' \
+            '7b09251a2f04b408d0809c13f372297599beb1dcc1031abe3a9308b5177278f9' \
+            'This APK uses a distinct .teste.shared application ID; no overwrite of .teste.' > entregas/isolamento.txt
+          cp -a qa-evidence entregas/source-evidence
+          (cd entregas && sha256sum Miau-Couple-shared-teste-arm64.apk > SHA256SUMS)
       - name: Retain tested APK and verification evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Miau-Couple-teste-arm64
+          name: Miau-Couple-shared-teste-arm64
           path: entregas/
           if-no-files-found: error
+          retention-days: 7
+      - name: Retain formatting evidence even on QA failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Miau-Couple-shared-source-evidence
+          path: qa-evidence/
+          if-no-files-found: warn
           retention-days: 7

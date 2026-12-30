@@ -768,3 +768,69 @@ revoke e CAS. Canal tipado e fixture Dart adicional verificam payloads
 exatos. Sem Android/Flutter SDK, execução real e 320dp ainda pendentes.
 
 QA desta etapa: 18/18 blobs Java do candidato comparados byte a byte com Git antes da única rodada local. **1.041 verificações sintéticas Java PASS** (340 + 143 + 134 + 125 + 85 + 111 + 71 + 17 + 15), 28 novas verificações de seed/canal/prova atual. Android real/Flutter não executados, gate OFF, nenhuma CI/APK.
+
+
+## Candidato de APK isolado compartilhado (sem versão oficial)
+
+O gate nativo continua OFF por padrão em todos os builds. Apenas o
+workflow Android MVP QA and isolated APK, no repositório claralimasilva/
+miau-couple e ref retomada/android-mvp, pode pedir explicitamente
+MIAU_COUPLE_SHARED_TEST=true com MIAU_COUPLE_OFFICIAL=false. Gradle e o
+preflight verificam esse ambiente; combinação oficial ou outro ref falha.
+BuildConfig controla os dois pontos Android e o transporte; o default
+Java puro continua false. Em modo de teste compartilhado os métodos
+legados do canal LAN, inclusive status, ficam bloqueados; somente kamera
+request/takeScan repassa QR local. A negociação invite/connect/confirm
+também rejeita protocolo legado nesse build. Produção OFF mantém
+exatamente o protocolo legado, e marcador compartilhado/orphan permanece
+fail closed, sem downgrade. Nenhuma alteração em Main/CI de release.
+
+O APK de teste é pacote distinto br.com.miauapps.miau_couple.teste.shared,
+label Miau Couple (Teste compartilhado), release não depurável ARM64,
+minSdk30/target36 e assinatura debug do workflow. Não substitui pacote
+.teste já instalado (certificado público anterior SHA-256 7b09251a2f04b408d0809c13f372297599beb1dcc1031abe3a9308b5177278f9,
+assinatura efêmera nova não presumida igual), nem app oficial. Cada pacote
+tem cofre/Keystore próprio. Não desinstalar nem transportar dados antigos.
+Nenhuma chave oficial, secret, servidor ou upload de dados pessoais.
+
+A única rodada de workflow usa o Flutter 3.50.2/JDK21 já pinados. Como
+SDK não está disponível localmente, o formatter oficial roda em checkout
+temporário, guarda patch e manifesto de toda a árvore rastreada + lock
+de dependências, exige só mudanças .dart em lib/test e verifica árvore
+novamente antes/depois do build. Não escreve refs. Só passa ao APK se
+format estrito, analyzer, widget/unit tests, ZIP nativo, contrato LAN e
+compilação Android passarem. Falha retém evidência de source, nunca
+publica APK. Verificação do APK real exige pacote/label/versionCode/
+versionName/SDK/ABI, assinatura debug válida, permissões LAN estritas,
+câmera opcional, nenhum componente exportado além da MainActivity,
+backup desabilitado/exclusões XML reais, cleartext=false e debug=false.
+Artefatos isolados de teste com retenção de sete dias, não release/tag.
+Workflow oficial existente byte a byte não alterado.
+
+Roteiro físico nos dois aparelhos (primeiro dados fictícios):
+1. Instalar .teste.shared lado a lado, perfil/datas reais ou exemplos
+   locais; confirmar QR/código em mesma rede, cancelar código incorreto.
+   Nenhum fallback para QR v1.
+2. Cada um autoriza categorias escolhidas uma vez, escolhe revelar
+   respostas novas e confirma nome/datas atuais explicitamente. Campos
+   pessoais opcionais/histórico antigo ficam privados. Nome do par real
+   aparece no quadro se autorizado; datas do par não sobrescrevem local.
+3. Salvar humor, novo evento/registro íntimo, pergunta, memória, plano,
+   lista e presente sem botão por evento; olhar projeções de autoria.
+   Pergunta diária sorteada estável nos dois com a mesma edição/pool;
+   uma resposta sozinha fica no cofre, as duas revelam a edição exata.
+4. Reiniciar/bloquear e abrir os dois, retomar na mesma rede conhecida;
+   editar/criar enquanto par desconectado, conferir pendências e envio
+   após autenticação. Novo QR pode ser necessário se IP/rede mudou;
+   não funciona longe via internet/servidor.
+5. Revogar categoria/política, editar/excluir item, trocar vínculo;
+   antigas pendências não ressurgem. Dados pessoais ficam preservados;
+   dados já recebidos pelo par não podem ser recolhidos. Biometria
+   automática uma vez, cancelamento manual, câmera negada/voltar.
+6. Tela 320 dp/texto 2x, teclado, calendário distingue meu registro/par,
+   eventos e atualização de conteúdo com mesma contagem após leitura
+   local (~3 s), saída/reentrada e revogação. Backup local criptografado
+   exporta pessoal, sem journal/endpoint/provenance do par.
+
+A ativação acima é apenas a preparação de candidato separado para
+revisão/autorização de um CI. Ainda sem ref, CI, APK ou publicação.

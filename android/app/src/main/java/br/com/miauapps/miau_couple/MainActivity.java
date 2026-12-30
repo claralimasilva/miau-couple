@@ -66,7 +66,7 @@ public class MainActivity extends FlutterActivity {
                         result.success(null);
                     }
                     case "save" -> {
-                        if(SharedBridge.ENABLED)lan.drainAutomatic();
+                        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)lan.drainAutomatic();
                         vault.save(call.arguments());
                         result.success(null);
                     }
@@ -86,6 +86,8 @@ public class MainActivity extends FlutterActivity {
             "br.com.miauapps.miau_couple/lan").setMethodCallHandler((call, result) -> {
             try {
                 if (!vault.isUnlocked() || !lanForeground) throw new IllegalStateException("Locked");
+                if (!SharedBridge.legacyMethodAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,call.method))
+                    throw new IllegalStateException("Legacy LAN disabled in shared test");
                 switch (call.method) {
                     case "status" -> result.success(lan.status());
                     case "invite" -> { stopScanner(); lan.invite(); result.success(null); }
@@ -113,9 +115,9 @@ public class MainActivity extends FlutterActivity {
             "br.com.miauapps.miau_couple/shared-v2").setMethodCallHandler((call, result) -> {
             try {
                 if (!call.method.equals("capabilities") &&
-                    (!SharedBridge.ENABLED || !vault.isUnlocked() || !lanForeground))
+                    (!BuildConfig.MIAU_COUPLE_SHARED_TEST || !vault.isUnlocked() || !lanForeground))
                     throw new IllegalStateException("Shared channel unavailable");
-                result.success(SharedBridge.dispatch(SharedBridge.ENABLED, call.method, call.arguments(), lan));
+                result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SHARED_TEST, call.method, call.arguments(), lan));
             } catch (Exception failure) {
                 result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
             }
@@ -206,7 +208,7 @@ public class MainActivity extends FlutterActivity {
                                 throw new IllegalStateException("Authentication unavailable");
                             }
                             String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
-                            if(SharedBridge.ENABLED)lan.maybeAutoReconnect();
+                            if(BuildConfig.MIAU_COUPLE_SHARED_TEST)lan.maybeAutoReconnect();
                             result.success(opened);
                         } catch (Exception failure) {
                             lock();

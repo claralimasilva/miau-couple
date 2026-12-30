@@ -7,7 +7,14 @@ import java.util.*;
 
 /** Typed local channel, disabled until all resource UI and Android QA are ready. */
 final class SharedBridge {
+    // Pure Java default remains OFF; Android obtains the isolated build flag.
     static final boolean ENABLED = false;
+    static boolean legacyMethodAllowed(boolean sharedTest,String method) {
+        return !sharedTest||"requestCamera".equals(method)||"takeScan".equals(method);
+    }
+    static boolean protocolAllowed(boolean sharedTest,LanPairing.Protocol protocol) {
+        return protocol==(sharedTest?LanPairing.Protocol.SHARED:LanPairing.Protocol.LEGACY);
+    }
     private static final int PAGE_LIMIT=32;
     record Connection(String phase,String message,String qr,String matrix,String code,String confirmationToken,
                       boolean sharedTransport,String pairingPhase,String epoch,String peer,boolean ready) {}

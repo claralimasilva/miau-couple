@@ -8,6 +8,20 @@ require(releaseMode == "true" || releaseMode == "false") {
     "Invalid MIAU_COUPLE_OFFICIAL; expected true or false"
 }
 val officialRelease = releaseMode == "true"
+val sharedTestMode = providers.environmentVariable("MIAU_COUPLE_SHARED_TEST").orElse("false").get()
+require(sharedTestMode == "true" || sharedTestMode == "false") {
+    "Invalid MIAU_COUPLE_SHARED_TEST; expected true or false"
+}
+val sharedTest = sharedTestMode == "true"
+if (sharedTest) {
+    require(!officialRelease &&
+        providers.environmentVariable("GITHUB_ACTIONS").orNull == "true" &&
+        providers.environmentVariable("GITHUB_REPOSITORY").orNull == "claralimasilva/miau-couple" &&
+        providers.environmentVariable("GITHUB_REF").orNull == "refs/heads/retomada/android-mvp" &&
+        providers.environmentVariable("GITHUB_WORKFLOW").orNull == "Android MVP QA and isolated APK") {
+        "Shared V2 is enabled only for the isolated test APK workflow"
+    }
+}
 
 if (officialRelease) {
     require(providers.environmentVariable("GITHUB_ACTIONS").orNull == "true" &&
@@ -23,17 +37,30 @@ android {
     buildToolsVersion = "36.0.0"
     ndkVersion = flutter.ndkVersion
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        // The test APK always has its own vault and Android Keystore UID.
-        applicationId = if (officialRelease) "br.com.miauapps.miau_couple"
-            else "br.com.miauapps.miau_couple.teste"
-        manifestPlaceholders["appLabel"] = if (officialRelease) "Miau Couple"
-            else "Miau Couple (Teste)"
+        // A separate shared-test package never overwrites the previously
+        // delivered .teste APK, whose ephemeral debug signer is unproven.
+        // Each application ID has its own encrypted vault and Keystore UID.
+        applicationId = when {
+            officialRelease -> "br.com.miauapps.miau_couple"
+            sharedTest -> "br.com.miauapps.miau_couple.teste.shared"
+            else -> "br.com.miauapps.miau_couple.teste"
+        }
+        manifestPlaceholders["appLabel"] = when {
+            officialRelease -> "Miau Couple"
+            sharedTest -> "Miau Couple (Teste compartilhado)"
+            else -> "Miau Couple (Teste)"
+        }
+        buildConfigField("boolean", "MIAU_COUPLE_SHARED_TEST", sharedTest.toString())
         minSdk = 30
         targetSdk = 36
         versionCode = flutter.versionCode
@@ -52,7 +79,7 @@ android {
 // Never permit an official application ID with a debug or profile signature.
 androidComponents {
     beforeVariants(selector().all()) { variant ->
-        if (officialRelease && variant.buildType != "release") {
+        if ((officialRelease || sharedTest) && variant.buildType != "release") {
             variant.enable = false
         }
     }
