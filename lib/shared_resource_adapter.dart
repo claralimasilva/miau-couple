@@ -189,7 +189,8 @@ class LocalResourceSharing {
 /// Peer custom questions require a distinct future accepted-catalog UI; they
 /// must not be inferred from an incoming answer or a daily ID.
 List<SharedQuestion> sharedDailyQuestions(CoupleData data, String own,
-    {Set<String> explicitlySelectedCustom = const {},List<SharedQuestion> confirmedCatalog=const []}) {
+    {RelationshipMode? mode,Set<String> explicitlySelectedCustom = const {},List<SharedQuestion> confirmedCatalog=const []}) {
+  final effectiveMode=mode??data.mode;
   final known = data.customQuestions.map((q) => q.id).toSet();
   if (!known.containsAll(explicitlySelectedCustom) ||
       known.length != data.customQuestions.length) {
@@ -198,8 +199,8 @@ List<SharedQuestion> sharedDailyQuestions(CoupleData data, String own,
   return List.unmodifiable([
     for (final q in builtInQuestions)
       if ((q.theme != 'Namoro' && q.theme != 'Casamento') ||
-          (q.theme == 'Namoro' && data.mode == RelationshipMode.dating) ||
-          (q.theme == 'Casamento' && data.mode == RelationshipMode.marriage))
+          (q.theme == 'Namoro' && effectiveMode == RelationshipMode.dating) ||
+          (q.theme == 'Casamento' && effectiveMode == RelationshipMode.marriage))
         SharedQuestion('builtin', q.id, q.text),
     for (final q in data.customQuestions)
       if (explicitlySelectedCustom.contains(q.id))

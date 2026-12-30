@@ -154,6 +154,9 @@ class _CoupleShellState extends State<CoupleShell> {
   Question? resolvedSharedDaily;
   String? resolvedDailyDay,dailyAttempt,dailyError,dailyScope;
   int? dailyPeerCount;
+  DateTime? dailyRetryAt;
+  int? agendaVersion;
+  String? agendaEpoch;
 
   CoupleData get data => widget.data;
   SharedDatesPayload? peerDates;
@@ -408,6 +411,12 @@ class _CoupleShellState extends State<CoupleShell> {
         widget.notify('Seu par enviou uma atualização.');
       }
       unawaited(refreshDaily());
+      if(next.ready&&widget.vault is AndroidVault&&
+          (agendaEpoch!=next.scope?.epoch||agendaVersion!=stamp||agenda.syncFailed)){
+        agendaEpoch=next.scope?.epoch;
+        agendaVersion=stamp;
+        unawaited(agenda.sync());
+      }
       unawaited(openNotice(next));
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
@@ -906,7 +915,7 @@ class _CoupleShellState extends State<CoupleShell> {
       'Em Nós, confira as datas do relacionamento e conecte o celular do seu par.']),
       1=>('Calendário',['Use as setas para mudar de mês ou toque em Escolher data. O coração grande marca cada mês até o primeiro aniversário e depois cada ano.',
       'Registrar dia marca um dia de intimidade. Para criar um compromisso, use Adicionar evento.',
-      if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Selecione um dia para importar um compromisso. Para copiar um evento seu para o Google, abra as opções dele.']),
+      if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Selecione um dia para importar um compromisso. Ative Sincronizar eventos do casal para atualizar a agenda escolhida quando o app estiver desbloqueado.']),
       2=>('Perguntas',['Escolha uma opção ou escreva sua resposta. Depois, salve.',
       'Em 100 perguntas, busque por tema. Para escrever a sua, toque em Criar pergunta. Veja as respostas em Meu histórico.',
       if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
@@ -1150,7 +1159,9 @@ class _CoupleShellState extends State<CoupleShell> {
     final grant=state.grants[SharedCategory.daily];
     final mode=relationshipMode;
     final key='$day/${scope?.epoch??'solo'}/${grant?.localRevision??0}/${grant?.peerRevision??0}/${mode.name}';
-    if(!explicit&&dailyAttempt==key&&dailyError!=null)return;
+    if(!explicit&&dailyAttempt==key&&dailyError!=null&&dailyPeerCount==grant?.received&&
+        dailyRetryAt?.isAfter(DateTime.now())==true)return;
+    dailyRetryAt=DateTime.now().add(const Duration(seconds:5));
     dailyReading=true;
     try {
       if(!wantsSharedDaily) {
@@ -1173,7 +1184,9 @@ class _CoupleShellState extends State<CoupleShell> {
         if(stillCurrent())setState(()=>dailyError=null);
         return;
       }
-      final pool=sharedDailyQuestions(data,state.own,confirmedCatalog:sharedCustomCatalog);
+      if(state.dailyCoordinator&&data.start==null&&state.grants[SharedCategory.dates]?.mutual==true&&
+          inheritedDates==null)return;
+      final pool=sharedDailyQuestions(data,state.own,mode:mode,confirmedCatalog:sharedCustomCatalog);
       SharedDailyPayload? assignment;
       if(state.dailyCoordinator) {
         final verified=await link.dailyPool(scope,pool);
@@ -1492,8 +1505,15 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
-  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);});
+  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);},visible:()=>mounted&&tab==1);
   List<String> celebrations(DateTime day)=>milestones(day,relationshipStart,relationshipWedding,relationshipMode);
+  String? get calendarScope {
+    if(!canShare(SharedCategory.calendar))return null;
+    final state=sharedConnection!;
+    final grant=state.grants[SharedCategory.calendar]!;
+    return '${state.scope!.epoch}/${grant.localRevision}/${grant.peerRevision}';
+  }
+
   Widget agendaPanel(String dateKey)=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     Text(agenda.name??'Agenda Google',style:Theme.of(context).textTheme.titleMedium),
     if(agenda.failed)const Text('Agenda indisponível. Confira o acesso no Android.'),
@@ -1502,6 +1522,21 @@ class _CoupleShellState extends State<CoupleShell> {
       OutlinedButton.icon(onPressed:agenda.busy?null:()=>agenda.connect(context,month),icon:const Icon(Icons.calendar_month),label:const Text('Conectar Agenda Google')),
     ]else ...[
       if(!agenda.write)const Text('Somente leitura'),
+      if(agenda.write&&calendarScope!=null)SwitchListTile(
+        contentPadding:EdgeInsets.zero,
+        title:const Text('Sincronizar eventos do casal'),
+        subtitle:const Text('Do Miau para esta agenda. Seus outros compromissos continuam privados.'),
+        value:agenda.scope==calendarScope,
+        onChanged:agenda.busy?null:(enabled)async{
+          final scope=calendarScope;
+          final id=agenda.id;
+          if(scope==null||id==null)return;
+          if(enabled&&!await confirm('Copiar os eventos compartilhados de vocês para ${agenda.name}? Quem acessa essa agenda verá títulos, datas e notas. Edições e exclusões no Miau atualizarão as cópias. Desativar mantém as cópias já feitas.'))return;
+          if(mounted&&scope==calendarScope&&id==agenda.id)await agenda.mirror(enabled,scope,month);
+        },
+      ),
+      if(agenda.syncFailed)const Text('Não foi possível atualizar o Google. Vamos tentar de novo.'),
+
       if(!agenda.events.any((e)=>e['day']==dateKey))const Text('Sem compromissos do Google neste dia.'),
       for(final row in agenda.events.where((e)=>e['day']==dateKey))
         ListTile(contentPadding:EdgeInsets.zero,title:Text(row['title']),subtitle:Text(row['time']),
@@ -1874,6 +1909,31 @@ class _CoupleShellState extends State<CoupleShell> {
       ])));
   }
 
+  List<SharedRecord> repliesTo(SharedQuestion question) {
+    final rows=peerResources[SharedCategory.answer]?.answersFor(sharedConnection,question)??<SharedRecord>[];
+    rows.sort((a,b)=>DateTime.parse((b.payload as SharedAnswerPayload).when)
+        .compareTo(DateTime.parse((a.payload as SharedAnswerPayload).when)));
+    return rows;
+  }
+
+  Widget libraryQuestion(Question q,{SharedQuestion? custom}) {
+    final author=custom?.authorScope??(builtInQuestions.contains(q)?'builtin':sharedConnection?.own);
+    final replies=!canShare(SharedCategory.answer)||author==null?const <SharedRecord>[]:
+        repliesTo(custom??SharedQuestion(author,q.id,q.text));
+    final tile=ListTile(
+      contentPadding:const EdgeInsets.symmetric(horizontal:4),
+      title:Text(q.text),subtitle:Text(custom==null?q.theme:'Personalizada compartilhada'),
+      trailing:const Icon(Icons.chevron_right),
+      onTap:()=>answer(q,sharedQuestion:custom),
+    );
+    if(replies.isEmpty)return tile;
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      tile,
+      for(final row in replies.take(1))peerAnswerCard(row),
+      if(replies.length>1)TextButton(onPressed:()=>setState(()=>history=true),child:const Text('Ver histórico de respostas')),
+    ]);
+  }
+
   Widget dailyQuestionPage() {
     final daily = activeDaily;
     if(daily==null)return page([
@@ -1889,7 +1949,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final answered = dailyAnswered(daily);
     final exactQuestion=wantsSharedDaily?resolvedSharedQuestion:null;
     final sharedReplies=exactQuestion==null?const <SharedRecord>[]:
-      peerResources[SharedCategory.answer]?.answersFor(sharedConnection,exactQuestion)??const [];
+      repliesTo(exactQuestion);
     return page([
       const Section('Perguntas a dois'),
       automaticAnswerNotice(),
@@ -2078,9 +2138,7 @@ class _CoupleShellState extends State<CoupleShell> {
                       const SizedBox(height:8),
                       const Section('Perguntas do meu par'),
                       for(final question in peerQuestions)
-                        ListTile(contentPadding:EdgeInsets.zero,title:Text(question.prompt),subtitle:const Text('Personalizada compartilhada'),
-                          trailing:const Icon(Icons.chevron_right),
-                          onTap:()=>answer(Question(question.stableId,'Personalizadas do meu par',question.prompt),sharedQuestion:question)),
+                        libraryQuestion(Question(question.stableId,'Personalizadas do meu par',question.prompt),custom:question),
                     ],
                     const SizedBox(height: 8),
                     Semantics(
@@ -2148,14 +2206,7 @@ class _CoupleShellState extends State<CoupleShell> {
                       ),
                     );
                   }
-                  final q = results[i];
-                  return ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                    title: Text(q.text),
-                    subtitle: Text(q.theme),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => answer(q),
-                  );
+                  return libraryQuestion(results[i]);
                 },
               ),
             ),

@@ -37,7 +37,34 @@ List<String> milestones(
 
 class AgendaController {
   static const channel = MethodChannel('br.com.miauapps.miau_couple/agenda');
-  AgendaController(this.repaint, this.notify);
+  AgendaController(this.repaint, this.notify,{this.visible}) {
+    channel.setMethodCallHandler((call) async {
+      if(call.method!='changed'||disposed||key==null)return;
+      loaded=null;
+      if(!busy&&visible?.call()!=false)await load(DateTime.parse(key!),force:true);
+    });
+  }
+  final bool Function()? visible;
+  int? id;
+  String? scope;
+  bool syncFailed=false;
+  Future<void> sync()async{
+    if(disposed)return;
+    try{
+      await channel.invokeMethod<void>('sync',<String,Object>{});
+      if(!disposed&&syncFailed){syncFailed=false;repaint();}
+    }on MissingPluginException{
+      return;
+    }on PlatformException{
+      if(!disposed&&!syncFailed){syncFailed=true;repaint();}
+    }
+  }
+  Future<void> mirror(bool enabled,String grant,DateTime month)=>action(()async{
+    await channel.invokeMethod<void>('mirror',{'id':id,'scope':grant,'enabled':enabled});
+    if(disposed)return;
+    syncFailed=false;
+    await load(DateTime.parse(key??dayKey(month)),force:true);
+  });
   final VoidCallback repaint;
   final ValueChanged<String> notify;
   int serial = 0;
@@ -46,6 +73,7 @@ class AgendaController {
   DateTime? loaded;
   List<Map> events = [];
   void dispose() {
+    channel.setMethodCallHandler(null);
     disposed = true;
     serial++;
     events = [];
@@ -67,6 +95,8 @@ class AgendaController {
     try {
       final map = await channel.invokeMethod<Map>('month', {'day': day});
       if (disposed || token != serial) return;
+      id=map?['id'];
+      scope=map?['scope'];
       name = map?['name'];
       write = map?['write'] == true;
       events = (map?['events'] as List? ?? []).cast<Map>();
@@ -134,6 +164,7 @@ class AgendaController {
       });
   Future<void> disconnect() => action(() async {
     await channel.invokeMethod('disconnect');
+    id=null;scope=null;syncFailed=false;
     serial++;
     events = [];
     name = null;

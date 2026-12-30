@@ -205,6 +205,10 @@ void main() {
     final d = CoupleData()..mode = RelationshipMode.marriage;
     d.customQuestions.add(Question(d.newId(), 'Personalizadas', 'Pergunta particular?'));
     final pool = sharedDailyQuestions(d, own);
+    final guest=CoupleData();
+    final inherited=sharedDailyQuestions(guest,peer,mode:d.mode);
+    expect(inherited.map((q)=>q.fields),pool.map((q)=>q.fields));
+    expect(guest.mode,RelationshipMode.dating);
     expect(pool.every((q) => q.authorScope == 'builtin'), isTrue);
     final selected = sharedDailyQuestions(d, own,
       explicitlySelectedCustom: {d.customQuestions.single.id});

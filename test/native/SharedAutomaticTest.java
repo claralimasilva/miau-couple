@@ -235,7 +235,39 @@ final class SharedAutomaticTest {
         var again=new SharedJournal.ProfileSeed(name,List.of("Nome editado"),revoked.currentProof(name,""));
         check(revoked.seedCurrentProfile(List.of(again)).profileSeeded(name),"fresh exact explicit re-seed");
     }
+    static void phones()throws Exception{
+        var a=new SharedJournal(EPOCH,OWN,PEER).pairingDefaults();
+        var b=new SharedJournal(EPOCH,PEER,OWN).pairingDefaults();
+        for(var c:b.consentFrames())a=a.accept(c);
+        for(var c:a.consentFrames())b=b.accept(c);
+        a=a.automaticAnswersOnFirstGrant();
+        b=b.automaticAnswersOnFirstGrant();
+        String prompt="Como foi?",subject=SharedJournal.answerSubject("builtin","base-1",prompt);
+        String when="2026-12-30T00:00:00.000Z",source="answer:local-1";
+        var answer=SharedJournal.Category.ANSWER;
+        a=a.reserveSource(answer,source,subject).next();
+        a=reopen(a.applyAutomatic(waitingBatch(a,SharedJournal.AutoKind.WAIT_CREATE,source,subject,List.of(prompt,"A",when))).next());
+        b=BackgroundBatch.apply(b,BackgroundBatch.encode(a,a.consentFrames().get(0))).next();
+        check(b.peerProjection().isEmpty(),"first answer remains private");
+        b=b.reserveSource(answer,source,subject).next();
+        b=b.stageNewAnswer(source,subject,List.of(prompt,"B",when),b.autoAnswerPolicy(),1,1);
+        var delivery=BackgroundBatch.apply(a,BackgroundBatch.encode(b,b.pending().get(0)));
+        a=reopen(delivery.next());
+        check(a.peerProjection().get(0).fields().get(1).equals("B"),"first phone sees B");
+        b=BackgroundBatch.apply(b,BackgroundBatch.encode(a,delivery.receipt())).next();
+        b=BackgroundBatch.apply(b,BackgroundBatch.encode(a,a.pending().get(0))).next();
+        check(b.peerProjection().get(0).fields().get(1).equals("A"),"second phone sees A");
+        var cal=SharedJournal.Category.CALENDAR;
+        var create=batch(a,SharedJournal.AutoKind.CREATE,cal,"calendar:local-2","",List.of("2026-12-31","Evento",""));
+        a=a.applyAutomatic(create).next();
+        var event=a.calendarProjection().get(0);
+        b=BackgroundBatch.apply(b,BackgroundBatch.encode(a,event)).next();
+        check(b.calendarProjection().equals(List.of(event)),"same event on both phones, answers excluded");
+        check(b.allow(cal,false).calendarProjection().isEmpty(),"revoked events excluded");
+        a=a.applyAutomatic(batch(a,SharedJournal.AutoKind.DELETE,cal,"calendar:local-2","",List.of())).next();
+        check(a.calendarProjection().isEmpty(),"removed event excluded");
+    }
     public static void main(String[] args)throws Exception{
-        crashBoundaries();privacy();waitingAtomic();currentProfileSeed();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
+        phones();crashBoundaries();privacy();waitingAtomic();currentProfileSeed();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
     }
 }

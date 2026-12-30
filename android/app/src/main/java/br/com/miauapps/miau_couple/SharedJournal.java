@@ -1073,6 +1073,16 @@ final class SharedJournal {
         throw invalid("Custom question edition unavailable");
     }
 
+    // Only published calendar rows. Never expose personal history or intimacy.
+    List<Change> calendarProjection() {
+        List<Change> result=new ArrayList<>();
+        for(var slots:List.of(sent,received))for(Slot slot:slots.values()){
+            Change c=slot.change();
+            if(c!=null&&c.category()==Category.CALENDAR&&!c.deleted()&&isCurrent(c))result.add(c);
+        }
+        return immutable(result);
+    }
+
     List<Change> peerProjection() {
         List<Change> result = new ArrayList<>();
         for (Slot slot : received.values()) {

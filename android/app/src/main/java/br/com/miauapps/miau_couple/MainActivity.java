@@ -32,6 +32,28 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private VaultStorage vault;
     private DeviceAgenda agenda;
+    private MethodChannel agendaChannel;
+    private boolean observing;
+    private final android.os.Handler agendaHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable changed=()->{
+        if(lanForeground&&vault.isUnlocked()&&agenda.selected()>=0&&agendaChannel!=null)
+            agendaChannel.invokeMethod("changed",null);
+    };
+    private final android.database.ContentObserver observer=new android.database.ContentObserver(agendaHandler){
+        @Override public void onChange(boolean self){
+            agendaHandler.removeCallbacks(changed);
+            agendaHandler.postDelayed(changed,500);
+        }
+    };
+    private void watchAgenda(boolean watch){
+        if(observing==watch)return;
+        try{
+            if(watch)getContentResolver().registerContentObserver(android.provider.CalendarContract.CONTENT_URI,true,observer);
+            else getContentResolver().unregisterContentObserver(observer);
+            observing=watch;
+        }catch(SecurityException ignored){}
+        if(!watch)agendaHandler.removeCallbacks(changed);
+    }
     private MethodChannel.Result calendarRequest;
     private boolean calendarAllowed(){
         return checkSelfPermission(Manifest.permission.READ_CALENDAR)==PackageManager.PERMISSION_GRANTED&&
@@ -142,10 +164,14 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
-        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
-            "br.com.miauapps.miau_couple/agenda").setMethodCallHandler((call,result)->{
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)agendaChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
+            "br.com.miauapps.miau_couple/agenda");
+        if(agendaChannel!=null)agendaChannel.setMethodCallHandler((call,result)->{
             if(!vault.isUnlocked()||!lanForeground){result.error("LOCKED","Bloqueado",null);return;}
-            if(call.method.equals("disconnect")){agenda.disconnect();result.success(null);return;}
+            if(call.method.equals("disconnect")){watchAgenda(false);disk.execute(()->{
+                agenda.disconnect();runOnUiThread(()->result.success(null));
+            });return;}
+            if(call.method.equals("sync")&&!agenda.enabled()){result.success(null);return;}
             if(call.method.equals("month")&&agenda.selected()<0){result.success(null);return;}
             if(call.method.equals("allow")){
                 if(calendarAllowed()){result.success(true);return;}
@@ -156,10 +182,17 @@ public class MainActivity extends FlutterActivity {
             }
             disk.execute(()->{
                 try{
-                    if(!vault.isUnlocked()||!calendarAllowed())throw new IOException();
-                    Object value=agenda.run(call.method,call.arguments());
+                    if(!vault.isUnlocked()||!lanForeground||!calendarAllowed())throw new IOException();
+                    boolean sync=call.method.equals("sync")||call.method.equals("mirror");
+                    if(sync){
+                        synchronized(lan){agenda.mirror(lan.sharedProjection(),call.arguments());}
+                    }
+                    Object value=sync?null:agenda.run(call.method,call.arguments());
                     runOnUiThread(()->{
-                        if(vault.isUnlocked()&&lanForeground)result.success(value);
+                        if(vault.isUnlocked()&&lanForeground){
+                            watchAgenda(agenda.selected()>=0);
+                            result.success(value);
+                        }
                         else result.error("LOCKED","Bloqueado",null);
                     });
                 }catch(Exception failure){runOnUiThread(()->result.error("AGENDA","Agenda indisponível",null));}
@@ -478,6 +511,7 @@ public class MainActivity extends FlutterActivity {
         lan.foreground(true);
         BackgroundService.visible(true);
         if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+            if(vault.isUnlocked()&&agenda.selected()>=0){watchAgenda(true);agendaHandler.post(changed);}
             BackgroundService.onArrival=arrival;
             getWindow().getDecorView().post(checkInbox);
         }
@@ -488,6 +522,7 @@ public class MainActivity extends FlutterActivity {
         if(BackgroundService.onArrival==arrival)BackgroundService.onArrival=null;
         getWindow().getDecorView().removeCallbacks(checkInbox);
         BackgroundService.visible(false);
+        watchAgenda(false);
         lanForeground = false;
         lan.foreground(false);
         stopScanner();
