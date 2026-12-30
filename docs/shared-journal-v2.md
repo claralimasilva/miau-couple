@@ -225,3 +225,11 @@ com conflitos e autoria, atualização diária persistente e divergência de cat
 (sem repetir), UX de reconexão local e pendência real, QA Android Keystore/AtomicFile,
 todos os testes Dart e nativos, QR físico em dois aparelhos. Só depois autorização
 explícita para ligar o flag. Nenhuma integração remota ou cobrança introduzida.
+
+Rodada focal desta etapa: compilação Java `-source 17 -target 17` no JRE 21
+(com aviso de módulos do compilador) e **712 verificações sintéticas PASS**:
+340 marker/crash, 143 TLS v1, 129 journal, 57 TLS v2, 43 bridge tipado.
+Confirmação inclui gate OFF sem acessar sessão, schema exato, scope obsoleto,
+paginação/revogação, reveal por prompt, digest canônico independente de ordem
+e rejeição de ID/pool divergente. O CI futuro usa o script nativo existente.
+Não houve compilação Android, execução Dart/Flutter ou teste físico.
