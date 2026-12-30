@@ -58,7 +58,24 @@ void main(){
   const channel=MethodChannel('test/shared-ui-v2');
   const link=SharedLink(channel:channel);
   final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  tearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+  const transport=MethodChannel('br.com.miauapps.miau_couple/background');
+  final backgroundCalls=<MethodCall>[];
+  setUp((){
+    backgroundCalls.clear();
+    messenger.setMockMethodCallHandler(transport,(call)async{
+      backgroundCalls.add(call);
+      if(call.method=='status')return 'off';
+      throw StateError('Background session requires explicit consent');
+    });
+  });
+  tearDown((){
+    messenger.setMockMethodCallHandler(channel,null);
+    messenger.setMockMethodCallHandler(transport,null);
+    for(final call in backgroundCalls){
+      expect(call.method,'status');
+      expect(call.arguments,{'epoch':epoch,'peer':peer});
+    }
+  });
 
   testWidgets('native OFF keeps the existing ordinary app and never opens v2', (tester) async {
     screen(tester,const Size(320,711),textScale:2);
@@ -73,6 +90,7 @@ void main(){
     await tester.pumpAndSettle();
     expect(find.text('Meu humor'),findsOneWidget);
     expect(calls,['capabilities']);
+    expect(backgroundCalls,isEmpty);
     expect(find.byType(SharedPairPanel),findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -92,6 +110,7 @@ void main(){
       link:link,camera:TestLan(),current:()=>true,onboarding:true,
     )));
     await tester.pumpAndSettle();
+    expect(backgroundCalls,isNotEmpty);
     final tile=find.widgetWithText(SwitchListTile,'Registros íntimos');
     await revealOnPage(tester,tile,delta:250);
     await tap(tester,tile);
