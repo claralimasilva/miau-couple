@@ -61,6 +61,10 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   Timer? poll;
   bool busy = false;
   bool reading = false;
+  bool connecting = false;
+  bool leavingScanner=false;
+  String? pairingError;
+  final scroll=ScrollController();
   String? error;
   int revision = 0;
   static const background = MethodChannel('br.com.miauapps.miau_couple/background');
@@ -157,6 +161,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   @override
   void dispose() {
     poll?.cancel();
+    scroll.dispose();
     input.dispose();
     super.dispose();
   }
@@ -186,14 +191,31 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
           if(value.matches(next))choice=value;
         } catch (_) { choice=null; }
       }
-      if (current && token == revision) setState(() {state=next;transport=session;autoAnswers=choice;profileSeed=seedState;});
+      if (current && token == revision) setState(() {
+        state=next;transport=session;autoAnswers=choice;profileSeed=seedState;
+        if(connecting){
+          if(next.phase=='confirm'||next.phase=='waiting'||next.phase=='connected'){
+            connecting=false;
+          }else if(!busy&&(next.phase=='error'||next.phase=='offline')){
+            connecting=false;
+            pairingError=next.message.isEmpty
+              ?'A conexão foi interrompida. Mantenham os dois celulares desbloqueados e gerem um novo QR.'
+              :next.message;
+          }
+        }
+      });
     } catch (_) {
       if (current && token == revision) {
         setState(() {
           state = null;
           autoAnswers=null;
           profileSeed=null;
-          error = 'Conexão indisponível. Confira se o cofre está aberto.';
+          if(connecting){
+            connecting=false;
+            pairingError='Não foi possível acompanhar a conexão. Confira se os dois celulares estão desbloqueados.';
+          }else{
+            error = 'Conexão indisponível. Confira se o cofre está aberto.';
+          }
         });
       }
     } finally {
@@ -222,6 +244,33 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     }
   }
 
+  Future<void> connectInvite(String value) async {
+    if(!current||busy||connecting)return;
+    final token=++revision;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if(scroll.hasClients)scroll.jumpTo(0);
+    setState((){
+      busy=true;
+      connecting=true;
+      pairingError=null;
+      error=null;
+    });
+    try{
+      await widget.link.connect(value.trim(),stillCurrent:()=>current&&revision==token);
+    }catch(failure){
+      if(current&&token==revision)setState((){
+        connecting=false;
+        pairingError=failure is PlatformException&&failure.code=='INVITE'&&failure.message!=null
+          ?failure.message:'Não foi possível iniciar a conexão. Gere outro QR e confira o vínculo nos dois celulares.';
+      });
+    }finally{
+      if(current&&token==revision){
+        setState(()=>busy=false);
+        await refresh();
+      }
+    }
+  }
+
   Future<void> scan() async {
     if (!current || busy) return;
     String? scanned;
@@ -235,17 +284,22 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         return;
       }
       if (!mounted||!current) return;
-      scanned = await Navigator.of(context).push<String>(MaterialPageRoute(
+      final route=MaterialPageRoute<String>(
         builder: (_) => ScanLanQr(link: widget.camera, prefix: 'miau-couple-lan-v2:'),
-      ));
+      );
+      scanned = await Navigator.of(context).push<String>(route);
+      if(scanned!=null&&current){
+        setState((){pairingError=null;error=null;leavingScanner=true;});
+        // Let the platform camera view detach before opening the Wi-Fi session.
+        await route.completed;
+      }
     } catch (_) {
       if (current) setState(() => error = 'Não foi possível ler o QR. Você pode colar o código.');
     } finally {
-      if (current) setState(() => busy = false);
+      if (current) setState(() {busy=false;leavingScanner=false;});
     }
     if (scanned != null && current) {
-      final value = scanned;
-      await run(() => widget.link.connect(value, stillCurrent: () => current));
+      await connectInvite(scanned);
     }
   }
 
@@ -507,8 +561,32 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         body:SafeArea(child:Center(child:ConstrainedBox(
           constraints:const BoxConstraints(maxWidth:540),
           child:ListView(
+            controller:scroll,
             padding:EdgeInsets.fromLTRB(20,12,20,20+MediaQuery.viewInsetsOf(context).bottom),
             children:[
+              if(pairingError!=null)...[
+                Text('Não foi possível conectar',style:Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height:12),
+                Semantics(liveRegion:true,child:Text(pairingError!)),
+                if(error!=null)Text(error!),
+                const SizedBox(height:20),
+                FilledButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Ler novo QR')),
+                const SizedBox(height:12),
+                OutlinedButton(onPressed:busy?null:()=>setState(()=>pairingError=null),child:const Text('Outras opções')),
+              ]else if(connecting||leavingScanner)...[
+                const SizedBox(height:24),
+                Text('Conectando ao outro celular',style:Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height:16),
+                const LinearProgressIndicator(),
+                const SizedBox(height:16),
+                Semantics(liveRegion:true,child:Text(displayed!=null&&displayed.phase=='starting'&&displayed.message.isNotEmpty
+                  ?displayed.message:'Convite lido. Mantenham o app aberto nos dois celulares.')),
+                const SizedBox(height:16),
+                OutlinedButton(onPressed:busy?null:(){
+                  setState(()=>connecting=false);
+                  run(()=>widget.link.cancel(stillCurrent:()=>current));
+                },child:const Text('Cancelar conexão')),
+              ]else ...[
               if(displayed?.ready!=true)const Text('Usem a mesma rede Wi-Fi para confirmar o QR.'),
               if(displayed!=null&&displayed.message.isNotEmpty) Padding(
                 padding:const EdgeInsets.only(top:12),
@@ -556,7 +634,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   TextField(controller:input,maxLength:200,enableSuggestions:false,autocorrect:false,
                     enableIMEPersonalizedLearning:false,
                     decoration:const InputDecoration(labelText:'Ou cole o código de conexão')),
-                  OutlinedButton(onPressed:busy?null:()=>run(()=>widget.link.connect(input.text.trim(),stillCurrent:()=>current)),
+                  OutlinedButton(onPressed:busy?null:()=>connectInvite(input.text),
                     child:const Text('Conectar pelo código')),
                 ],
                 if(active)const SizedBox(height:12),
@@ -584,8 +662,9 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                 if(displayed.pairingPhase=='ORPHAN')
                   const Text('Há um vínculo antigo sem identidade verificável. O aplicativo não apagará esses dados por conta própria.'),
               ],
+              ],
               const SizedBox(height:16),
-              if(widget.onboarding)
+              if(widget.onboarding&&!connecting&&!busy)
                 TextButton(onPressed:busy?null:()=>Navigator.pop(context,true),
                   child:Text(displayed?.ready==true?'Continuar':'Conectar depois')),
             ],

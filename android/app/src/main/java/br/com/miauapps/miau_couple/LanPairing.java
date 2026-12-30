@@ -15,6 +15,26 @@ final class LanPairing {
     static final String VERSION = "miau-couple-lan-v1";
     static final String SHARED_VERSION = "miau-couple-lan-v2";
 
+    // Keep platform exceptions and invitation contents out of UI and logs.
+    static String failureMessage(Exception failure,String phase){
+        String reason=String.valueOf(failure.getMessage());
+        if("connected".equals(phase))return "O vínculo foi salvo. A conexão Wi-Fi foi interrompida.";
+        if("offering".equals(phase)||"Confirmation closed".equals(reason)||"Pairing expired".equals(reason))
+            return "O convite expirou. Gere um novo QR e confirme nos dois celulares em até 2 minutos.";
+        if("Wrong Wi-Fi subnet".equals(reason)||"Wrong subnet".equals(reason))
+            return "O outro celular está fora desta rede. Conectem os dois ao mesmo Wi-Fi e gerem um novo QR.";
+        if("No private Wi-Fi IPv4".equals(reason)||"No Wi-Fi".equals(reason))
+            return "Nenhuma rede Wi-Fi local disponível. Conecte o celular ao Wi-Fi e tente novamente.";
+        if("Old pairing".equals(reason)||"Wrong epoch".equals(reason)||"Wrong peer identity".equals(reason))
+            return "Os vínculos salvos nos celulares não correspondem. Confira Conexão e privacidade nos dois aparelhos.";
+        if(failure instanceof javax.net.ssl.SSLException||failure instanceof java.security.GeneralSecurityException)
+            return "Não foi possível verificar a identidade do outro celular. Confira o vínculo e a data e hora nos dois aparelhos.";
+        if(failure instanceof java.net.SocketTimeoutException||failure instanceof java.net.ConnectException||
+           failure instanceof java.net.NoRouteToHostException)
+            return "O celular não respondeu. Mantenham o app aberto no mesmo Wi-Fi, fora da rede de convidados, e gerem outro QR.";
+        return "A conexão foi interrompida. Mantenham os dois celulares desbloqueados e gerem um novo QR.";
+    }
+
     enum Protocol {
         LEGACY(VERSION), SHARED(SHARED_VERSION);
         final String wire;

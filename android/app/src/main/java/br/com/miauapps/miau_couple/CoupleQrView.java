@@ -27,18 +27,26 @@ final class CoupleQrView implements PlatformView {
         if (!allowed) return;
         barcode = new BarcodeView(context);
         barcode.setUseTextureView(true);
+        barcode.setMarginFraction(0.02);
+        barcode.getCameraSettings().setContinuousFocusEnabled(true);
         barcode.setDecoderFactory(new DefaultDecoderFactory(Collections.singletonList(BarcodeFormat.QR_CODE)));
         root.addView(barcode, new FrameLayout.LayoutParams(-1, -1));
-        barcode.decodeSingle(new BarcodeCallback() {
+        barcode.decodeContinuous(new BarcodeCallback() {
             @Override public void barcodeResult(BarcodeResult result) {
                 if (disposed || barcode == null) return;
                 String value = result.getText();
+                if (value == null || value.length() > 200) return;
+                String prefix=BuildConfig.MIAU_COUPLE_SHARED_TEST?LanPairing.SHARED_VERSION:LanPairing.VERSION;
+                if (!value.startsWith(prefix+":")) {
+                    found.accept("");
+                    return;
+                }
                 pause();
-                if (value != null && value.length() <= 200) found.accept(value);
+                found.accept(value);
             }
             @Override public void possibleResultPoints(List<ResultPoint> points) {}
         });
-        barcode.resume();
+        root.post(()->{if(!disposed&&barcode!=null)barcode.resume();});
     }
 
     void pause() {

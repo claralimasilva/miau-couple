@@ -13,6 +13,19 @@ import 'package:miau_couple/shared_pair_panel.dart';
 
 import 'lan_ui_test.dart' show TestLan;
 import 'widget_test.dart' show TestVault,date,screen,tap;
+import 'package:miau_couple/lan_panel.dart' show LanPanelLaunch;
+
+class PairScanner extends TestLan {
+  String? value;
+  @override
+  Future<bool> requestCamera()async=>true;
+  @override
+  Future<String?> takeScan()async{
+    final next=value;
+    value=null;
+    return next;
+  }
+}
 
 const epoch='141e388e-9ccf-43d6-8016-a9039c3c2787';
 const token='a5deec40-8131-4c7e-9fb8-747eb406bd14';
@@ -168,6 +181,54 @@ void main(){
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for(final success in [true,false]){
+    testWidgets('QR v2 stays on progress until confirmation or explicit failure ($success)',(tester)async{
+      screen(tester,const Size(360,800));
+      final camera=PairScanner();
+      const qr='miau-couple-lan-v2:192.168.1.20:45678:$peer:$token';
+      final calls=<Object?>[];
+      var phase='offline';
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+        (call)async=>call.method=='create'?1:null);
+      addTearDown(()=>messenger.setMockMethodCallHandler(SystemChannels.platform_views,null));
+      messenger.setMockMethodCallHandler(channel,(call)async{
+        if(call.method=='capabilities')return capability(true);
+        if(call.method=='connection'){
+          if(phase=='confirm')return status(confirm:true);
+          return {...status(confirm:true),'phase':phase,'code':'','confirmationToken':'',
+            'message':phase=='error'?'O celular não respondeu.':''};
+        }
+        if(call.method=='connect'){calls.add(call.arguments);phase='starting';return null;}
+        throw StateError('Unexpected action ${call.method}');
+      });
+      await tester.pumpWidget(MaterialApp(home:SharedPairPanel(
+        link:link,camera:camera,current:()=>true,launch:LanPanelLaunch.scan,onboarding:true)));
+      await tester.pumpAndSettle();
+      expect(find.byType(AndroidView),findsOneWidget);
+      camera.value='unrelated';
+      await tester.pump(const Duration(milliseconds:450));
+      await tester.pump();
+      expect(calls,isEmpty);
+      camera.value=qr;
+      await tester.pump(const Duration(milliseconds:450));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds:500));
+      await tester.pump();
+      await tester.pump();
+      expect(calls,[{'qr':qr}]);
+      expect(find.text('Conectando ao outro celular'),findsOneWidget);
+      expect(find.text('Ler QR do meu par'),findsNothing);
+      phase=success?'confirm':'error';
+      await tester.pump(const Duration(seconds:1));
+      await tester.pumpAndSettle();
+      expect(find.text(success?'Os códigos são iguais?':'O celular não respondeu.'),findsOneWidget);
+      if(!success)expect(find.text('Ler novo QR'),findsOneWidget);
+      expect(find.text('Ler QR do meu par'),findsNothing);
+      expect(calls,hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('v2 confirms exact displayed token and code, not a bare click', (tester) async {
     screen(tester,const Size(320,711),textScale:2);

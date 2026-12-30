@@ -359,6 +359,10 @@ public final class LanContractTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check(LanPairing.failureMessage(new java.net.SocketTimeoutException(),"offering").contains("expirou"));
+        check(LanPairing.failureMessage(new java.net.ConnectException(),"starting").contains("não respondeu"));
+        check(LanPairing.failureMessage(new java.io.IOException("Wrong Wi-Fi subnet"),"starting").contains("mesmo Wi-Fi"));
+        check(!LanPairing.failureMessage(new java.io.IOException("private-details"),"starting").contains("private-details"));
         LanState a = LanState.EMPTY.pair(B, EPOCH);
         LanState b = LanState.EMPTY.pair(A, EPOCH);
         check(a.paired() && b.paired());

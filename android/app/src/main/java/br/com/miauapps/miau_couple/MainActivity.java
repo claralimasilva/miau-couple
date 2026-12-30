@@ -228,6 +228,8 @@ public class MainActivity extends FlutterActivity {
                     throw new IllegalStateException("Shared channel unavailable");
                 if("version".equals(call.method)){result.success(vault.sharedVersion);return;}
                 result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SHARED_TEST, call.method, call.arguments(), lan));
+            } catch (LanSession.InvalidInvite invalid) {
+                result.error("INVITE",invalid.getMessage(),null);
             } catch (Exception failure) {
                 result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
             }

@@ -475,6 +475,7 @@ class ScanLanQr extends StatefulWidget {
 
 class _ScanLanQrState extends State<ScanLanQr> {
   Timer? poll;
+  int attempt=0;
   bool reading = false;
   String? error;
 
@@ -490,13 +491,13 @@ class _ScanLanQrState extends State<ScanLanQr> {
     try {
       final value = await widget.link.takeScan();
       if (value != null && mounted) {
-        poll?.cancel();
         if (value.startsWith(widget.prefix)) {
+          poll?.cancel();
           Navigator.pop(context, value);
         } else {
           setState(
             () => error =
-                'Este QR não é um convite do $appName. Volte e tente novamente.',
+                'Use o QR de conexão da mesma versão do $appName. A câmera continua lendo.',
           );
         }
       }
@@ -504,7 +505,7 @@ class _ScanLanQrState extends State<ScanLanQr> {
       if (mounted) {
         poll?.cancel();
         setState(
-          () => error = 'A câmera foi interrompida. Volte e abra novamente.',
+          () => error = 'A câmera foi interrompida. Toque em Reiniciar câmera.',
         );
       }
     } finally {
@@ -538,7 +539,17 @@ class _ScanLanQrState extends State<ScanLanQr> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),
-          const Expanded(child: AndroidView(viewType: 'miau-couple/qr-camera')),
+          Expanded(child: AndroidView(key:ValueKey(attempt),viewType:'miau-couple/qr-camera')),
+          TextButton(onPressed:()async{
+            if(reading)return;
+            poll?.cancel();
+            try{
+              if(!await widget.link.requestCamera())throw StateError('Camera');
+              if(!mounted)return;
+              setState((){error=null;attempt++;});
+              poll=Timer.periodic(const Duration(milliseconds:400),(_)=>read());
+            }catch(_){if(mounted)setState(()=>error='Confira a permissão de câmera do Android.');}
+          },child:const Text('Reiniciar câmera')),
           Padding(
             padding: const EdgeInsets.all(12),
             child: OutlinedButton(

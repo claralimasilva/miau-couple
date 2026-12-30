@@ -361,21 +361,34 @@ final class LanSession implements SharedBridge.Session {
         connect(value, LanPairing.Protocol.SHARED);
     }
 
+    static final class InvalidInvite extends IOException {
+        InvalidInvite(String reason){super(reason);}
+    }
+
     private void connect(String value, LanPairing.Protocol expected) throws Exception {
         requireAccess();
         if(!SharedBridge.protocolAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,expected))
             throw new IOException("Wrong build protocol");
-        Invitation invitation = Invitation.parse(value);
+        Invitation invitation;
+        try{invitation=Invitation.parse(value);}
+        catch(Exception invalid){throw new InvalidInvite("Convite inválido. Gere um novo QR no outro celular.");}
         if (invitation.protocol() != expected)
-            throw new IOException("Update both apps; wrong invitation version");
+            throw new InvalidInvite("Instale a mesma versão do app nos dois celulares e gere um novo QR.");
         LanState state = vault.pairForProtocol(expected);
         if (state.paired() && !state.pin().equals(invitation.pin()))
-            throw new IllegalArgumentException("Different paired device");
+            throw new InvalidInvite("Este aparelho já está vinculado a outra instalação. Confira o vínculo nos dois celulares.");
         stop();
         activeProtocol = expected;
         long generation = serial;
         phase = "starting";
+        message = "Convite lido. Procurando o outro celular no Wi-Fi…";
         worker.execute(() -> run(generation, invitation, expected));
+    }
+
+    private synchronized void pairingProgress(long generation)throws IOException {
+        current(generation);
+        phase="starting";
+        message="Celular encontrado. Verificando a conexão segura…";
     }
 
     private void run(long generation, Invitation target, LanPairing.Protocol protocol) {
@@ -385,8 +398,9 @@ final class LanSession implements SharedBridge.Session {
         } catch (Exception failure) {
             synchronized (this) {
                 if (generation == serial && foreground && vault.isUnlocked()) {
+                    message = LanPairing.failureMessage(failure, phase);
+                    if(!phase.equals("connected"))reconnectRetry.block();
                     phase = "error";
-                    message = "Conexão encerrada. Confira o Wi-Fi, o vínculo e o código nos dois aparelhos.";
                 }
             }
         } finally {
@@ -815,11 +829,11 @@ final class LanSession implements SharedBridge.Session {
             // Schedule before checking the network so an absent Wi-Fi/subnet
             // also observes capped monotonic backoff instead of one check/sec.
             reconnectRetry.attempted(SystemClock.elapsedRealtime());
-            Wifi network=wifi();
             String host=journal.reconnectHost();
             if(!SharedReconnect.validPrivateHost(host))return;
             // Numeric IPv4 only; no service lookup, discovery, broadcast or scan.
             InetAddress destination=InetAddress.getByName(host);
+            Wifi network=wifi(destination);
             if(!network.contains(destination))return;
             stop();
             automaticSession=true;
@@ -848,7 +862,7 @@ final class LanSession implements SharedBridge.Session {
     private void runReconnect(long generation,String epoch,String own,String peer,InetAddress destination) {
         try {
             reconnectCurrent(generation,epoch,own,peer);
-            Wifi network=wifi();
+            Wifi network=wifi(destination);
             if(!network.contains(destination))throw new IOException("Reconnect subnet changed");
             LanTls.Identity identity=identity();
             if(!LanTls.fingerprint(identity.certificate()).equals(own))throw new SharedReconnect.AuthenticationFailure("Local identity changed");
@@ -1012,9 +1026,16 @@ final class LanSession implements SharedBridge.Session {
             (a == 192 && second == 168);
     }
 
-    private Wifi wifi() throws IOException {
+    private Wifi wifi() throws IOException {return wifi(null);}
+
+    // Android can expose multiple concurrent Wi-Fi networks and IPv4 addresses.
+    // Only choose a route matching the private address authenticated by the QR.
+    private Wifi wifi(InetAddress destination) throws IOException {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         if (manager == null) throw new IOException("No Wi-Fi");
+        Network primary=manager.getActiveNetwork();
+        Wifi selected=null;
+        boolean found=false;
         for (Network network : manager.getAllNetworks()) {
             NetworkCapabilities caps = manager.getNetworkCapabilities(network);
             if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
@@ -1023,10 +1044,17 @@ final class LanSession implements SharedBridge.Session {
             if (properties == null) continue;
             for (LinkAddress link : properties.getLinkAddresses()) {
                 if (link.getAddress() instanceof Inet4Address ip && privateIp(ip) &&
-                    link.getPrefixLength() >= 8 && link.getPrefixLength() <= 30)
-                    return new Wifi(network, ip, link.getPrefixLength());
+                    link.getPrefixLength() >= 8 && link.getPrefixLength() <= 30) {
+                    found=true;
+                    Wifi candidate=new Wifi(network,ip,link.getPrefixLength());
+                    if(destination!=null&&!candidate.contains(destination))continue;
+                    if(selected==null||network.equals(primary)&&!selected.network().equals(primary)||
+                        network.equals(selected.network())&&candidate.prefix()>selected.prefix())selected=candidate;
+                }
             }
         }
+        if(selected!=null)return selected;
+        if(found)throw new IOException("Wrong Wi-Fi subnet");
         throw new IOException("No private Wi-Fi IPv4");
     }
 
@@ -1076,10 +1104,9 @@ final class LanSession implements SharedBridge.Session {
                 register(generation, raw);
                 gate.claim(SystemClock.elapsedRealtime());
                 synchronized (this) {
-                    current(generation);
+                    pairingProgress(generation);
                     qr = "";
                     matrix = "";
-                    phase = "starting";
                 }
                 listener.close(); // Invitation is single use, even on rejection.
                 if (!wifi.contains(raw.getInetAddress())) throw new IOException("Wrong subnet");
@@ -1110,7 +1137,7 @@ final class LanSession implements SharedBridge.Session {
 
     private void client(long generation, Invitation target) throws Exception {
         current(generation);
-        Wifi wifi = wifi();
+        Wifi wifi = wifi(target.address());
         if (!wifi.contains(target.address())) throw new IOException("Wrong Wi-Fi subnet");
         LanState initial = state(generation, target.protocol());
         if (initial.paired() && !initial.pin().equals(target.pin()))
@@ -1119,7 +1146,9 @@ final class LanSession implements SharedBridge.Session {
         String ownPin = LanTls.fingerprint(identity.certificate());
         try (Socket raw = wifi.network().getSocketFactory().createSocket()) {
             register(generation, raw);
+            raw.bind(new InetSocketAddress(wifi.address(),0));
             raw.connect(new InetSocketAddress(target.address(), target.port()), 10000);
+            pairingProgress(generation);
             try (SSLSocket tls = LanTls.secure(raw, identity, target.pin(), false)) {
                 tls.setSoTimeout((int) INVITE_MS);
                 DataInputStream in = new DataInputStream(tls.getInputStream());
