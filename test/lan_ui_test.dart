@@ -2,7 +2,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:miau_couple/lan_link.dart';
 import 'package:miau_couple/lan_panel.dart';
 import 'package:miau_couple/main.dart';
