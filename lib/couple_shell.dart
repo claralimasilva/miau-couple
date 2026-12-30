@@ -137,6 +137,7 @@ class _CoupleShellState extends State<CoupleShell> {
   SharedMoodPayload? peerSharedMood;
   SharedCalendarProjection? peerCalendar;
   DateTime? calendarReadAt;
+  SharedAutoAnswerState? autoAnswerChoice;
   List<SharedQuestion> sharedCustomCatalog=const [];
   bool sharedCatalogVerified=false;
   SharedQuestion? resolvedSharedQuestion;
@@ -212,6 +213,16 @@ class _CoupleShellState extends State<CoupleShell> {
         setState(()=>peerCalendar=null);
         calendarReadAt=null;
       }
+      if(autoAnswerChoice!=null&&!autoAnswerChoice!.matches(next))
+        setState(()=>autoAnswerChoice=null);
+      SharedAutoAnswerState? answerChoice;
+      final answerScope=next.scope;
+      if(next.ready&&answerScope!=null&&next.grants[SharedCategory.answer]?.mutual==true) {
+        try {
+          final choice=await link.autoAnswerState(answerScope);
+          if(choice.matches(next))answerChoice=choice;
+        } catch (_) {answerChoice=null;}
+      }
       SharedMoodPayload? mood;
       var conflict=false;
       if (next.ready && next.grants[SharedCategory.mood]?.mutual==true &&
@@ -260,6 +271,7 @@ class _CoupleShellState extends State<CoupleShell> {
       setState(() {
         sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;
         sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified;
+        autoAnswerChoice=answerChoice;
         peerCalendar=tab==1&&!lanPanelOpen?calendar:null;
       });
       lanStatus.value=(phase:next.phase,message:next.message,qr:'',matrix:'',code:'',
@@ -268,7 +280,7 @@ class _CoupleShellState extends State<CoupleShell> {
       unawaited(refreshDaily());
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
-        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;});
+        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;});
         lanStatus.value=unavailableLanStatus;
       }
     } finally { if(mounted&&revision==lanRevision) lanReading=false; }
@@ -328,7 +340,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final onboarding=data.welcomeStep==WelcomeStep.connect;
     ++lanRevision;
     lanReading=false;
-    setState((){lanPanelOpen=true;peerCalendar=null;calendarReadAt=null;});
+    setState((){lanPanelOpen=true;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;});
     try {
       final skip=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>SharedPairPanel(
         link:link,camera:camera,current:()=>sharedCurrent&&lanPanelOpen,
@@ -1608,10 +1620,22 @@ class _CoupleShellState extends State<CoupleShell> {
       });
   }
 
+  SharedAutoAnswerState? get visibleAutoAnswerChoice {
+    final choice=autoAnswerChoice,state=sharedConnection;
+    return sharedEnabled&&choice!=null&&state!=null&&choice.matches(state)?choice:null;
+  }
+  Widget automaticAnswerNotice() {
+    final choice=visibleAutoAnswerChoice;
+    if(choice==null||!choice.allowed)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.symmetric(vertical:5),child:Text(choice.waiting>0
+        ?'${choice.waiting} resposta(s) aguardando seu par. O texto fica cifrado até a autorização exata.'
+        :'Novas respostas são reveladas automaticamente quando os dois responderem.'));
+  }
+
   Widget dailyQuestionPage() {
     final daily = activeDaily;
     if(daily==null)return page([
-      const Section('Perguntas a dois'),dailyPendingCard(),
+      const Section('Perguntas a dois'),automaticAnswerNotice(),dailyPendingCard(),
       TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=false;}),child:const Text('100 perguntas')),
       TextButton(onPressed:createQuestion,child:const Text('Criar pergunta')),
       TextButton(onPressed:()=>setState((){showQuestionLibrary=true;history=true;}),child:const Text('Meu histórico')),
@@ -1622,6 +1646,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final answered = dailyAnswered(daily);
     return page([
       const Section('Perguntas a dois'),
+      automaticAnswerNotice(),
       if(sharedEnabled)Text(wantsSharedDaily?'Pergunta compartilhada':'Pergunta local'),
       Text(sharedEnabled?'Respostas ficam privadas até vocês autorizarem a mesma pergunta.':'Respostas ficam neste aparelho.'),
       const SizedBox(height: 12),
@@ -1808,6 +1833,7 @@ class _CoupleShellState extends State<CoupleShell> {
                   ] else ...[
                     const SizedBox(height: 8),
                     const Text('Respostas salvas neste aparelho.'),
+                    automaticAnswerNotice(),
                     if(sharedEnabled&&data.answers.any((a)=>a.localId==null))
                       TextButton(onPressed:widget.saving?null:()=>widget.save((d)=>d.assignAnswerIds()),
                         child:const Text('Permitir selecionar respostas antigas')),
@@ -1852,9 +1878,9 @@ class _CoupleShellState extends State<CoupleShell> {
                             if(entry.localId!=null&&canShare(SharedCategory.answer)) ...[
                               Wrap(spacing:6,children:[
                                 TextButton.icon(onPressed:lanBusy?null:()=>toggleAnswerReveal(entry),
-                                  icon:const Icon(Icons.shield_outlined),label:const Text('Autorizar revelação')),
+                                  icon:const Icon(Icons.shield_outlined),label:const Text('Autorizar manualmente')),
                                 TextButton.icon(onPressed:lanBusy?null:()=>shareAnswerEntry(entry),
-                                  icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar resposta')),
+                                  icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar histórico')),
                               ]),
                             ],
                           ],
@@ -1905,10 +1931,19 @@ class _CoupleShellState extends State<CoupleShell> {
     bool currentQuestion()=>!peerOrigin||(sharedCurrent&&sharedConnection?.scope?.same(scope!)==true&&
       sharedCustomCatalog.any((row)=>row.authorScope==sharedQuestion!.authorScope&&row.stableId==q.id&&row.prompt==q.text));
     if(!currentQuestion())return;
+    final auto=visibleAutoAnswerChoice?.allowed==true;
+    final builtinQuestion=!peerOrigin&&builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text);
+    final author=peerOrigin?scope?.peer:sharedConnection?.own;
+    final autoEligible=builtinQuestion||sharedCustomCatalog.any((row)=>
+      row.authorScope==author&&row.stableId==q.id&&row.prompt==q.text);
     await edit(
       heading: 'Responder pergunta',
       initial: initial,
-      introduction: q.text,
+      introduction: auto
+        ?autoEligible
+          ?'${q.text}\n\nSua resposta só será compartilhada quando seu par também responder ou autorizar esta pergunta.'
+          :'${q.text}\n\nEsta edição ainda não está compartilhada. A resposta ficará somente neste aparelho.'
+        :q.text,
       label: 'Sua resposta',
       limit: 4000,
       action: 'Salvar resposta',

@@ -78,7 +78,82 @@ final class SharedAutomaticTest {
         check(both.applyAutomatic(a).queued()==1,"exact question reveal required");
         reject(()->both.allowReveal(q,false).allowReveal(q,true).applyAutomatic(a),"stale reveal fence");
     }
+    static SharedJournal.AutoBatch waitingBatch(SharedJournal j,SharedJournal.AutoKind kind,
+            String source,String subject,List<String> fields) {
+        return new SharedJournal.AutoBatch(UUID.randomUUID().toString(),EPOCH,OWN,PEER,List.of(
+            new SharedJournal.AutoChange(kind,SharedJournal.Category.ANSWER,source,subject,fields,
+                new SharedJournal.Fence(j.localConsent(SharedJournal.Category.ANSWER).number(),
+                    j.remoteConsent(SharedJournal.Category.ANSWER).number(),0,0),j.autoAnswerPolicy().number())));
+    }
+    static void waitingAtomic()throws Exception {
+        var c=SharedJournal.Category.ANSWER;
+        var initial=allowed(c);
+        var base=initial.selectAutoAnswers(initial.autoAnswerPolicy(),1,1,true);
+        String prompt="Pergunta nova?",subject=SharedJournal.answerSubject("builtin","q-new",prompt);
+        String when="2026-12-30T00:00:00Z",source="answer:local-1";
+        var row=new AutoSnapshot.AnswerRow("local-1","q-new",prompt,"Resposta",when,false,"","");
+        var create=waitingBatch(base,SharedJournal.AutoKind.WAIT_CREATE,source,subject,List.of(prompt,"Resposta",when));
+        AutoSnapshot.verifyAnswerChanges(create,List.of(),List.of(row));checks++;
+        var saved=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State("{\"answers\":[{}]}",create)));
+        check(saved.pending().equals(create)&&base.pending().isEmpty(),"waiting intent codec and save-before-receipt boundary");
+        var decision=AutoSnapshot.recover(base,saved.pending());
+        check(!decision.discarded()&&decision.fenceSession(),"actual Android recovery helper fences local reveal mutation");
+        var first=decision.next();
+        check(first.waitingAnswerCount()==1&&first.pending().isEmpty(),"atomic journal waiting, no payload before peer answer");
+        var recovered=reopen(first);
+        check(recovered.automaticBatchApplied(create)&&recovered.applyAutomatic(create).replay(),
+                "journal-before-snapshot-clear exact receipt replay");
+        var replayDecision=AutoSnapshot.recover(recovered,create);
+        check(replayDecision.next()==recovered&&!replayDecision.discarded()&&!replayDecision.fenceSession(),
+                "actual recovery receipt check precedes changed proof");
+        var updatedRow=new AutoSnapshot.AnswerRow("local-1","q-new",prompt,"Editada",when,false,"","");
+        var update=waitingBatch(recovered,SharedJournal.AutoKind.WAIT_UPDATE,source,subject,List.of(prompt,"Editada",when));
+        AutoSnapshot.verifyAnswerChanges(update,List.of(row),List.of(updatedRow));checks++;
+        var updated=recovered.applyAutomatic(update).next();
+        check(updated.waitingAnswerCount()==1&&updated.pending().isEmpty(),"editing waiting intent remains local");
+        var otherReveal=new SharedJournal.Reveal(EPOCH,PEER,subject,1,1,new SharedJournal.Version(1,true));
+        var promoted=reopen(updated).accept(otherReveal);
+        check(promoted.waitingAnswerCount()==0&&promoted.pending().size()==1&&
+                promoted.pending().get(0).fields().get(1).equals("Editada"),"only latest committed waiting payload promotes");
+        check(promoted.applyAutomatic(update).replay(),"update intent replay after promotion");
+        var raced=reopen(recovered).accept(otherReveal).applyAutomatic(update).next();
+        check(raced.pending().size()==1&&raced.pending().get(0).fields().get(1).equals("Editada"),
+                "peer reveal between update preparation and commit updates exact promoted ID");
+        var delete=waitingBatch(recovered,SharedJournal.AutoKind.WAIT_DELETE,source,subject,List.of());
+        AutoSnapshot.verifyAnswerChanges(delete,List.of(row),List.of());checks++;
+        var deleted=recovered.applyAutomatic(delete).next().accept(otherReveal);
+        check(deleted.waitingAnswerCount()==0&&deleted.pending().isEmpty(),"deleted waiting response never promotes");
+        var paused=base.selectAutoAnswers(base.autoAnswerPolicy(),1,1,false);
+        check(!paused.automaticProofCurrent(create.changes().get(0)),"policy fence prevents recovery across pause");
+        check(AutoSnapshot.recover(paused,create).discarded()&&AutoSnapshot.recover(paused,create).next()==paused,
+                "actual recovery drops stale policy without touching journal");
+        reject(()->paused.applyAutomatic(create),"stale waiting create cannot apply");
+        var revoked=first.selectAutoAnswers(first.autoAnswerPolicy(),1,1,false);
+        check(revoked.applyAutomatic(create).replay()&&revoked.waitingAnswerCount()==0,
+                "old durable receipt after revoke never resurrects");
+        check(AutoSnapshot.recover(revoked,create).next()==revoked&&!AutoSnapshot.recover(revoked,create).discarded(),
+                "receipt after revoke clears local intent without resurrecting data");
+        var otherEpoch=new SharedJournal("341e388e-9ccf-43d6-8016-a9039c3c2787",OWN,PEER);
+        check(AutoSnapshot.recover(otherEpoch,create).discarded(),"other epoch recovery cannot adopt pending private answer");
+        var bad=new SharedJournal.AutoBatch(create.id(),EPOCH,OWN,PEER,List.of(
+                new SharedJournal.AutoChange(SharedJournal.AutoKind.WAIT_CREATE,c,source,subject,
+                        List.of(prompt,"Outra resposta",when),new SharedJournal.Fence(1,1,0,0),1)));
+        reject(()->recovered.automaticBatchApplied(bad),"conflicting waiting receipt ID");
+        reject(()->AutoSnapshot.verifyAnswerChanges(create,List.of(row),List.of(row)),
+                "existing previously unrecognized source never CREATE");
+        var legacy=new AutoSnapshot.AnswerRow("","q-new",prompt,"Resposta",when,false,"","");
+        reject(()->AutoSnapshot.verifyAnswerChanges(create,List.of(legacy),List.of(row)),
+                "legacy ID assignment is not new history");
+        var peerRow=new AutoSnapshot.AnswerRow("local-1","q-new",prompt,"Resposta",when,true,
+                PEER,"341e388e-9ccf-43d6-8016-a9039c3c2787");
+        reject(()->AutoSnapshot.verifyAnswerChanges(create,List.of(),List.of(peerRow)),"peer old-epoch provenance invalid");
+        reject(()->AutoSnapshot.verifyAnswerChanges(update,List.of(),List.of(updatedRow)),"unproven historical update");
+        reject(()->AutoSnapshot.verifyAnswerChanges(delete,List.of(row),List.of(row)),"projected disappearance not local deletion");
+        reject(()->AutoSnapshot.verifyAnswerChanges(create,List.of(),List.of(row,row)),"duplicate local answer identity");
+        reject(()->new SharedJournal.AutoChange(SharedJournal.AutoKind.WAIT_CREATE,c,source,subject,
+                List.of(prompt,"Resposta",when),new SharedJournal.Fence(1,1,1,1),1),"waiting payload cannot use reveal proof");
+    }
     public static void main(String[] args)throws Exception{
-        crashBoundaries();privacy();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
+        crashBoundaries();privacy();waitingAtomic();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
     }
 }

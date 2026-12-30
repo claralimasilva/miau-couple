@@ -42,6 +42,14 @@ final class SharedBridgeTest {
         public void allowSharedCategories(String epoch,String remote,Map<SharedJournal.Category,SharedJournal.GrantSelection> values) throws Exception {
             bound(epoch,remote);own=own.allowSelection(values);mutations++;
         }
+        public void selectAutoAnswers(String epoch,String remote,SharedJournal.Version expected,long ownConsent,long peerConsent,boolean enabled)throws Exception {
+            bound(epoch,remote);own=own.selectAutoAnswers(expected,ownConsent,peerConsent,enabled);mutations++;
+        }
+        public Map<String,Object> saveAutomatic(String expected,String personal,SharedJournal.AutoBatch batch)throws Exception {
+            bound(batch.epoch(),batch.peer());
+            own=own.applyAutomatic(batch).next();mutations++;
+            return Map.of("saved",true,"pendingIntent",false);
+        }
         public void allowSharedAnswer(String epoch,String remote,String author,String id,String prompt,boolean enabled,long localConsent,long peerConsent,long localRevision,long peerRevision) throws Exception {
             bound(epoch,remote);own=own.allowRevealSelection(SharedJournal.answerSubject(author,id,prompt),enabled,localConsent,peerConsent,localRevision,peerRevision);mutations++;
         }
@@ -205,8 +213,44 @@ final class SharedBridgeTest {
                 "pool",List.of(q2,q1))));
         check(again.equals(daily),"no reroll");
     }
+    static void waitingPolicyRoute()throws Exception {
+        var f=new Fixture();
+        var c=SharedJournal.Category.ANSWER;
+        var off=map(call(f,"autoAnswerState",args()));
+        check(off.equals(Map.of("allowed",false,"revision",0L,"localConsent",0L,"peerConsent",0L,"waiting",0)),
+                "automatic answer preference defaults private");
+        reject(()->call(f,"selectAutoAnswers",args("expectedAllowed",false,"expectedRevision",0,
+                "localConsent",0,"peerConsent",0,"enabled",true)),"mutual category required");
+        f.mutually(c);
+        var grant=map(call(f,"autoAnswerState",args()));
+        call(f,"selectAutoAnswers",args("expectedAllowed",false,"expectedRevision",grant.get("revision"),
+                "localConsent",grant.get("localConsent"),"peerConsent",grant.get("peerConsent"),"enabled",true));
+        var enabled=map(call(f,"autoAnswerState",args()));
+        check(Boolean.TRUE.equals(enabled.get("allowed")),"explicit policy route enabled");
+        reject(()->call(f,"selectAutoAnswers",args("expectedAllowed",false,"expectedRevision",grant.get("revision"),
+                "localConsent",grant.get("localConsent"),"peerConsent",grant.get("peerConsent"),"enabled",false)),"stale policy route CAS");
+        String prompt="Pergunta nova do fixture?",source="answer:local-1";
+        var q=Map.of("authorScope","builtin","questionId","waiting-route","prompt",prompt);
+        var qArgs=args("source",source,"authorScope","builtin","questionId","waiting-route","prompt",prompt);
+        check(Boolean.TRUE.equals(map(call(f,"newAnswerEligible",qArgs)).get("eligible")),"typed eligibility");
+        var item=Map.of("kind","WAIT_CREATE","category","ANSWER","source",source,"question",q,
+                "payload",Map.of("prompt",prompt,"response","Resposta local","when","2026-12-30T00:00:00Z"),
+                "proof",Map.of("localConsent",enabled.get("localConsent"),"peerConsent",enabled.get("peerConsent"),
+                        "localReveal",0,"peerReveal",0),"waitingPolicy",enabled.get("revision"));
+        call(f,"saveAutomatic",args("own",OWN,"batchId",UUID.randomUUID().toString(),"expected","{}","personal","{}","changes",List.of(item)));
+        check(f.own.waitingAnswerCount()==1&&f.own.pending().isEmpty(),"typed automatic waiting payload not queued");
+        check(Boolean.TRUE.equals(map(call(f,"waitingAnswerSource",qArgs)).get("waiting")),"source-specific waiting query");
+        Map<String,Object> missing=new HashMap<>(item);missing.remove("waitingPolicy");
+        reject(()->call(f,"saveAutomatic",args("own",OWN,"batchId",UUID.randomUUID().toString(),"expected","{}","personal","{}","changes",List.of(missing))),"exact waiting policy field required");
+        reject(()->SharedBridge.dispatch(false,"selectAutoAnswers",args("expectedAllowed",true,"expectedRevision",enabled.get("revision"),
+                "localConsent",enabled.get("localConsent"),"peerConsent",enabled.get("peerConsent"),"enabled",false),f),"gate denies policy route");
+        call(f,"selectAutoAnswers",args("expectedAllowed",true,"expectedRevision",enabled.get("revision"),
+                "localConsent",enabled.get("localConsent"),"peerConsent",enabled.get("peerConsent"),"enabled",false));
+        check(f.own.waitingAnswerCount()==0&&!f.own.autoAnswerPolicy().allowed(),"typed pause retires wait");
+        check(Boolean.FALSE.equals(map(call(f,"waitingAnswerSource",qArgs)).get("waiting")),"paused query contains no waiting payload");
+    }
     public static void main(String[] args) throws Exception {
-        gate();recordsAndScope();answersAndDaily();
+        gate();recordsAndScope();answersAndDaily();waitingPolicyRoute();
         System.out.println("Typed shared bridge synthetic checks: "+checks+" passed");
     }
 }

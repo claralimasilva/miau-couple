@@ -14,6 +14,8 @@ final class SharedBridge {
     interface Session {
         default void pauseReconnect(String epoch,String peer,boolean expected,boolean paused)throws Exception {throw new IOException("Reconnect preference unavailable");}
         default Map<String,Object> saveAutomatic(String expected,String personal,SharedJournal.AutoBatch batch) throws Exception {throw new IOException("Automatic save unavailable");}
+        default void selectAutoAnswers(String epoch,String peer,SharedJournal.Version expected,
+                long ownConsent,long peerConsent,boolean enabled)throws Exception {throw new IOException("Automatic answer preference unavailable");}
         Connection sharedConnection() throws Exception;
         SharedJournal sharedProjection() throws Exception;
         void inviteShared() throws Exception;
@@ -44,8 +46,12 @@ final class SharedBridge {
                     throw invalid("Automatic change count");
                 List<SharedJournal.AutoChange> changes=new ArrayList<>();
                 for(Object raw:items) {
-                    var item=exact(raw,"kind","category","source","question","payload","proof");
-                    var kind=SharedJournal.AutoKind.valueOf(text(item,"kind",8));
+                    if(!(raw instanceof Map<?,?> preview)||!(preview.get("kind") instanceof String kindText)||kindText.length()>16)
+                        throw invalid("Automatic change kind");
+                    var kind=SharedJournal.AutoKind.valueOf(kindText);
+                    var item=kind.waiting()
+                            ?exact(raw,"kind","category","source","question","payload","proof","waitingPolicy")
+                            :exact(raw,"kind","category","source","question","payload","proof");
                     var category=category(text(item,"category",16));
                     String subject="";
                     List<String> fields;
@@ -53,7 +59,7 @@ final class SharedBridge {
                         var q=exact(item.get("question"),"authorScope","questionId","prompt");
                         String prompt=text(q,"prompt",1600);
                         subject=SharedJournal.answerSubject(text(q,"authorScope",64),text(q,"questionId",160),prompt);
-                        if(kind==SharedJournal.AutoKind.DELETE) {exact(item.get("payload"));fields=List.of();}
+                        if(kind.deleting()) {exact(item.get("payload"));fields=List.of();}
                         else {
                             var p=exact(item.get("payload"),"prompt","response","when");
                             if(!prompt.equals(text(p,"prompt",1600)))throw invalid("Automatic answer prompt changed");
@@ -61,10 +67,11 @@ final class SharedBridge {
                         }
                     } else {
                         exact(item.get("question"));
-                        if(kind==SharedJournal.AutoKind.DELETE){exact(item.get("payload"));fields=List.of();}
+                        if(kind.deleting()){exact(item.get("payload"));fields=List.of();}
                         else fields=typedFields(category,item.get("payload"));
                     }
-                    changes.add(new SharedJournal.AutoChange(kind,category,text(item,"source",160),subject,fields,proof(item.get("proof"),false)));
+                    changes.add(new SharedJournal.AutoChange(kind,category,text(item,"source",160),subject,fields,
+                            proof(item.get("proof"),false),kind.waiting()?revision(item,"waitingPolicy"):0));
                 }
                 var batch=new SharedJournal.AutoBatch(uuid(text(m,"batchId",36)),scope.epoch(),own,scope.peer(),changes);
                 return session.saveAutomatic(text(m,"expected",AutoSnapshot.MAX_BYTES),text(m,"personal",AutoSnapshot.MAX_BYTES),batch);
@@ -94,6 +101,30 @@ final class SharedBridge {
                             revision(value,"localRevision"),revision(value,"peerRevision")));
                 }
                 session.allowSharedCategories(scope.epoch(),scope.peer(),selection); return null;
+            }
+            case "autoAnswerState" -> {
+                var scope=bound(session,exact(arguments,"epoch","peer"));
+                var j=scope.journal();var choice=j.autoAnswerPolicy();
+                return Map.of("allowed",choice.allowed(),"revision",choice.number(),
+                        "localConsent",j.localConsent(SharedJournal.Category.ANSWER).number(),
+                        "peerConsent",j.remoteConsent(SharedJournal.Category.ANSWER).number(),
+                        "waiting",j.waitingAnswerCount());
+            }
+            case "selectAutoAnswers" -> {
+                var m=exact(arguments,"epoch","peer","expectedAllowed","expectedRevision","localConsent","peerConsent","enabled");
+                var scope=bound(session,m);
+                session.selectAutoAnswers(scope.epoch(),scope.peer(),
+                        new SharedJournal.Version(revision(m,"expectedRevision"),bool(m,"expectedAllowed")),
+                        revision(m,"localConsent"),revision(m,"peerConsent"),bool(m,"enabled"));
+                return null;
+            }
+            case "waitingAnswerSource", "newAnswerEligible" -> {
+                var m=exact(arguments,"epoch","peer","source","authorScope","questionId","prompt");
+                var scope=bound(session,m);var j=scope.journal();
+                String q=SharedJournal.answerSubject(text(m,"authorScope",64),text(m,"questionId",160),text(m,"prompt",1600));
+                String source=text(m,"source",160);
+                return method.equals("waitingAnswerSource")?Map.of("waiting",j.waitingSource(source,q)):
+                        Map.of("eligible",j.newAnswerEligible(source,q));
             }
             case "answerGrant" -> {
                 var m=exact(arguments,"epoch","peer","authorScope","questionId","prompt");var scope=bound(session,m);

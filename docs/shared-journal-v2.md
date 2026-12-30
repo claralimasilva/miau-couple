@@ -659,3 +659,54 @@ integração e o cancelamento atômico estiverem completos. Nenhuma mudança
 de gate/build/produção. Fixtures novas de TLS real foram preparadas para
 um lado, ambos, restart cifrado, editar, apagar antes da outra resposta,
 pausar, revogar categoria, CAS antigo e retirar edição custom. O executor recuperou a conexão. A rodada única local compilou o conjunto Java puro e executou **968 verificações sintéticas PASS** (340 + 143 + 134 + 125 + 63 + 111 + 20 + 17 + 15), incluindo 34 novas verificações no TLS real com journal cifrado. Dart/Android ainda não executados (SDK ausente); gate OFF e nenhuma CI/APK.
+
+
+## Etapa candidata: adapter atômico e escolha real de respostas novas
+
+A preferência de revelar respostas novas é uma opção separada na tela
+Conectar meu par depois de consentimento ANSWER bilateral. Cada pessoa
+confirma uma vez; política OFF por padrão. A tela mostra quantas respostas
+aguardam o par, sem expor o texto. Autorizar todas as categorias não marca
+automaticamente esta escolha. A interface de resposta explica quando
+uma edição custom ainda não foi confirmada e ficará local. Botões manuais
+continuam para autorização/histórico explícito. Nenhum novo formulário de
+edição/exclusão de respostas foi inventado.
+
+O diff real do save compara identidade local antes/depois independentemente
+do catálogo atual: ID anterior não vira CREATE por reconhecimento tardio,
+atribuição de ID legado/reordenação não compartilha histórico, desaparecer
+da projeção não é exclusão local, mudança de autor/prompt não é edição da
+mesma resposta. Antes de escrever o AtomicFile pessoal, LanSession parseia
+somente os registros de respostas necessários das duas versões já
+autenticadas e AutoSnapshot.verifyAnswerChanges comprova criação/edição/
+remoção, ID estável e q2 exato (inclui proveniência peer/epoch); rejeita
+duplicatas, histórico e migração ambígua. Não lê ou transmite perfil inteiro.
+
+Novos tipos locais WAIT_CREATE/WAIT_UPDATE/WAIT_DELETE no AutoBatch
+(MCV2 mantém compatibilidade dos tipos antigos) levam a política local
+e as duas revisões ANSWER, sem prova de reveal falsa. SharedBridge aceita
+somente chaves/tipos exatos, consulta elegibilidade e waiting por fonte
+no vínculo. SharedLink prepara a espera somente para criação nova elegível
+ou fonte que já aguarda; revalida política antes de chamar o save existente.
+Se a resposta foi promovida entre preparação e aplicação, UPDATE/DELETE
+age no mesmo ID/fence atual, nunca reclassifica histórico como criação.
+
+A prova atômica de recuperação AutoSnapshot.recover é código puro usado
+pelo LanSession: recibo e digest exatos antes de checar o fence que a própria
+espera pode ter modificado, rejeição de época/prova aposentada, promoção
+e recibo no mesmo journal cifrado, remoção da intenção pessoal somente
+após persistência. Mudança de reveal pela espera/remoção fecha o socket
+e invalida a geração antes do commit; leitura de sessão verifica geração
+novamente depois de drenar. Preferência local tem CAS de política e das
+duas revisões ANSWER, revoga as autorizações automáticas sem cancelar uma
+permissão manual independente. A ativação geral permanece OFF, sem novo
+servidor, nuvem, backup de transportes, permissão ou assinatura.
+
+Fixtures novas: AutoSnapshot real de espera, recuperação antes/depois
+do recibo, prova de novo ID, atualização enquanto aguarda/promovida,
+remoção, privacidade após revoke e outra época, codec e campos estritos.
+Mocks JVM do canal nativo verificam seleção, CAS, gate, elegibilidade,
+waiting e saveAutomatic; fixture Dart verifica diff e preflight real
+de WAIT, política revogada/legado, sem proof inventado. Android AtomicFile,
+Keystore, MainActivity e execução Flutter ainda não testados neste
+ambiente; a rodada Java desta etapa será indicada separadamente. 

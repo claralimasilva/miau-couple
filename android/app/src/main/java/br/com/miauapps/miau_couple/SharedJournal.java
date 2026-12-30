@@ -698,7 +698,12 @@ final class SharedJournal {
         return next;
     }
 
-    enum AutoKind { CREATE, UPDATE, DELETE }
+    enum AutoKind {
+        CREATE, UPDATE, DELETE, WAIT_CREATE, WAIT_UPDATE, WAIT_DELETE;
+        boolean waiting() {return this==WAIT_CREATE||this==WAIT_UPDATE||this==WAIT_DELETE;}
+        boolean deleting() {return this==DELETE||this==WAIT_DELETE;}
+        boolean creating() {return this==CREATE||this==WAIT_CREATE;}
+    }
 
     /** A single typed local mutation, never the personal snapshot.
      * A CREATE is permitted only for a record newly created after bilateral
@@ -707,15 +712,21 @@ final class SharedJournal {
      * the exact source was already shared under the current fence.
      */
     record AutoChange(AutoKind kind, Category category, String source, String subject,
-                      List<String> fields, Fence proof) {
+                      List<String> fields, Fence proof,long waitingPolicy) {
+        AutoChange(AutoKind kind,Category category,String source,String subject,List<String> fields,Fence proof) {
+            this(kind,category,source,subject,fields,proof,0);
+        }
         AutoChange {
             Objects.requireNonNull(kind); Objects.requireNonNull(category);
             if (category==Category.DAILY) throw invalid("Daily has its own coordinator");
             if (!source.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Local source identity");
             fields=immutable(fields);
-            validatePayload(category,subject,kind==AutoKind.DELETE,fields);
+            validatePayload(category,subject,kind.deleting(),fields);
             Objects.requireNonNull(proof);
-            if ((category==Category.ANSWER)!=(proof.senderReveal()>0))
+            if(kind.waiting()) {
+                if(category!=Category.ANSWER||waitingPolicy<=0||proof.senderReveal()!=0||proof.receiverReveal()!=0)
+                    throw invalid("Waiting answer policy fence");
+            } else if (waitingPolicy!=0||(category==Category.ANSWER)!=(proof.senderReveal()>0))
                 throw invalid("Answer reveal fence");
         }
     }
@@ -737,15 +748,48 @@ final class SharedJournal {
      * journal write. Replaying a snapshot intent after lost ACK never
      * resurrects a retired source or advances its revision.
      */
-    AutoApplied applyAutomatic(AutoBatch batch) {
+    boolean automaticBatchApplied(AutoBatch batch) {
         if(!epoch.equals(batch.epoch())||!own.equals(batch.own())||!peer.equals(batch.peer()))
             throw invalid("Automatic batch scope changed");
-        String fingerprint=autoDigest(batch);
         String seen=autoReceipts.get(batch.id());
-        if(seen!=null) {
-            if(!seen.equals(fingerprint))throw invalid("Conflicting automatic replay");
-            return new AutoApplied(this,0,0,true);
-        }
+        if(seen==null)return false;
+        if(!seen.equals(autoDigest(batch)))throw invalid("Conflicting automatic replay");
+        return true;
+    }
+    boolean automaticProofCurrent(AutoChange c) {
+        try {
+            if(c.kind().waiting()) {
+                requireAnswerScope(c.subject());
+                if(!c.kind().deleting())requireCurrentCustom(c.subject(),false);
+                return autoAnswerPolicy.equals(new Version(c.waitingPolicy(),true))&&
+                        mutuallyAllowed(Category.ANSWER)&&
+                        localConsent(Category.ANSWER).number()==c.proof().senderConsent()&&
+                        remoteConsent(Category.ANSWER).number()==c.proof().receiverConsent();
+            }
+            return currentProof(c.category(),c.subject()).equals(c.proof());
+        } catch(IllegalArgumentException denied){return false;}
+    }
+    boolean newAnswerEligible(String source,String subject) {
+        try {
+            requireAnswerScope(subject);requireCurrentCustom(subject,false);
+            if(!autoAnswerPolicy.allowed()||!mutuallyAllowed(Category.ANSWER)||
+                    !source.matches("answer:[A-Za-z0-9._:-]{1,153}"))return false;
+            SourceBinding b=sourceBinding(Category.ANSWER,source);
+            if(b!=null&&(!b.subject().equals(subject)||sent.containsKey(b.id())))return false;
+            return sourceBindings.values().stream().noneMatch(old->old.category()==Category.ANSWER&&
+                    old.source().equals(source)&&old.retired());
+        } catch(IllegalArgumentException denied){return false;}
+    }
+    boolean waitingSource(String source,String subject) {
+        requireAnswerScope(subject);
+        WaitingAnswer w=waitingAnswers.get(source);
+        if(w==null)return false;
+        if(!w.subject().equals(subject)||!waitingCurrent(w))throw invalid("Waiting source changed");
+        return true;
+    }
+    AutoApplied applyAutomatic(AutoBatch batch) {
+        if(automaticBatchApplied(batch))return new AutoApplied(this,0,0,true);
+        String fingerprint=autoDigest(batch);
         if(autoReceipts.size()>=MAX_AUTO_RECEIPTS)throw invalid("Automatic receipt limit");
         SharedJournal next=this;
         int queued=0,privateCount=0;
@@ -753,12 +797,37 @@ final class SharedJournal {
             // Recheck the exact bilateral category and reveal at application,
             // not merely the previous UI state. A revoked/regranted change
             // cannot reappear in the next epoch or consent generation.
-            Fence current=next.fence(c.category(),c.subject());
-            if(!current.equals(c.proof()))throw invalid("Automatic authorization changed");
+            if(!next.automaticProofCurrent(c))throw invalid("Automatic authorization changed");
             SourceBinding b=next.lookupSource(c.category(),c.source(),c.subject());
             Slot slot=b==null?null:next.sent.get(b.id());
             boolean published=slot!=null&&slot.change()!=null&&!slot.change().deleted()
                     &&next.isCurrent(slot.change());
+            if(c.kind().waiting()) {
+                Version policy=new Version(c.waitingPolicy(),true);
+                if(c.kind()==AutoKind.WAIT_CREATE) {
+                    next=next.stageNewAnswer(c.source(),c.subject(),c.fields(),policy,
+                            c.proof().senderConsent(),c.proof().receiverConsent());
+                    SourceBinding created=next.lookupSource(Category.ANSWER,c.source(),c.subject());
+                    if(created!=null&&next.sent.containsKey(created.id()))queued++;
+                } else if(c.kind()==AutoKind.WAIT_UPDATE) {
+                    if(next.waitingSource(c.source(),c.subject())) {
+                        next=next.editWaitingAnswer(c.source(),c.subject(),c.fields(),policy,
+                                c.proof().senderConsent(),c.proof().receiverConsent());
+                    } else if(published) {
+                        // Peer revealed between preflight and commit; update the
+                        // already-promoted exact source, never create history.
+                        Fence proof=next.fence(Category.ANSWER,c.subject());
+                        SharedJournal proposed=next.shareSource(b.id(),Category.ANSWER,c.source(),c.subject(),c.fields(),proof);
+                        if(proposed!=next)queued++;
+                        next=proposed;
+                    } else privateCount++;
+                } else if(b!=null) {
+                    Fence proof=published?next.fence(Category.ANSWER,c.subject()):null;
+                    next=next.retireSource(b.id(),Category.ANSWER,c.source(),c.subject(),proof);
+                    if(published)queued++;else privateCount++;
+                } else privateCount++;
+                continue;
+            }
             if(c.kind()==AutoKind.CREATE) {
                 if(published)throw invalid("Automatic creation already shared");
                 // Retired watermark or earlier private reservation is not
@@ -796,6 +865,7 @@ final class SharedJournal {
             for(AutoChange c:batch.changes()) {
                 writeString(out,c.kind().name());writeCategory(out,c.category());
                 writeString(out,c.source());writeString(out,c.subject());writeFence(out,c.proof());
+                if(c.kind().waiting())out.writeLong(c.waitingPolicy());
                 out.writeInt(c.fields().size());
                 for(String field:c.fields())writeString(out,field);
                 if(bytes.size()>MAX_STATE_BYTES)throw invalid("Automatic batch byte limit");

@@ -42,6 +42,84 @@ final class AutoSnapshot {
             } finally {Arrays.fill(personal,(byte)0);Arrays.fill(pending,(byte)0);}
         } catch(IllegalArgumentException e){throw new IOException("Invalid snapshot envelope",e);}
     }
+    /** Pure recovery decision used by the Android AtomicFile adapter.
+     * Receipt replay is checked before current fences; an already committed
+     * waiting intent may have changed its own reveal revision. */
+    record Recovery(SharedJournal next,boolean discarded,boolean fenceSession) {}
+    static boolean changesAnswerFence(SharedJournal.AutoBatch batch) {
+        return batch.changes().stream().anyMatch(item->item.kind().waiting()||
+                (item.category()==SharedJournal.Category.ANSWER&&item.kind().deleting()));
+    }
+    static Recovery recover(SharedJournal journal,SharedJournal.AutoBatch batch) {
+        boolean same=journal.epoch().equals(batch.epoch())&&journal.own().equals(batch.own())&&journal.peer().equals(batch.peer());
+        if(!same)return new Recovery(journal,true,false);
+        if(journal.automaticBatchApplied(batch))return new Recovery(journal,false,false);
+        for(var item:batch.changes())if(!journal.automaticProofCurrent(item))
+            return new Recovery(journal,true,false);
+        SharedJournal next=journal.applyAutomatic(batch).next();
+        return new Recovery(next,false,next!=journal&&changesAnswerFence(batch));
+    }
+
+    /** Answer-only local snapshot evidence. Android parses its already
+     * authenticated JSON into these rows; no profile/history goes to LAN.
+     * IDs from unselected/unrecognized answers are still historical. */
+    record AnswerRow(String localId,String questionId,String prompt,String response,String when,
+                     boolean peerQuestion,String questionPeer,String questionEpoch) {
+        AnswerRow {
+            Objects.requireNonNull(localId);Objects.requireNonNull(questionId);Objects.requireNonNull(prompt);
+            Objects.requireNonNull(response);Objects.requireNonNull(when);
+            Objects.requireNonNull(questionPeer);Objects.requireNonNull(questionEpoch);
+            if(!localId.isEmpty()&&!localId.matches("local-[0-9]+"))
+                throw new IllegalArgumentException("Invalid local answer ID");
+        }
+        boolean sameWithoutId(AnswerRow other) {
+            return questionId.equals(other.questionId)&&prompt.equals(other.prompt)&&
+                    response.equals(other.response)&&when.equals(other.when)&&peerQuestion==other.peerQuestion&&
+                    questionPeer.equals(other.questionPeer)&&questionEpoch.equals(other.questionEpoch);
+        }
+        boolean exactQuestion(SharedJournal.AutoBatch batch,String subject) {
+            if(peerQuestion) {
+                return questionPeer.equals(batch.peer())&&questionEpoch.equals(batch.epoch())&&
+                        subject.equals(SharedJournal.answerSubject(batch.peer(),questionId,prompt));
+            }
+            if(!questionPeer.isEmpty()||!questionEpoch.isEmpty())return false;
+            return subject.equals(SharedJournal.answerSubject("builtin",questionId,prompt))||
+                    subject.equals(SharedJournal.answerSubject(batch.own(),questionId,prompt));
+        }
+        boolean exactFields(List<String> fields) {
+            return fields.equals(List.of(prompt,response,when));
+        }
+    }
+    private static Map<String,AnswerRow> indexAnswers(List<AnswerRow> rows) {
+        Map<String,AnswerRow> result=new HashMap<>();
+        for(AnswerRow row:rows)if(!row.localId().isEmpty()&&result.put(row.localId(),row)!=null)
+            throw new IllegalArgumentException("Duplicate local answer identity");
+        return result;
+    }
+    static void verifyAnswerChanges(SharedJournal.AutoBatch batch,List<AnswerRow> before,List<AnswerRow> after) {
+        Map<String,AnswerRow> old=indexAnswers(before),fresh=indexAnswers(after);
+        for(var item:batch.changes()) {
+            if(item.category()!=SharedJournal.Category.ANSWER)continue;
+            if(!item.source().startsWith("answer:"))throw new IllegalArgumentException("Answer source");
+            String id=item.source().substring(7);
+            if(!id.matches("local-[0-9]+"))throw new IllegalArgumentException("Answer source ID");
+            AnswerRow previous=old.get(id),current=fresh.get(id);
+            if(item.kind().creating()) {
+                if(previous!=null||current==null||!current.exactQuestion(batch,item.subject())||
+                        !current.exactFields(item.fields())||
+                        before.stream().anyMatch(row->row.localId().isEmpty()&&row.sameWithoutId(current)))
+                    throw new IllegalArgumentException("Answer history is not a new creation");
+            } else if(item.kind().deleting()) {
+                if(previous==null||current!=null||!previous.exactQuestion(batch,item.subject()))
+                    throw new IllegalArgumentException("Answer removal not proven");
+            } else {
+                if(previous==null||current==null||!previous.exactQuestion(batch,item.subject())||
+                        !current.exactQuestion(batch,item.subject())||!current.exactFields(item.fields()))
+                    throw new IllegalArgumentException("Answer update not proven");
+            }
+        }
+    }
+
     private static byte[] encodeBatch(SharedJournal.AutoBatch batch) throws IOException {
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         DataOutputStream out=new DataOutputStream(bytes);
@@ -51,6 +129,7 @@ final class AutoSnapshot {
             string(out,c.kind().name());string(out,c.category().name());string(out,c.source());string(out,c.subject());
             var f=c.proof();out.writeLong(f.senderConsent());out.writeLong(f.receiverConsent());
             out.writeLong(f.senderReveal());out.writeLong(f.receiverReveal());
+            if(c.kind().waiting())out.writeLong(c.waitingPolicy());
             out.writeInt(c.fields().size());for(String field:c.fields())string(out,field);
             if(bytes.size()>MAX_INTENT)throw new IOException("Intent size");
         }
@@ -66,9 +145,10 @@ final class AutoSnapshot {
                 var kind=SharedJournal.AutoKind.valueOf(string(in));var c=SharedJournal.Category.valueOf(string(in));
                 String source=string(in),subject=string(in);
                 var proof=new SharedJournal.Fence(in.readLong(),in.readLong(),in.readLong(),in.readLong());
+                long waitingPolicy=kind.waiting()?in.readLong():0;
                 int n=in.readInt();if(n<0||n>5)throw new IOException("Intent fields");
                 List<String> fields=new ArrayList<>();for(int k=0;k<n;k++)fields.add(string(in));
-                items.add(new SharedJournal.AutoChange(kind,c,source,subject,fields,proof));
+                items.add(new SharedJournal.AutoChange(kind,c,source,subject,fields,proof,waitingPolicy));
             }
             if(in.read()!=-1)throw new IOException("Trailing intent");
             return new SharedJournal.AutoBatch(id,epoch,own,peer,items);

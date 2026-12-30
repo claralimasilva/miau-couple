@@ -52,6 +52,7 @@ class SharedPairPanel extends StatefulWidget {
 class _SharedPairPanelState extends State<SharedPairPanel> {
   final input = TextEditingController();
   SharedConnection? state;
+  SharedAutoAnswerState? autoAnswers;
   Timer? poll;
   bool busy = false;
   bool reading = false;
@@ -92,11 +93,20 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     final token = revision;
     try {
       final next = await widget.link.connection();
-      if (current && token == revision) setState(() => state = next);
+      SharedAutoAnswerState? choice;
+      final scope=next.scope;
+      if(next.ready&&scope!=null&&next.grants[SharedCategory.answer]?.mutual==true) {
+        try {
+          final value=await widget.link.autoAnswerState(scope);
+          if(value.matches(next))choice=value;
+        } catch (_) { choice=null; }
+      }
+      if (current && token == revision) setState(() {state=next;autoAnswers=choice;});
     } catch (_) {
       if (current && token == revision) {
         setState(() {
           state = null;
+          autoAnswers=null;
           error = 'Conexão indisponível. Confira se o cofre está aberto.';
         });
       }
@@ -186,7 +196,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       title:Text(allowed?'Compartilhar todas as categorias?':'Deixar tudo privado?'),
       content:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
         Text(allowed
-          ?'Os dois precisam autorizar. Novos registros e alterações de itens já compartilhados entram na fila automaticamente. Nenhum histórico privado é enviado. Respostas ainda exigem autorização da versão exata da pergunta.'
+          ?'Os dois precisam autorizar. Novos registros e alterações de itens já compartilhados entram na fila automaticamente. Nenhum histórico privado é enviado. Respostas seguem a escolha separada de revelação automática ou manual abaixo.'
           :'As categorias serão revogadas neste aparelho. Registros pessoais continuam guardados; dados já recebidos pelo seu par não podem ser recolhidos.'),
         if(allowed) ...[
           const SizedBox(height:10),
@@ -205,6 +215,23 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     // the entire selection if even one local/peer grant changed meanwhile.
     final selected={for(final category in SharedCategory.values)category:allowed};
     await run(()=>widget.link.allow(displayed,selected,stillCurrent:()=>current));
+  }
+
+  Future<void> chooseAutoReplies(SharedConnection displayed,SharedAutoAnswerState choice,bool enabled) async {
+    if(!current||busy||!choice.matches(displayed))return;
+    final yes=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+      scrollable:true,
+      title:Text(enabled?'Revelar novas respostas quando os dois responderem?':'Pausar revelação automática?'),
+      content:Text(enabled
+        ?'Ao salvar uma nova resposta, ela fica cifrada no seu aparelho. Só enviamos o texto quando seu par também responder à versão exata da pergunta ou autorizar explicitamente sua revelação. Seu par precisa escolher a própria autorização. Rascunhos e respostas antigas ficam privados.'
+        :'Respostas ainda aguardando ficam privadas neste aparelho. A autorização automática é revogada; uma autorização manual independente permanece. Dados que o par já recebeu não podem ser recolhidos.'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(context,true),child:Text(enabled?'Autorizar novas respostas':'Pausar')),
+      ],
+    ));
+    if(yes!=true||!current)return;
+    await run(()=>widget.link.selectAutoAnswers(choice,enabled,stillCurrent:()=>current));
   }
 
   Future<void> forget(SharedConnection displayed) async {
@@ -239,6 +266,18 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     if(yes==true&&current) await run(()=>widget.link.forget(scope,stillCurrent:()=>current));
   }
 
+  Widget autoAnswerControl(SharedConnection displayed) {
+    final choice=autoAnswers;
+    if(choice==null||!choice.matches(displayed))
+      return const Padding(padding:EdgeInsets.only(top:8),child:Text('Atualizando a preferência de respostas…'));
+    return SwitchListTile(contentPadding:EdgeInsets.zero,value:choice.allowed,
+      onChanged:busy?null:(value)=>chooseAutoReplies(displayed,choice,value),
+      title:const Text('Revelar novas respostas quando os dois responderem'),
+      subtitle:Text(choice.allowed
+        ?choice.waiting>0?'${choice.waiting} resposta(s) aguardando seu par':'Somente respostas novas, depois da autorização exata do par'
+        :'Respostas ficam privadas até autorização manual'));
+  }
+
   Widget grants(SharedConnection displayed) => Column(
     crossAxisAlignment:CrossAxisAlignment.stretch,
     children:[
@@ -265,6 +304,8 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                 : 'Privado',
             ),
           ),
+      if(displayed.grants[SharedCategory.answer]?.mutual==true)
+        autoAnswerControl(displayed),
       const SizedBox(height:8),
       const Text('Os registros entram na fila automaticamente. Se o par estiver aberto na mesma rede Wi-Fi, o vínculo conhecido tenta reconectar; um novo QR pode ser necessário após mudança de endereço.'),
     ],

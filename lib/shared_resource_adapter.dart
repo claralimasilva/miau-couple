@@ -461,6 +461,15 @@ class AutomaticItem {
     'payload':kind==AutomaticKind.delete?<String,Object>{}:selection.payload.fields,
     'proof':proof.fields,
   };
+  Map<String,Object> waitingWire(SharedAutoAnswerState choice) => {
+    'kind':'WAIT_${kind.name.toUpperCase()}',
+    'category':selection.category.wire,'source':selection.source,
+    'question':selection.question!.fields,
+    'payload':kind==AutomaticKind.delete?<String,Object>{}:selection.payload.fields,
+    'proof':{'localConsent':choice.localConsent,'peerConsent':choice.peerConsent,
+      'localReveal':0,'peerReveal':0},
+    'waitingPolicy':choice.revision,
+  };
 }
 
 /// Compare only local model incarnations. It never takes a peer projection
@@ -518,40 +527,58 @@ List<AutomaticItem> automaticDiff(CoupleData before,CoupleData after,
   }
 
   final old=selected(before),fresh=selected(after);
-  // ID assignment for legacy answers is not a creation and must not send
-  // history. Check exact old index and contents; when ambiguous, stay private.
+  // Existence is independent of whether the old catalog recognized the
+  // prompt. An old ID that becomes visible is not a newly created answer.
+  final priorAnswerSources=before.answers.where((a)=>a.localId!=null)
+      .map((a)=>'answer:${a.localId}').toSet();
+  final remainingAnswerSources=after.answers.where((a)=>a.localId!=null)
+      .map((a)=>'answer:${a.localId}').toSet();
   final migrated=<String>{};
-  for(var i=0;i<before.answers.length&&i<after.answers.length;i++) {
-    final a=before.answers[i],b=after.answers[i];
-    if(a.localId==null&&b.localId!=null&&a.questionId==b.questionId&&a.question==b.question&&a.text==b.text&&a.when==b.when) {
-      migrated.add('ANSWER/answer:${b.localId}');
+  for(final b in after.answers.where((a)=>a.localId!=null)) {
+    if(before.answers.any((a)=>a.localId==null&&a.questionId==b.questionId&&
+        a.question==b.question&&a.text==b.text&&a.when==b.when&&
+        a.peerQuestion==b.peerQuestion&&a.questionPeer==b.questionPeer&&a.questionEpoch==b.questionEpoch)) {
+      migrated.add('answer:${b.localId}');
     }
   }
   for(final e in fresh.entries) {
     final previous=old[e.key];
+    final item=e.value;
     if(previous==null) {
-      if(!migrated.contains(e.key))result.add(AutomaticItem(AutomaticKind.create,e.value));
-    } else if(!previous.same(e.value)) {
+      if(item.category!=SharedCategory.answer||
+          (!priorAnswerSources.contains(item.source)&&!migrated.contains(item.source))) {
+        result.add(AutomaticItem(AutomaticKind.create,item));
+      }
+    } else if(!previous.same(item)) {
+      // A prompt/provenance change is not an edit of the same answer.
       // Native keeps an unshared historical UPDATE private.
-      result.add(AutomaticItem(AutomaticKind.update,e.value));
+      if(item.category==SharedCategory.answer&&
+          jsonEncode(previous.question?.fields)!=jsonEncode(item.question?.fields))continue;
+      result.add(AutomaticItem(AutomaticKind.update,item));
     }
   }
   for(final e in old.entries) {
-    if(!fresh.containsKey(e.key))result.add(AutomaticItem(AutomaticKind.delete,e.value));
+    if(fresh.containsKey(e.key))continue;
+    // Removing a custom catalog edition must not erase a still-local
+    // answer. Its shared permission is retired by the catalog transition.
+    if(e.value.category==SharedCategory.answer&&remainingAnswerSources.contains(e.value.source))continue;
+    result.add(AutomaticItem(AutomaticKind.delete,e.value));
   }
   if(result.length>64)throw const FormatException('Muitas alterações para um único compartilhamento');
   return List.unmodifiable(result);
 }
 
-/// Prepare proofs at the local save boundary. An answer without both exact
-/// reveal grants stays private; grant mismatch on other categories fails the
-/// automatic preparation rather than broadening the authorization.
+/// Prepare proofs at the local save boundary. With the explicit automatic
+/// answer preference, a proven new response enters encrypted waiting state,
+/// not the wire queue until exact mutual reveal. A historical answer never
+/// enters waiting from a mere UPDATE. Other grants remain exact CAS.
 Future<List<Map<String,Object>>> prepareAutomaticItems(SharedLink link,SharedConnection state,
     List<AutomaticItem> items,{required bool Function() current}) async {
   final scope=state.scope;
   if(scope==null||!state.ready||!current())return const [];
   final changes=<Map<String,Object>>[];
   final categoryProofs=<SharedCategory,SharedShareProof>{};
+  SharedAutoAnswerState? autoChoice;
   for(final item in items) {
     if(!current())throw const FormatException('Sessão local mudou');
     final selection=item.selection;
@@ -559,6 +586,16 @@ Future<List<Map<String,Object>>> prepareAutomaticItems(SharedLink link,SharedCon
     SharedShareProof proof;
     SharedAnswerGrant? revealState;
     if(q!=null) {
+      final choice=autoChoice??await link.autoAnswerState(scope);
+      autoChoice=choice;
+      if(!current()||!choice.matches(state))throw const FormatException('Preferência de respostas mudou');
+      if(choice.allowed) {
+        final waiting=item.kind==AutomaticKind.create
+          ?await link.newAnswerEligible(scope,selection.source,q)
+          :await link.waitingAnswerSource(scope,selection.source,q);
+        if(!current())throw const FormatException('Sessão local mudou');
+        if(waiting) {changes.add(item.waitingWire(choice));continue;}
+      }
       final reveal=await link.answerGrant(scope,q);
       if(!reveal.localAllowed||!reveal.peerAllowed)continue;
       revealState=reveal;
@@ -574,6 +611,12 @@ Future<List<Map<String,Object>>> prepareAutomaticItems(SharedLink link,SharedCon
       throw const FormatException('Autorização automática mudou');
     }
     changes.add(item.wire(proof));
+  }
+  if(changes.any((item)=>(item['kind'] as String).startsWith('WAIT_'))) {
+    final prepared=autoChoice;
+    final latest=await link.autoAnswerState(scope);
+    if(!current()||prepared==null||!latest.matches(state)||!latest.allowed||
+        latest.revision!=prepared.revision)throw const FormatException('Preferência de respostas mudou');
   }
   return List.unmodifiable(changes);
 }

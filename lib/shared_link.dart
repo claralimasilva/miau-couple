@@ -151,6 +151,30 @@ class SharedShareProof {
   }
 }
 
+class SharedAutoAnswerState {
+  const SharedAutoAnswerState(this.scope,this.allowed,this.revision,
+      this.localConsent,this.peerConsent,this.waiting);
+  final SharedScope scope;
+  final bool allowed;
+  final int revision,localConsent,peerConsent,waiting;
+  bool matches(SharedConnection displayed) {
+    final grant=displayed.grants[SharedCategory.answer];
+    return displayed.ready&&displayed.scope?.same(scope)==true&&
+      grant!=null&&grant.mutual&&grant.localRevision==localConsent&&grant.peerRevision==peerConsent;
+  }
+  factory SharedAutoAnswerState.decode(Object? raw,SharedScope scope) {
+    final m=sharedExact(raw,{'allowed','revision','localConsent','peerConsent','waiting'});
+    final allowed=sharedBool(m,'allowed');
+    final revision=sharedInt(m,'revision',0,0x7fffffffffffffff);
+    final local=sharedInt(m,'localConsent',0,0x7fffffffffffffff);
+    final peer=sharedInt(m,'peerConsent',0,0x7fffffffffffffff);
+    final waiting=sharedInt(m,'waiting',0,256);
+    if((allowed&&(revision==0||local==0||peer==0))||(!allowed&&waiting!=0))
+      throw const FormatException('Preferência de respostas inválida');
+    return SharedAutoAnswerState(scope,allowed,revision,local,peer,waiting);
+  }
+}
+
 class SharedPool {
   const SharedPool(this.digest,this.ids);
   final String digest;
@@ -226,6 +250,24 @@ class SharedLink {
         'peerRevision':displayed.grants[e.key]!.peerRevision,
       },
     }},stillCurrent);
+  }
+  Future<SharedAutoAnswerState> autoAnswerState(SharedScope scope) async =>
+      SharedAutoAnswerState.decode(await _enabled('autoAnswerState',scope.fields),scope);
+  Future<void> selectAutoAnswers(SharedAutoAnswerState displayed,bool enabled,
+      {bool Function()? stillCurrent}) async {
+    await _enabled('selectAutoAnswers',{...displayed.scope.fields,'expectedAllowed':displayed.allowed,
+      'expectedRevision':displayed.revision,'localConsent':displayed.localConsent,
+      'peerConsent':displayed.peerConsent,'enabled':enabled},stillCurrent);
+  }
+  Future<bool> waitingAnswerSource(SharedScope scope,String source,SharedQuestion displayed) async {
+    final m=sharedExact(await _enabled('waitingAnswerSource',{...scope.fields,
+      'source':sharedOpaque(source),...displayed.fields}),{'waiting'});
+    return sharedBool(m,'waiting');
+  }
+  Future<bool> newAnswerEligible(SharedScope scope,String source,SharedQuestion displayed) async {
+    final m=sharedExact(await _enabled('newAnswerEligible',{...scope.fields,
+      'source':sharedOpaque(source),...displayed.fields}),{'eligible'});
+    return sharedBool(m,'eligible');
   }
   Future<SharedAnswerGrant> answerGrant(SharedScope scope,SharedQuestion displayed) async =>
       SharedAnswerGrant.decode(await _enabled('answerGrant',{...scope.fields,...displayed.fields}),scope,displayed);

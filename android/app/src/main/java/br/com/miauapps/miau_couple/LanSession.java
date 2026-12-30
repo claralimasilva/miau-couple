@@ -356,6 +356,7 @@ final class LanSession implements SharedBridge.Session {
                 synchronized (LanSession.this) {
                     checkShared(generation, epoch, peer);
                     if(SharedBridge.ENABLED)drainAutomatic();
+                    checkShared(generation, epoch, peer);
                     return vault.openShared(epoch, own, peer);
                 }
             }
@@ -453,25 +454,52 @@ final class LanSession implements SharedBridge.Session {
             throw new IOException("Pending automatic intent awaits exact pair recovery");
         }
         SharedJournal journal=localShared();
-        boolean same=journal.epoch().equals(batch.epoch())&&journal.own().equals(batch.own())&&journal.peer().equals(batch.peer());
-        if(same) {
-            try {
-                for(var item:batch.changes()) {
-                    if(!journal.currentProof(item.category(),item.subject()).equals(item.proof())){same=false;break;}
-                }
-            } catch(IllegalArgumentException denied){same=false;}
-        }
-        if(!same) {
+        var recovery=AutoSnapshot.recover(journal,batch);
+        if(recovery.discarded()) {
             // Consent or scope was retired. Do not try to refresh the proof.
             vault.writeAutoSnapshot(new AutoSnapshot.State(saved.personal(),null));
             message="Registro pessoal preservado; autorização compartilhada mudou.";
             return;
         }
-        var applied=journal.applyAutomatic(batch);
-        if(applied.next()!=journal)vault.saveShared(applied.next(),journal.own());
+        if(recovery.next()!=journal) {
+            if (recovery.fenceSession()) {
+                // No stale in-flight frame can outlive a reveal change caused
+                // by waiting creation/removal. Recovery also fences sockets.
+                stop();
+                autoBatches=0;autoRetryAfter=0;
+            }
+            vault.saveShared(recovery.next(),journal.own());
+        }
         // Journal receipt is durable before removing the snapshot intent.
         // If this final save fails, replay will be exactly idempotent.
         vault.writeAutoSnapshot(new AutoSnapshot.State(saved.personal(),null));
+    }
+
+    private static String answerString(org.json.JSONObject row,String key,boolean optional)throws Exception {
+        Object value=row.opt(key);
+        if(optional&&(value==null||value==org.json.JSONObject.NULL))return "";
+        if(!(value instanceof String text))throw new IOException("Invalid answer snapshot field");
+        return text;
+    }
+
+    private static java.util.List<AutoSnapshot.AnswerRow> answerRows(String personal)throws Exception {
+        if(personal.isEmpty())return java.util.List.of();
+        var snapshot=new org.json.JSONObject(personal);
+        if(snapshot.getInt("version")!=1)throw new IOException("Unexpected personal snapshot version");
+        var answers=snapshot.getJSONArray("answers");
+        java.util.List<AutoSnapshot.AnswerRow> rows=new java.util.ArrayList<>();
+        for(int i=0;i<answers.length();i++) {
+            var row=answers.getJSONObject(i);
+            Object rawPeer=row.opt("peerQuestion");
+            if(rawPeer!=null&&rawPeer!=org.json.JSONObject.NULL&&!(rawPeer instanceof Boolean))
+                throw new IOException("Invalid peer answer marker");
+            rows.add(new AutoSnapshot.AnswerRow(answerString(row,"localId",true),
+                    answerString(row,"questionId",false),answerString(row,"question",false),
+                    answerString(row,"text",false),answerString(row,"when",false),
+                    Boolean.TRUE.equals(rawPeer),answerString(row,"questionPeer",true),
+                    answerString(row,"questionEpoch",true)));
+        }
+        return rows;
     }
 
     @Override public synchronized Map<String,Object> saveAutomatic(String expected,String personal,
@@ -483,12 +511,18 @@ final class LanSession implements SharedBridge.Session {
         if(!expected.equals(previous==null?"":previous.personal()))
             throw new IOException("Personal snapshot changed");
         SharedJournal current=localShared(batch.epoch(),batch.peer());
+        // Verify answer CREATE/UPDATE/DELETE against BOTH actual local snapshots,
+        // including IDs absent from a previously recognized catalog projection.
+        // No historical migration/restoration can turn into a new intent.
+        if(batch.changes().stream().anyMatch(item->item.category()==SharedJournal.Category.ANSWER))
+            AutoSnapshot.verifyAnswerChanges(batch,answerRows(expected),answerRows(personal));
         // Validate all fields, current fence, historical exclusion and bounds
         // before the atomic personal+intent commit. No outbound write here.
         current.applyAutomatic(batch);
         vault.writeAutoSnapshot(new AutoSnapshot.State(personal,batch));
         try {
             drainAutomatic();
+            if(AutoSnapshot.changesAnswerFence(batch))maybeAutoReconnect();
             return Map.of("saved",true,"pendingIntent",false);
         } catch(Exception pending) {
             // Personal save is already durable. Do NOT tell Flutter it failed,
@@ -508,6 +542,16 @@ final class LanSession implements SharedBridge.Session {
         // already received by the other person cannot be recalled.
         stop();
         vault.saveShared(next, before.own());
+        autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
+    }
+
+    @Override public synchronized void selectAutoAnswers(String epoch,String peer,SharedJournal.Version expected,
+            long ownConsent,long peerConsent,boolean enabled)throws Exception {
+        SharedJournal before=localShared(epoch,peer);
+        SharedJournal next=before.selectAutoAnswers(expected,ownConsent,peerConsent,enabled);
+        if(next==before)return;
+        stop();
+        vault.saveShared(next,before.own());
         autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
     }
 
@@ -538,7 +582,13 @@ final class LanSession implements SharedBridge.Session {
         SharedJournal before=localShared(epoch,peer);
         SharedJournal next=deleted?before.retireSource(id,category,source,subject,expected)
             :before.shareSource(id,category,source,subject,fields,expected);
-        if (next!=before) vault.saveShared(next,before.own());
+        if (next!=before) {
+            if(deleted&&category==SharedJournal.Category.ANSWER) {
+                stop();autoBatches=0;autoRetryAfter=0;
+            }
+            vault.saveShared(next,before.own());
+            if(deleted&&category==SharedJournal.Category.ANSWER)maybeAutoReconnect();
+        }
     }
 
     @Override public synchronized SharedJournal.DailyAssignment assignSharedDaily(String epoch,String peer,

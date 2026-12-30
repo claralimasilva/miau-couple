@@ -215,6 +215,79 @@ void main() {
       stillUnlocked:()=>true),throwsFormatException);
   });
 
+  test('old answer recognition and catalog disappearance never classify history as creation or deletion', () {
+    final state=SharedConnection.decode(connection());
+    final before=CoupleData()..answers.add(Answer('custom-existing','Pergunta antiga?',
+      'Histórico privado','2026-12-30T00:00:00Z',localId:'local-4'));
+    final recognized=CoupleData.decode(before.encode())
+      ..customQuestions.add(const Question('custom-existing','Personalizadas','Pergunta antiga?'));
+    final created=automaticDiff(before,recognized,state,DateTime.utc(2026,12,30));
+    expect(created.map((item)=>item.selection.category),[SharedCategory.question]);
+    final retired=CoupleData.decode(recognized.encode())..customQuestions.clear();
+    final removed=automaticDiff(recognized,retired,state,DateTime.utc(2026,12,30));
+    expect(removed.map((item)=>item.selection.category),[SharedCategory.question]);
+    final q=builtInQuestions.first;
+    final legacy=CoupleData()..answers.addAll([
+      Answer(q.id,q.text,'A','2026-12-30T01:00:00Z'),
+      Answer(q.id,q.text,'B','2026-12-30T02:00:00Z'),
+    ]);
+    final moved=CoupleData.decode(legacy.encode());
+    moved.answers.clear();
+    moved.answers.addAll([
+      Answer(q.id,q.text,'B','2026-12-30T02:00:00Z',localId:'local-1'),
+      Answer(q.id,q.text,'A','2026-12-30T01:00:00Z',localId:'local-2'),
+    ]);
+    expect(automaticDiff(legacy,moved,state,DateTime.utc(2026,12,30)),isEmpty);
+  });
+
+  test('one-time auto preference prepares waiting CREATE, UPDATE and DELETE, no reveal-proof shortcut', () async {
+    final state=SharedConnection.decode(connection());
+    final q=builtInQuestions.first;
+    final before=CoupleData();
+    final created=CoupleData.decode(before.encode())
+      ..answers.add(Answer(q.id,q.text,'Nova','2026-12-30T01:00:00Z',localId:'local-1'));
+    final edited=CoupleData.decode(created.encode());
+    edited.answers[0]=Answer(q.id,q.text,'Editada','2026-12-30T01:00:00Z',localId:'local-1');
+    final deleted=CoupleData.decode(edited.encode())..answers.clear();
+    var allowed=true;
+    var policy=1;
+    var stale=false;
+    var preferenceReads=0;
+    final calls=<String>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      calls.add(call.method);
+      if(call.method=='autoAnswerState'){
+        preferenceReads++;
+        return {'allowed':allowed,'revision':stale&&preferenceReads>1?policy+1:policy,
+          'localConsent':1,'peerConsent':1,'waiting':allowed?1:0};
+      }
+      if(call.method=='newAnswerEligible'){
+        expect((call.arguments as Map)['source'],'answer:local-1');
+        return {'eligible':true};
+      }
+      if(call.method=='waitingAnswerSource')return {'waiting':true};
+      if(call.method=='answerGrant')return {'localConsent':1,'peerConsent':1,'localRevision':0,
+        'peerRevision':0,'localAllowed':false,'peerAllowed':false};
+      throw StateError('Unexpected action');
+    });
+    for(final pair in [(before,created,'WAIT_CREATE'),(created,edited,'WAIT_UPDATE'),(edited,deleted,'WAIT_DELETE')]){
+      final diff=automaticDiff(pair.$1,pair.$2,state,DateTime.utc(2026,12,30));
+      final wire=await prepareAutomaticItems(link,state,diff,current:()=>true);
+      expect(wire.single['kind'],pair.$3);
+      expect(wire.single['waitingPolicy'],1);
+      expect(wire.single['proof'],{'localConsent':1,'peerConsent':1,'localReveal':0,'peerReveal':0});
+    }
+    expect(calls, isNot(contains('answerGrant')));
+    expect(calls, isNot(contains('answerProof')));
+    allowed=false;policy=2;
+    expect(await prepareAutomaticItems(link,state,
+      automaticDiff(before,created,state,DateTime.utc(2026,12,30)),current:()=>true),isEmpty);
+    allowed=true;policy=3;stale=true;preferenceReads=0;
+    await expectLater(prepareAutomaticItems(link,state,
+      automaticDiff(before,created,state,DateTime.utc(2026,12,30)),current:()=>true),throwsFormatException);
+  });
+
   test('one bulk consent sends every exact displayed category revision, no item data', () async {
     final displayed=SharedConnection.decode(connection());
     Map? request;
