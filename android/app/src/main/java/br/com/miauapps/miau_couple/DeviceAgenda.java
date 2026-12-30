@@ -26,7 +26,70 @@ final class DeviceAgenda {
         }
         return rows;
     }
-    boolean enabled(){return selected()>=0&&prefs.contains("scope");}
+    boolean enabled(){return selected()>=0&&(prefs.contains("scope")||importing());}
+    private volatile boolean dirty=true;
+    private LocalDate lastRead;
+    void invalidate(){dirty=true;}
+    boolean needsRead(){return importing()&&(dirty||!LocalDate.now().equals(lastRead));}
+    boolean importing(){return prefs.contains("incoming");}
+    void stopImport(){prefs.edit().remove("incoming").apply();}
+    private String account(Map<String,Object> row){
+        return tag(row.get("id")+"/"+row.get("name"));
+    }
+    private String connection(SharedJournal journal,Map<String,Object> row){
+        return scope(journal)+"/"+account(row);
+    }
+
+    SharedJournal incoming(SharedJournal journal,Map<String,Object> args){
+        long id=selected();
+        boolean configuring=args.containsKey("enabled");
+        if(!configuring&&!importing())return journal;
+        if(configuring&&(!scope(journal).equals(args.get("scope"))||id!=((Number)args.get("id")).longValue()))
+            throw new IllegalStateException();
+        if(configuring&&!Boolean.TRUE.equals(args.get("enabled")))return journal.reconcileGoogle(Map.of());
+        var row=calendars().stream().filter(r->r.get("id").equals(id)).findFirst().orElseThrow();
+        String identity=connection(journal,row);
+        if(scope(journal).isEmpty()||!configuring&&!identity.equals(prefs.getString("incoming",""))){
+            stopImport();return journal;
+        }
+        dirty=false;
+        var first=LocalDate.now();
+        var last=first.plusDays(90);
+        var uri=Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(uri,first.minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli());
+        ContentUris.appendId(uri,last.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli());
+        var rows=new LinkedHashMap<String,List<String>>();
+        var existing=new HashSet<String>();
+        for(var event:journal.calendarProjection())if(!journal.fromGoogle(event))
+            existing.add(event.fields().get(0)+"/"+event.fields().get(1));
+        try(var c=provider.query(uri.build(),new String[]{Instances.EVENT_ID,Instances.BEGIN,Instances.ALL_DAY,
+                Instances.TITLE,Instances.CUSTOM_APP_PACKAGE,Instances.RRULE,Instances.RDATE,Instances.ACCESS_LEVEL},
+                "calendar_id=? AND (eventStatus IS NULL OR eventStatus<>2) AND deleted=0",new String[]{""+id},"begin ASC")){
+            if(c==null)throw new IllegalStateException();
+            while(c.moveToNext()){
+                if(app.equals(c.getString(4))||c.getInt(7)==Events.ACCESS_PRIVATE||c.getInt(7)==Events.ACCESS_CONFIDENTIAL)continue;
+                boolean full=c.getInt(2)!=0;
+                long begin=c.getLong(1);
+                var at=Instant.ofEpochMilli(begin).atZone(full?ZoneOffset.UTC:ZoneId.systemDefault());
+                var day=at.toLocalDate();
+                if(day.isBefore(first)||!day.isBefore(last))continue;
+                String title=c.getString(3);
+                if(title==null||title.trim().isEmpty())continue;
+                title=title.replaceAll("[\\p{Cntrl}]"," ").trim();
+                if(title.isEmpty())continue;
+                if(title.codePointCount(0,title.length())>160)title=title.substring(0,title.offsetByCodePoints(0,160));
+                if(existing.contains(day+"/"+title))continue;
+                String time=full?"":at.toLocalTime().withSecond(0).withNano(0).toString();
+                boolean repeats=!c.isNull(5)||!c.isNull(6);
+                String source="google:"+tag(identity+"/"+c.getLong(0)+(repeats?"/"+begin:""));
+                rows.put(source,List.of(day.toString(),title,time));
+            }
+        }
+        var next=journal.reconcileGoogle(rows);
+        lastRead=first;
+        if(configuring)prefs.edit().putString("incoming",identity).apply();
+        return next;
+    }
     private String scope(SharedJournal journal){
         var category=SharedJournal.Category.CALENDAR;
         if(!journal.mutuallyAllowed(category))return "";
@@ -42,7 +105,7 @@ final class DeviceAgenda {
             if(!Boolean.TRUE.equals(args.get("enabled"))){prefs.edit().remove("scope").apply();return;}
             if(grant.isEmpty()||!grant.equals(args.get("scope"))||id!=((Number)args.get("id")).longValue())
                 throw new IllegalStateException();
-        }else if(!enabled())return;
+        }else if(!prefs.contains("scope"))return;
         if(!args.containsKey("enabled")&&!grant.equals(prefs.getString("scope",""))){
             prefs.edit().remove("scope").apply();return;
         }
@@ -66,6 +129,7 @@ final class DeviceAgenda {
         }
         String owned=Events.CALENDAR_ID+"=? AND "+Events.CUSTOM_APP_PACKAGE+"=? AND "+Events.CUSTOM_APP_URI+"=? AND deleted=0";
         for(var event:journal.calendarProjection()){
+            if(journal.fromGoogle(event))continue;
             String uri=prefix+tag(event.id());
             var old=managed.remove(uri);
             var fields=event.fields();
@@ -89,6 +153,11 @@ final class DeviceAgenda {
             if(provider.delete(ContentUris.withAppendedId(Events.CONTENT_URI,entry.getValue().id()),owned,
                     new String[]{""+id,app,entry.getKey()})!=1)throw new IllegalStateException();
         }
+    }
+    private String connectionMatches(Map<String,Object> calendar){
+        String saved=prefs.getString("incoming","");
+        String suffix="/"+account(calendar);
+        return saved.endsWith(suffix)?saved.substring(0,saved.length()-suffix.length()):"";
     }
     private static String tag(String key){
         return UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
@@ -147,6 +216,6 @@ final class DeviceAgenda {
                 }
             }
         }
-        return Map.of("id",id,"scope",prefs.getString("scope",""),"name",calendar.get("name"),"write",calendar.get("write"),"events",rows);
+        return Map.of("id",id,"incoming",connectionMatches(calendar),"scope",prefs.getString("scope",""),"name",calendar.get("name"),"write",calendar.get("write"),"events",rows);
     }
 }

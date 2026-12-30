@@ -697,6 +697,19 @@ final class LanSession implements SharedBridge.Session {
         forget(); // same durable RETIRING state machine, including pending recovery
     }
 
+    synchronized void syncAgenda(DeviceAgenda agenda,String method,Map<String,Object> args)throws Exception{
+        var journal=sharedProjection();
+        if(method.equals("incoming")||method.equals("sync")&&agenda.needsRead()||method.equals("disconnect")){
+            boolean stop=method.equals("disconnect")||Boolean.FALSE.equals(args.get("enabled"));
+            var next=method.equals("disconnect")?journal.reconcileGoogle(Map.of()):agenda.incoming(journal,args);
+            requireAccess();
+            if(next!=journal)saveShared(next,journal.own());
+            if(stop)agenda.stopImport();
+            journal=next;
+        }
+        if(method.equals("sync")||method.equals("mirror"))agenda.mirror(journal,args);
+    }
+
     @Override public synchronized SharedJournal sharedProjection() throws Exception {
         if(BuildConfig.MIAU_COUPLE_SHARED_TEST)drainAutomatic();
         return localShared();

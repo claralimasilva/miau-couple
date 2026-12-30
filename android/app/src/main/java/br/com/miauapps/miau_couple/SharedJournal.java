@@ -1073,6 +1073,30 @@ final class SharedJournal {
         throw invalid("Custom question edition unavailable");
     }
 
+    // The source stays local. Only the normal calendar fields cross the wire.
+    boolean fromGoogle(Change event){
+        var binding=sourceBindings.get(event.id());
+        return event.sender().equals(own)&&binding!=null&&binding.source().startsWith("google:");
+    }
+
+    SharedJournal reconcileGoogle(Map<String,List<String>> rows){
+        var category=Category.CALENDAR;
+        var proof=fence(category,"");
+        SharedJournal next=this;
+        for(var binding:sourceBindings.values()){
+            if(binding.retired()||binding.category()!=category||!binding.source().startsWith("google:"))continue;
+            if(!rows.containsKey(binding.source()))
+                next=next.retireSource(binding.id(),category,binding.source(),"",proof);
+        }
+        for(var entry:rows.entrySet()){
+            String source=entry.getKey();
+            if(!source.startsWith("google:"))throw invalid("Unexpected calendar source");
+            var r=next.reserveSource(category,source,"");
+            next=r.next().shareSource(r.binding().id(),category,source,"",entry.getValue(),proof);
+        }
+        return next;
+    }
+
     // Only published calendar rows. Never expose personal history or intimacy.
     List<Change> calendarProjection() {
         List<Change> result=new ArrayList<>();

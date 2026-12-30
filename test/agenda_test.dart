@@ -53,6 +53,9 @@ void main() {
       if(call.method=='mirror'){
         expect(call.arguments,{'id':2,'scope':'one/1/1','enabled':true});
       }
+      if(call.method=='incoming'){
+        expect(call.arguments,{'id':2,'scope':'one/1/1','enabled':true});
+      }
       if(call.method=='sync')expect(call.arguments,isEmpty);
       if (call.method == 'month') {
         reads++;
@@ -80,6 +83,10 @@ void main() {
     expect(reads,2);
     await a.sync();
     expect(reads,2);
+    expect(a.upcoming('2026-12-29','2026-12-29',{}).single['title'],'Aniversário');
+    expect(a.upcoming('2026-12-29','2026-12-29',{('2026-12-30','Aniversário')}),isEmpty);
+    await a.shareGoogle(true,'one/1/1',DateTime(2026,12));
+    expect(reads,3);
     await a.disconnect();
     expect(a.events, isEmpty);
     expect(a.name, isNull);

@@ -918,7 +918,7 @@ class _CoupleShellState extends State<CoupleShell> {
       'Em Nós, confira as datas do relacionamento e conecte o celular do seu par.']),
       1=>('Calendário',['Use as setas para mudar de mês ou toque em Escolher data. O coração grande marca cada mês até o primeiro aniversário e depois cada ano.',
       'Registrar dia marca um dia de intimidade. Para criar um compromisso, use Adicionar evento.',
-      if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Selecione um dia para importar um compromisso. Ative Sincronizar eventos do casal para atualizar a agenda escolhida quando o app estiver desbloqueado.']),
+      if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Os compromissos entram automaticamente na lista do mês. Escolha se quer enviar eventos do Google ao seu par ou salvar os do casal no Google.']),
       2=>('Perguntas',['Escolha uma opção ou escreva sua resposta. Depois, salve.',
       'Em 100 perguntas, busque por tema. Para escrever a sua, toque em Criar pergunta. Veja as respostas em Meu histórico.',
       if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
@@ -1517,34 +1517,42 @@ class _CoupleShellState extends State<CoupleShell> {
     return '${state.scope!.epoch}/${grant.localRevision}/${grant.peerRevision}';
   }
 
-  Widget agendaPanel(String dateKey)=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+  Widget agendaPanel()=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     Text(agenda.name??'Agenda Google',style:Theme.of(context).textTheme.titleMedium),
     if(agenda.failed)const Text('Agenda indisponível. Confira o acesso no Android.'),
     if(agenda.name==null)...[
-      const Text('Só você vê os compromissos até decidir importar um deles.'),
+      const Text('Os compromissos aparecem automaticamente no calendário. Você escolhe se quer compartilhar com seu par.'),
       OutlinedButton.icon(onPressed:agenda.busy?null:()=>agenda.connect(context,month),icon:const Icon(Icons.calendar_month),label:const Text('Conectar Agenda Google')),
     ]else ...[
       if(!agenda.write)const Text('Somente leitura'),
       if(agenda.write&&calendarScope!=null)SwitchListTile(
         contentPadding:EdgeInsets.zero,
-        title:const Text('Sincronizar eventos do casal'),
-        subtitle:const Text('Do Miau para esta agenda. Seus outros compromissos continuam privados.'),
+        title:const Text('Do Miau para a Agenda Google'),
+        subtitle:const Text('Salvar os eventos compartilhados do casal nesta agenda.'),
         value:agenda.scope==calendarScope,
         onChanged:agenda.busy?null:(enabled)async{
           final scope=calendarScope;
           final id=agenda.id;
           if(scope==null||id==null)return;
-          if(enabled&&!await confirm('Copiar os eventos compartilhados de vocês para ${agenda.name}? Quem acessa essa agenda verá títulos, datas e notas. Edições e exclusões no Miau atualizarão as cópias. Desativar mantém as cópias já feitas.'))return;
+          if(enabled&&!await confirm('Sincronizar com a Agenda Google?',action:'Aceitar',detail:'Quem acessa ${agenda.name} verá os títulos, datas e notas dos eventos do casal. As cópias acompanham edições e exclusões no Miau. Desativar mantém as cópias já feitas.'))return;
           if(mounted&&scope==calendarScope&&id==agenda.id)await agenda.mirror(enabled,scope,month);
         },
       ),
-      if(agenda.syncFailed)const Text('Não foi possível atualizar o Google. Vamos tentar de novo.'),
-
-      if(!agenda.events.any((e)=>e['day']==dateKey))const Text('Sem compromissos do Google neste dia.'),
-      for(final row in agenda.events.where((e)=>e['day']==dateKey))
-        ListTile(contentPadding:EdgeInsets.zero,title:Text(row['title']),subtitle:Text(row['time']),
-          trailing:IconButton(tooltip:'Importar para o casal',icon:const Icon(Icons.add_circle_outline),
-          onPressed:localMutationBlocked?null:()=>editCalendarEvent(importTitle:row['title']))),
+      if(calendarScope!=null)SwitchListTile(
+        contentPadding:EdgeInsets.zero,
+        title:const Text('Da Agenda Google para o casal'),
+        subtitle:const Text('Compartilhar com meu par os próximos 90 dias.'),
+        value:agenda.incoming==calendarScope,
+        onChanged:agenda.busy?null:(enabled)async{
+          final scope=calendarScope;
+          final id=agenda.id;
+          if(scope==null||id==null)return;
+          if(enabled&&!await confirm('Compartilhar esta agenda com seu par?',action:'Aceitar',
+              detail:'Seu par verá títulos, datas e horários dos próximos 90 dias de ${agenda.name}, inclusive novos eventos. Itens marcados como privados ou confidenciais ficam de fora. Seu par poderá salvar cópias no Google.'))return;
+          if(mounted&&scope==calendarScope&&id==agenda.id)await agenda.shareGoogle(enabled,scope,month);
+        },
+      ),
+      if(agenda.syncFailed)const Text('Não foi possível sincronizar a agenda. Vamos tentar de novo.'),
     ],
     if(agenda.name!=null||agenda.failed)Wrap(spacing:12,runSpacing:8,children:[
       TextButton(onPressed:agenda.busy?null:()=>agenda.load(month,force:true),child:const Text('Atualizar agenda')),
@@ -1770,18 +1778,31 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedEnabled) ...[
         sharedDeliveryStatus(SharedCategory.intimacy),
         peerButton(SharedCategory.intimacy,label:'Todos os dias compartilhados pelo meu par'),
-        const SizedBox(height:12),agendaPanel(dateKey),
+        const SizedBox(height:12),agendaPanel(),
         const Section('Eventos do calendário'),
         sharedDeliveryStatus(SharedCategory.calendar),
         FilledButton.tonalIcon(onPressed:localMutationBlocked?null:()=>editCalendarEvent(),
           icon:const Icon(Icons.add),label:const Text('Adicionar evento')),
+        for(final row in agenda.upcoming(dateKey,dayKey(now),{
+          for(final event in data.calendarEvents)(event.day,event.title),
+          for(final event in peerEvents)(event.day,event.title),
+        }))
+          Padding(padding:const EdgeInsets.only(top:8),child:Panel(child:ListTile(
+            contentPadding:EdgeInsets.zero,
+            leading:const Icon(Icons.calendar_today_outlined),
+            title:Text(row['title']),
+            subtitle:Text('Google · ${locale.formatShortDate(DateTime.parse(row['day']))} · ${row['time']}'),
+            trailing:calendarScope!=null&&agenda.incoming==calendarScope?null:
+              IconButton(tooltip:'Compartilhar este evento',icon:const Icon(Icons.share_outlined),
+                onPressed:localMutationBlocked?null:()=>editCalendarEvent(importTitle:row['title'],importDay:row['day'])),
+          ))),
         for(final event in (data.calendarEvents.where((e)=>e.day==dateKey||e.day.compareTo(dayKey(now))>=0).toList()..sort((a,b)=>a.day.compareTo(b.day))))
           Padding(padding:const EdgeInsets.only(top:8),child:Panel(child:ListTile(
             contentPadding:EdgeInsets.zero,title:Text(event.title),subtitle:Text('${locale.formatShortDate(DateTime.parse(event.day))}${event.note.isEmpty?'':'\n${event.note}'}'),
             trailing:PopupMenuButton<String>(enabled:!localMutationBlocked,tooltip:'Opções de ${event.title}',
               onSelected:(value)async{
                 if(value=='google'){
-                  if(await confirm('Copiar título e nota para ${agenda.name} como evento de dia inteiro? Quem tem acesso à agenda poderá ler essa cópia.')&&mounted)await agenda.saveToGoogle(event,month);
+                  if(await confirm('Salvar na Agenda Google?',action:'Salvar',detail:'Quem acessa ${agenda.name} verá o título e a nota como evento de dia inteiro.')&&mounted)await agenda.saveToGoogle(event,month);
                 }else if(value=='edit')await editCalendarEvent(event:event);
                 else await removeLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Remover evento?',
                   ()=>widget.save((d)=>d.calendarEvents.removeWhere((row)=>row.id==event.id)));
@@ -1803,13 +1824,13 @@ class _CoupleShellState extends State<CoupleShell> {
     ]);
   }
 
-  Future<void> editCalendarEvent({CalendarEvent? event,String? importTitle}) async {
+  Future<void> editCalendarEvent({CalendarEvent? event,String? importTitle,String? importDay}) async {
     if(localMutationBlocked)return;
     await edit(
       heading:event==null?'Adicionar evento':'Editar evento',
       label:'Título',limit:160,action:'Salvar evento',initial:event?.title??importTitle??'',
       introduction:importTitle==null?null:'Ao salvar, você cria uma cópia para este dia. Seu par poderá vê-la se o compartilhamento de eventos estiver ativo.',
-      note:event?.note??'',date:event?.day??dayKey(selectedDay),withDate:true,
+      note:event?.note??'',date:event?.day??importDay??dayKey(selectedDay),withDate:true,
       commit:(title,note,date)async{
         if(!isCivilDate(date)||!mounted)return false;
         final expectedNext=data.nextId;
@@ -2761,21 +2782,22 @@ class _CoupleShellState extends State<CoupleShell> {
     foregroundColor: colors.onError,
   );
 
-  Future<bool> confirm(String title) async =>
+  Future<bool> confirm(String title,{String? action,String? detail}) async =>
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
           title: Text(title),
+          content:detail==null?null:Text(detail),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
               child: const Text('Cancelar'),
             ),
             FilledButton(
-              style: removeStyle,
+              style: action==null?removeStyle:null,
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Remover'),
+              child: Text(action??'Remover'),
             ),
           ],
         ),

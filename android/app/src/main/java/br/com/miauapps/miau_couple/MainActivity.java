@@ -42,6 +42,7 @@ public class MainActivity extends FlutterActivity {
     };
     private final android.database.ContentObserver observer=new android.database.ContentObserver(agendaHandler){
         @Override public void onChange(boolean self){
+            agenda.invalidate();
             agendaHandler.removeCallbacks(changed);
             agendaHandler.postDelayed(changed,500);
         }
@@ -169,6 +170,9 @@ public class MainActivity extends FlutterActivity {
         if(agendaChannel!=null)agendaChannel.setMethodCallHandler((call,result)->{
             if(!vault.isUnlocked()||!lanForeground){result.error("LOCKED","Bloqueado",null);return;}
             if(call.method.equals("disconnect")){watchAgenda(false);disk.execute(()->{
+                try{
+                    if(agenda.importing())lan.syncAgenda(agenda,"disconnect",java.util.Map.of());
+                }catch(Exception unavailable){ /* A retired pair has no active grant. */ }
                 agenda.disconnect();runOnUiThread(()->result.success(null));
             });return;}
             if(call.method.equals("sync")&&!agenda.enabled()){result.success(null);return;}
@@ -183,9 +187,9 @@ public class MainActivity extends FlutterActivity {
             disk.execute(()->{
                 try{
                     if(!vault.isUnlocked()||!lanForeground||!calendarAllowed())throw new IOException();
-                    boolean sync=call.method.equals("sync")||call.method.equals("mirror");
+                    boolean sync=call.method.equals("sync")||call.method.equals("mirror")||call.method.equals("incoming");
                     if(sync){
-                        synchronized(lan){agenda.mirror(lan.sharedProjection(),call.arguments());}
+                        lan.syncAgenda(agenda,call.method,call.arguments());
                     }
                     Object value=sync?null:agenda.run(call.method,call.arguments());
                     runOnUiThread(()->{
@@ -195,7 +199,7 @@ public class MainActivity extends FlutterActivity {
                         }
                         else result.error("LOCKED","Bloqueado",null);
                     });
-                }catch(Exception failure){runOnUiThread(()->result.error("AGENDA","Agenda indisponível",null));}
+                }catch(Exception failure){agenda.invalidate();runOnUiThread(()->result.error("AGENDA","Agenda indisponível",null));}
             });
         });
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
@@ -517,6 +521,7 @@ public class MainActivity extends FlutterActivity {
         lan.foreground(true);
         BackgroundService.visible(true);
         if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+            agenda.invalidate();
             if(vault.isUnlocked()&&agenda.selected()>=0){watchAgenda(true);agendaHandler.post(changed);}
             BackgroundService.onArrival=arrival;
             getWindow().getDecorView().post(checkInbox);

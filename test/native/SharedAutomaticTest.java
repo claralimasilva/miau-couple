@@ -266,6 +266,17 @@ final class SharedAutomaticTest {
         check(b.allow(cal,false).calendarProjection().isEmpty(),"revoked events excluded");
         a=a.applyAutomatic(batch(a,SharedJournal.AutoKind.DELETE,cal,"calendar:local-2","",List.of())).next();
         check(a.calendarProjection().isEmpty(),"removed event excluded");
+        var google=Map.of("google:one",List.of("2026-12-31","Consulta","13:00"));
+        a=reopen(a.reconcileGoogle(google));
+        var imported=a.calendarProjection().get(0);
+        check(a.fromGoogle(imported)&&!a.fromGoogle(event),"Google origin survives restart without echo");
+        check(a.reconcileGoogle(google)==a,"repeated provider notification is idempotent");
+        var edited=a.reconcileGoogle(Map.of("google:one",List.of("2027-01-01","Consulta","17:00")));
+        var updated=edited.calendarProjection().get(0);
+        check(imported.id().equals(updated.id())&&updated.revision()==2,"event changes in place");
+        var removed=edited.reconcileGoogle(Map.of());
+        check(removed.calendarProjection().isEmpty()&&removed.pending().stream().anyMatch(c->c.id().equals(imported.id())&&c.deleted()),"propagate Google deletion");
+        reject(()->edited.allow(cal,false).reconcileGoogle(google),"Google needs mutual calendar grant");
     }
     public static void main(String[] args)throws Exception{
         phones();crashBoundaries();privacy();waitingAtomic();currentProfileSeed();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");

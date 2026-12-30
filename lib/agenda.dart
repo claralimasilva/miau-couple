@@ -39,14 +39,29 @@ class AgendaController {
   static const channel = MethodChannel('br.com.miauapps.miau_couple/agenda');
   AgendaController(this.repaint, this.notify,{this.visible}) {
     channel.setMethodCallHandler((call) async {
-      if(call.method!='changed'||disposed||key==null)return;
+      if(call.method!='changed'||disposed)return;
+      if(!busy)await sync();
+      if(disposed||key==null)return;
       loaded=null;
       if(!busy&&visible?.call()!=false)await load(DateTime.parse(key!),force:true);
     });
   }
   final bool Function()? visible;
   int? id;
-  String? scope;
+  String? scope,incoming;
+  Future<void> shareGoogle(bool enabled,String grant,DateTime month)=>action(()async{
+    await channel.invokeMethod<void>('incoming',{'id':id,'scope':grant,'enabled':enabled});
+    if(disposed)return;
+    syncFailed=false;
+    await load(DateTime.parse(key??dayKey(month)),force:true);
+  });
+
+  Iterable<Map> upcoming(String selected,String today,Set<(String,String)> known) =>
+    events.where((row){
+      final day=row['day'] as String;
+      return (day==selected||day.compareTo(today)>=0)&&
+        !known.contains((day,row['title'] as String));
+    });
   bool syncFailed=false;
   Future<void> sync()async{
     if(disposed)return;
@@ -97,6 +112,7 @@ class AgendaController {
       if (disposed || token != serial) return;
       id=map?['id'];
       scope=map?['scope'];
+      incoming=map?['incoming'];
       name = map?['name'];
       write = map?['write'] == true;
       events = (map?['events'] as List? ?? []).cast<Map>();
@@ -164,7 +180,7 @@ class AgendaController {
       });
   Future<void> disconnect() => action(() async {
     await channel.invokeMethod('disconnect');
-    id=null;scope=null;syncFailed=false;
+    id=null;scope=null;incoming=null;syncFailed=false;
     serial++;
     events = [];
     name = null;
