@@ -31,6 +31,12 @@ public class MainActivity extends FlutterActivity {
         BiometricManager.Authenticators.DEVICE_CREDENTIAL;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private VaultStorage vault;
+    private DeviceAgenda agenda;
+    private MethodChannel.Result calendarRequest;
+    private boolean calendarAllowed(){
+        return checkSelfPermission(Manifest.permission.READ_CALENDAR)==PackageManager.PERMISSION_GRANTED&&
+               checkSelfPermission(Manifest.permission.WRITE_CALENDAR)==PackageManager.PERMISSION_GRANTED;
+    }
     private LanSession lan;
     private boolean lanForeground;
     private final ExecutorService setup=Executors.newSingleThreadExecutor();
@@ -42,7 +48,7 @@ public class MainActivity extends FlutterActivity {
         if(intent==null||!"br.com.miauapps.OPEN_UPDATE".equals(intent.getAction()))return;
         String id=intent.getStringExtra("envelope");
         intent.removeExtra("envelope");
-        if(id!=null&&LanState.validId(id)&&id.equals(BackgroundService.latest(this)))tapped=id;
+        if(id!=null&&LanState.validId(id)&&id.equals(BackgroundService.latest(this))){tapped=id;vault.sharedVersion++;}
     }
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);
@@ -61,6 +67,10 @@ public class MainActivity extends FlutterActivity {
             candidates.put(Manifest.permission.CAMERA,"Câmera para ler o QR");
         if(android.os.Build.VERSION.SDK_INT>=33)
             candidates.put(Manifest.permission.POST_NOTIFICATIONS,"Notificações de novidades");
+        if(agenda.selected()>=0){
+            candidates.put(Manifest.permission.READ_CALENDAR,"Ler a agenda conectada");
+            candidates.put(Manifest.permission.WRITE_CALENDAR,"Salvar eventos na agenda");
+        }
         for(var e:candidates.entrySet()){
             String permission=e.getKey();
             if(checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED)continue;
@@ -103,9 +113,10 @@ public class MainActivity extends FlutterActivity {
                     disk.execute(()->lan.importBackground());
                 }
             }
-            getWindow().getDecorView().postDelayed(this,400);
+
         }
     };
+    private final Runnable arrival=()->runOnUiThread(checkInbox);
     private CoupleQrView scanner;
     private int scannerId = -1;
     private String scannedQr;
@@ -123,6 +134,7 @@ public class MainActivity extends FlutterActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = new VaultStorage(getNoBackupFilesDir());
         lan = new LanSession(this, vault);
+        agenda=new DeviceAgenda(this);
         super.onCreate(state);
         captureTap(getIntent());
     }
@@ -130,6 +142,29 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
+            "br.com.miauapps.miau_couple/agenda").setMethodCallHandler((call,result)->{
+            if(!vault.isUnlocked()||!lanForeground){result.error("LOCKED","Bloqueado",null);return;}
+            if(call.method.equals("disconnect")){agenda.disconnect();result.success(null);return;}
+            if(call.method.equals("month")&&agenda.selected()<0){result.success(null);return;}
+            if(call.method.equals("allow")){
+                if(calendarAllowed()){result.success(true);return;}
+                if(calendarRequest!=null){result.success(false);return;}
+                calendarRequest=result;
+                requestPermissions(new String[]{Manifest.permission.READ_CALENDAR,Manifest.permission.WRITE_CALENDAR},5825);
+                return;
+            }
+            disk.execute(()->{
+                try{
+                    if(!vault.isUnlocked()||!calendarAllowed())throw new IOException();
+                    Object value=agenda.run(call.method,call.arguments());
+                    runOnUiThread(()->{
+                        if(vault.isUnlocked()&&lanForeground)result.success(value);
+                        else result.error("LOCKED","Bloqueado",null);
+                    });
+                }catch(Exception failure){runOnUiThread(()->result.error("AGENDA","Agenda indisponível",null));}
+            });
+        });
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
             "br.com.miauapps.miau_couple/vault").setMethodCallHandler((call, result) -> {
             try {
@@ -191,6 +226,7 @@ public class MainActivity extends FlutterActivity {
                 if (!call.method.equals("capabilities") &&
                     (!BuildConfig.MIAU_COUPLE_SHARED_TEST || !vault.isUnlocked() || !lanForeground))
                     throw new IllegalStateException("Shared channel unavailable");
+                if("version".equals(call.method)){result.success(vault.sharedVersion);return;}
                 result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SHARED_TEST, call.method, call.arguments(), lan));
             } catch (Exception failure) {
                 result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
@@ -279,6 +315,11 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if(request==5825&&calendarRequest!=null){
+            calendarRequest.success(calendarAllowed()&&vault.isUnlocked());
+            calendarRequest=null;
+            return;
+        }
         if(request==5823&&notificationPermission!=null){
             notificationPermission.success(results.length==1&&results[0]==PackageManager.PERMISSION_GRANTED);
             notificationPermission=null;
@@ -330,6 +371,7 @@ public class MainActivity extends FlutterActivity {
                             }
                             String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
                             if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+                                getWindow().getDecorView().post(checkInbox);
                                 disk.execute(()->{lan.importBackground();lan.resumeInternet();lan.maybeAutoReconnect();});
                             }
                             result.success(opened);
@@ -433,11 +475,15 @@ public class MainActivity extends FlutterActivity {
         lanForeground = true;
         lan.foreground(true);
         BackgroundService.visible(true);
-        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)getWindow().getDecorView().post(checkInbox);
+        if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+            BackgroundService.onArrival=arrival;
+            getWindow().getDecorView().post(checkInbox);
+        }
     }
 
     @Override
     protected void onPause() {
+        if(BackgroundService.onArrival==arrival)BackgroundService.onArrival=null;
         getWindow().getDecorView().removeCallbacks(checkInbox);
         BackgroundService.visible(false);
         lanForeground = false;

@@ -26,7 +26,8 @@ public final class BackgroundService extends JobService {
     private volatile JobParameters job;
     private static boolean permitted(){return visible||SystemClock.elapsedRealtime()<until;}
     private static final Object window=new Object();
-    private static void wake(){synchronized(window){window.notifyAll();}}
+    static volatile Runnable onArrival;
+    static void wake(){synchronized(window){window.notifyAll();}}
     private static boolean awaitWindow(Session session){
         synchronized(window){
             try{
@@ -172,6 +173,8 @@ public final class BackgroundService extends JobService {
         if(result!=BackgroundMailbox.Arrival.STORED)return result;
         String id=BackgroundEnvelope.verify(packet,s.scope.reversed(),s.inbox.sender()).id();
         arrivals.incrementAndGet();
+        Runnable callback=onArrival;
+        if(callback!=null)callback.run();
         if(visible||UUID.fromString(id).version()!=4)return result;
         context.getSharedPreferences("delivery",MODE_PRIVATE).edit().putString("latest",id).apply();
 
@@ -227,6 +230,7 @@ public final class BackgroundService extends JobService {
         try{Thread.sleep(ms);return true;}catch(InterruptedException stop){return false;}
     }
     private static void receive(Context context,Session s){
+        int empty=0;
         while(active==s){
             if(!awaitWindow(s))return;
             try{
@@ -238,7 +242,11 @@ public final class BackgroundService extends JobService {
                     boolean more=s.relay.receive(s.scope.reversed(),s.inbox.sender(),
                         packet->store(context,s,packet,gate),gate,()->{});
                     s.listenerUnavailable=false;
-                    if(!more&&!delay(visible?2000:5000))return;
+                    if(more){empty=0;continue;}
+                    synchronized(window){
+                        if(active!=s)return;
+                        window.wait(visible?(++empty<=4?2000:empty<=10?6000:15000):10000);
+                    }
                 }else{
                     try(ServerSocket listener=s.route.listen(DELIVERY)){
                         s.listener=listener;s.listenerUnavailable=false;
@@ -270,8 +278,10 @@ public final class BackgroundService extends JobService {
                         if(!permitted()||batch!=s.packets)throw new IOException("Queue replaced");
                     },android.os.SystemClock.elapsedRealtime());
                     s.offline=false;
-                    retry=500;
-                    if(!delay(retry))return;
+                    retry=2000;
+                    synchronized(window){
+                        if(active==s&&batch==s.packets)window.wait(s.stored.containsAll(batch.keySet())?0:30000);
+                    }
                     continue;
                 }
                 for(var item:batch.entrySet()){
@@ -290,7 +300,10 @@ public final class BackgroundService extends JobService {
                 }
                 retry=2000;
             }catch(Exception unavailable){s.offline=true;retry=Math.min(visible?5000:30000,retry*2);}
-            if(!delay(retry))return;
+            synchronized(window){
+                try{if(active==s&&batch==s.packets)window.wait(!s.offline&&s.stored.containsAll(batch.keySet())?0:retry);}
+                catch(InterruptedException stop){return;}
+            }
         }
     }
 }

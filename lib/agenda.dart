@@ -1,0 +1,158 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'model.dart';
+
+List<String> milestones(
+  DateTime day,
+  String? start,
+  String? wedding,
+  RelationshipMode mode,
+) {
+  final labels = <String>[];
+  void check(String? raw, String label) {
+    if (raw == null) return;
+    final from = DateTime.parse(raw);
+    final months = (day.year - from.year) * 12 + day.month - from.month;
+    if (months <= 0 || months >= 12 && months % 12 != 0) return;
+    final last = DateUtils.getDaysInMonth(day.year, day.month);
+    if (day.day != (from.day > last ? last : from.day)) return;
+    final years = months ~/ 12;
+    labels.add(
+      '${years == 0
+          ? months == 1
+                ? "1 mês"
+                : "$months meses"
+          : years == 1
+          ? "1 ano"
+          : "$years anos"} $label',
+    );
+  }
+
+  check(start, mode == RelationshipMode.dating ? 'de namoro' : 'juntos');
+  if (mode == RelationshipMode.marriage) check(wedding, 'de casamento');
+  return labels;
+}
+
+class AgendaController {
+  static const channel = MethodChannel('br.com.miauapps.miau_couple/agenda');
+  AgendaController(this.repaint, this.notify);
+  final VoidCallback repaint;
+  final ValueChanged<String> notify;
+  int serial = 0;
+  bool disposed = false, busy = false, write = false, failed = false;
+  String? name, key;
+  DateTime? loaded;
+  List<Map> events = [];
+  void dispose() {
+    disposed = true;
+    serial++;
+    events = [];
+  }
+
+  Future<void> load(DateTime month, {bool force = false}) async {
+    final day = dayKey(DateTime(month.year, month.month));
+    if (!force &&
+        key == day &&
+        loaded != null &&
+        DateTime.now().difference(loaded!).inSeconds < 60)
+      return;
+    final token = ++serial;
+    if (key != day) {
+      events = [];
+      loaded = null;
+    }
+    key = day;
+    try {
+      final map = await channel.invokeMethod<Map>('month', {'day': day});
+      if (disposed || token != serial) return;
+      name = map?['name'];
+      write = map?['write'] == true;
+      events = (map?['events'] as List? ?? []).cast<Map>();
+      loaded = DateTime.now();
+      failed = false;
+    } on MissingPluginException {
+      return;
+    } catch (_) {
+      if (disposed || token != serial) return;
+      events = [];
+      name = null;
+      write = false;
+      failed = true;
+      loaded = null;
+    }
+    repaint();
+  }
+
+  Future<void> action(Future<void> Function() task) async {
+    if (busy || disposed) return;
+    busy = true;
+    repaint();
+    try {
+      await task();
+    } catch (_) {
+      if (!disposed)
+        notify('Confira as permissões de agenda nos ajustes do Android.');
+    } finally {
+      busy = false;
+      if (!disposed) repaint();
+    }
+  }
+
+  Future<void> connect(BuildContext context, DateTime month) =>
+      action(() async {
+        if (await channel.invokeMethod<bool>('allow') != true) {
+          if (!disposed)
+            notify('Permita o acesso à agenda nos ajustes do Android.');
+          return;
+        }
+        if (disposed) return;
+        final options = await channel.invokeListMethod<Map>('list') ?? [];
+        if (!context.mounted || disposed) return;
+        if (options.isEmpty) {
+          notify('Nenhuma agenda Google sincronizada e visível neste celular.');
+          return;
+        }
+        final id = await showDialog<int>(
+          context: context,
+          builder: (ctx) => SimpleDialog(
+            title: const Text('Escolha a agenda Google'),
+            children: [
+              for (final row in options)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(ctx, row['id']),
+                  child: Text(row['name']),
+                ),
+            ],
+          ),
+        );
+        if (id == null || disposed) return;
+        await channel.invokeMethod('select', {'id': id});
+        if (!disposed) await load(month, force: true);
+      });
+  Future<void> disconnect() => action(() async {
+    await channel.invokeMethod('disconnect');
+    serial++;
+    events = [];
+    name = null;
+    write = false;
+    failed = false;
+    loaded = null;
+  });
+  Future<void> saveToGoogle(CalendarEvent event, DateTime month) =>
+      action(() async {
+        final ok = await channel.invokeMethod<bool>('save', {
+          'title': event.title,
+          'note': event.note,
+          'day': event.day,
+        });
+        if (disposed) return;
+        notify(
+          ok == true
+              ? 'Evento salvo na agenda.'
+              : 'Já existe um evento com esse título e data.',
+        );
+        await load(month, force: true);
+      });
+}

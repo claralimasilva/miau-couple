@@ -236,11 +236,12 @@ void main(){
     screen(tester,const Size(320,711),textScale:2);
     final data=CoupleData()..start='2020-01-01';
     final vault=TestVault()..raw=data.encode();
-    var received=1;
+    var received=1,reads=0;
     messenger.setMockMethodCallHandler(channel,(call)async{
       if(call.method=='capabilities')return capability(true);
       if(call.method=='connection')return status(memoryReceived:received,memoryRevoked:received==0);
       if(call.method=='records'){
+        reads++;
         expect((call.arguments as Map)['category'],'MEMORY');
         return {'token':'3'.padLeft(64,'3'),'nextOffset':-1,'records':[{
           'id':token,'author':peer,'category':'MEMORY','revision':1,'subject':'',
@@ -264,6 +265,13 @@ void main(){
     expect(tester.getRect(memory).overlaps(const Rect.fromLTWH(0,0,320,711)),isTrue);
     expect(find.text('Do meu par'),findsOneWidget);
     expect(find.text('Nota do par'),findsOneWidget);
+    final before=reads;
+    await tester.tap(find.bySemanticsLabel('Início'));
+    await tester.pump();
+    await tester.tap(find.bySemanticsLabel('Memórias'));
+    await tester.pump();
+    expect(memory,findsOneWidget);
+    expect(reads,before);
     expect(CoupleData.decode(vault.raw!).entries,isEmpty);
     expect(find.text('Compartilhar'),findsNothing);
     received=0;

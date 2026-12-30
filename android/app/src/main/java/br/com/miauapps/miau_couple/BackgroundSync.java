@@ -147,6 +147,7 @@ final class BackgroundSync {
         byte[] next=queue.encode();
         try{write(QUEUE,next);}finally{Arrays.fill(next,(byte)0);}
         s.packets=packets;
+        BackgroundService.wake();
         JobCache.save(context,s);
     }
 

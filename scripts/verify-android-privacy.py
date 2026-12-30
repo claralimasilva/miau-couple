@@ -77,7 +77,7 @@ def main():
                 if node.get(ns + "name", "").endswith(".BackgroundService")]
     require(len(services) == int(args.shared_test), "Unexpected background service profile")
     if args.shared_test:
-        required |= {"android.permission.POST_NOTIFICATIONS"}
+        required |= {"android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"}
         service = services[0]
         require(service.get(ns + "exported") == "false" and
                 service.get(ns + "permission") == "android.permission.BIND_JOB_SERVICE" and

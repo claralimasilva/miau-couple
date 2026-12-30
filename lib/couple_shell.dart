@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
@@ -7,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'model.dart';
+import 'agenda.dart';
 import 'civil_date_picker.dart';
 import 'lan_link.dart';
 import 'lan_panel.dart';
@@ -164,12 +166,13 @@ class _CoupleShellState extends State<CoupleShell> {
     if (widget.shared != null) unawaited(probeShared());
     if (widget.lan != null) {
       if (sharedCapabilityKnown) unawaited(refreshLan());
-      lanPoll = Timer.periodic(const Duration(seconds: 1), (_) => refreshLan());
+      lanPoll = Timer.periodic(const Duration(seconds: 1), (_) => pollChanges());
     }
   }
 
   @override
   void dispose() {
+    agenda.dispose();
     lanPoll?.cancel();
     lanStatus.dispose();
     super.dispose();
@@ -269,11 +272,11 @@ class _CoupleShellState extends State<CoupleShell> {
         setState(()=>autoAnswerChoice=null);
       final shownCategories=visibleResourceCategories;
       final invalidResources=peerResources.entries.where((e)=>
-        !shownCategories.contains(e.key)||!e.value.matches(next)).map((e)=>e.key).toList();
+        !e.value.matches(next)).map((e)=>e.key).toList();
       if(invalidResources.isNotEmpty)setState((){
         for(final c in invalidResources){peerResources.remove(c);peerReadAt.remove(c);}
       });
-      peerReadAt.removeWhere((c,_)=>!shownCategories.contains(c)||next.grants[c]?.mutual!=true);
+      peerReadAt.removeWhere((c,_)=>next.grants[c]?.mutual!=true);
       final oldNameGrant=sharedConnection?.grants[SharedCategory.name];
       final newNameGrant=next.grants[SharedCategory.name];
       final oldScope=sharedConnection?.scope;
@@ -342,7 +345,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 stillUnlocked:()=>sharedCurrent&&revision==lanRevision&&tab==1&&!lanPanelOpen);
           } catch (_) { calendar=null; }
         }
-      } else { calendar=null;calendarReadAt=null; }
+      }
       if(!sharedCurrent||revision!=lanRevision) return;
       final projections=<SharedCategory,SharedVisibleProjection>{};
       for(final category in shownCategories) {
@@ -367,12 +370,11 @@ class _CoupleShellState extends State<CoupleShell> {
       final newPartnerNotice=hasNewPartnerNotice(sharedConnection,next);
       setState(() {
         peerResources
-          ..clear()
           ..addEntries(projections.entries.where((e)=>visibleResourceCategories.contains(e.key)));
         sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;peerDisplayName=peerName;
         sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified;
         autoAnswerChoice=answerChoice;
-        peerCalendar=tab==1&&!lanPanelOpen?calendar:null;
+        peerCalendar=calendar;
       });
       lanStatus.value=(phase:next.phase,message:next.message,qr:'',matrix:'',code:'',
         confirmationToken:'',paired:next.ready,pending:next.grants.values.any((g)=>g.pending>0),
@@ -833,14 +835,67 @@ class _CoupleShellState extends State<CoupleShell> {
     ]);
   }
 
+  void warmTab(){
+    if(sharedCurrent) WidgetsBinding.instance.addPostFrameCallback((_){
+      if(sharedCurrent && (tab==1&&peerCalendar==null || visibleResourceCategories.any((c)=>!peerResources.containsKey(c))))unawaited(refreshShared());
+    });
+  }
+
+  int? stamp;
+  int quiet=0;
+  bool checking=false;
+  Future<void> pollChanges() async {
+    if(!Platform.isAndroid){await refreshLan();return;}
+    if(!sharedCurrent||lanPanelOpen||sharedConnection?.ready!=true){await refreshLan();return;}
+    if(checking||lanBusy||lanReading)return;
+    checking=true;
+    try{
+      final version=await const MethodChannel('br.com.miauapps.miau_couple/shared-v2').invokeMethod<int>('version');
+      if(!sharedCurrent)return;
+      if(version!=null&&stamp==version&&++quiet<30)return;
+      if(version!=stamp){peerReadAt.clear();calendarReadAt=null;}
+      quiet=0;
+      stamp=version;
+    }on MissingPluginException { /* Legacy transport */ }
+    on PlatformException {stamp=null;}
+    finally{checking=false;}
+    if(mounted)await refreshLan();
+  }
+
   void go(int value) => setState(() {
-    if (tab != value) { peerCalendar=null;calendarReadAt=null;clearPeerResources(); }
+    if(value==1)unawaited(agenda.load(month));
+    warmTab();
     tab = value;
     if (value == 4) {
       openKind = null;
       returnHome = false;
     }
   });
+
+  void showHelp(){
+    final (title,steps)=switch(tab){
+      0=>('Início',['Toque no seu humor para registrar como está hoje. Você pode mudar a escolha durante o dia.',
+      'Use os atalhos para responder à pergunta do dia ou abrir seus planos.',
+      'Em Nós, confira as datas do relacionamento e conecte o celular do seu par.']),
+      1=>('Calendário',['Use as setas para mudar de mês ou toque em Escolher data. O coração grande marca cada mês até o primeiro aniversário e depois cada ano.',
+      'Registrar dia marca um dia de intimidade. Para criar um compromisso, use Adicionar evento.',
+      if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Selecione um dia para importar um compromisso. Para copiar um evento seu para o Google, abra as opções dele.']),
+      2=>('Perguntas',['Escolha uma opção ou escreva sua resposta. Depois, salve.',
+      'Abra a biblioteca para buscar perguntas por tema, criar uma pergunta ou rever suas respostas.',
+      if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
+      3=>('Memórias',['Toque em Adicionar memória, dê um título e escolha a data. Inclua os detalhes que quiser lembrar.',
+      'Abra as opções da sua memória para editar ou remover. As lembranças recebidas ficam identificadas com “Do meu par”.']),
+      _ when openKind==ItemKind.gift=>('Presentes desejados',['Adicione o que gostaria de ganhar. Use a nota para indicar cor, tamanho ou um link.', 'Use as opções do presente para editar ou remover.']),
+      _ when openKind!=null=>('Planos e listas',['Adicione um plano com data para ver a contagem em Nós.', 'Escolha uma categoria para adicionar itens à lista e marque o que já fizeram.']),
+      _=>('Nós',['Escolha o tipo de relacionamento e informe as datas para ver as comemorações no calendário.',data.mode.description,
+      'Em Planos e listas, organize o que querem fazer. Em Presentes desejados, anote ideias de presentes.',
+      if(sharedEnabled)'Em Conexão e privacidade, um celular mostra o QR e o outro faz a leitura. Comparem o código antes de confirmar. Ali vocês podem revisar o compartilhamento e parar a sincronização.']),
+    };
+    showDialog<void>(context:context,builder:(ctx)=>AlertDialog(scrollable:true,title:Text('Como usar · $title'),
+      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        for(final (i,step) in steps.indexed)Padding(padding:const EdgeInsets.only(bottom:12),child:Text('${i+1}. $step')),
+      ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Entendi'))]));
+  }
 
   Widget page(List<Widget> children) => Center(
     child: ConstrainedBox(
@@ -903,6 +958,8 @@ class _CoupleShellState extends State<CoupleShell> {
             ),
           ),
           actions: [
+            IconButton(tooltip:'Como usar esta página',onPressed:showHelp,icon:const Icon(Icons.help_outline)),
+            const SizedBox(width:8),
             IconButton.outlined(
               tooltip: data.dark ? 'Ativar tema claro' : 'Ativar tema escuro',
               onPressed: widget.saving
@@ -914,6 +971,7 @@ class _CoupleShellState extends State<CoupleShell> {
                     : Icons.dark_mode_outlined,
               ),
             ),
+            const SizedBox(width:8),
             Tooltip(
               message: 'Bloquear cantinho',
               excludeFromSemantics: true,
@@ -1410,6 +1468,28 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
+  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);});
+  List<String> celebrations(DateTime day)=>milestones(day,data.start,data.wedding,data.mode);
+  Widget agendaPanel(String dateKey)=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(agenda.name??'Agenda Google',style:Theme.of(context).textTheme.titleMedium),
+    if(agenda.failed)const Text('Agenda indisponível. Confira o acesso no Android.'),
+    if(agenda.name==null)...[
+      const Text('Só você vê os compromissos até decidir importar um deles.'),
+      OutlinedButton.icon(onPressed:agenda.busy?null:()=>agenda.connect(context,month),icon:const Icon(Icons.calendar_month),label:const Text('Conectar Agenda Google')),
+    ]else ...[
+      if(!agenda.write)const Text('Somente leitura'),
+      if(!agenda.events.any((e)=>e['day']==dateKey))const Text('Sem compromissos do Google neste dia.'),
+      for(final row in agenda.events.where((e)=>e['day']==dateKey))
+        ListTile(contentPadding:EdgeInsets.zero,title:Text(row['title']),subtitle:Text(row['time']),
+          trailing:IconButton(tooltip:'Importar para o casal',icon:const Icon(Icons.add_circle_outline),
+          onPressed:localMutationBlocked?null:()=>editCalendarEvent(importTitle:row['title']))),
+    ],
+    if(agenda.name!=null||agenda.failed)Wrap(spacing:12,runSpacing:8,children:[
+      TextButton(onPressed:agenda.busy?null:()=>agenda.load(month,force:true),child:const Text('Atualizar agenda')),
+      TextButton(onPressed:agenda.busy?null:agenda.disconnect,child:const Text('Desconectar')),
+    ]),
+  ]));
+
   void changeMonth(int delta) => setState(() {
     month = DateTime(month.year, month.month + delta);
     final last = DateUtils.getDaysInMonth(month.year, month.month);
@@ -1418,12 +1498,13 @@ class _CoupleShellState extends State<CoupleShell> {
       month.month,
       math.min(selectedDay.day, last),
     );
-    selectedDay = proposed.isAfter(now) ? DateUtils.dateOnly(now) : proposed;
+    selectedDay = proposed;
+    unawaited(agenda.load(month));
   });
 
   Widget calendar() {
     final locale = MaterialLocalizations.of(context);
-    final currentMonth = DateTime(now.year, now.month);
+    final currentMonth = DateTime(now.year+20);
     final firstMonth = DateTime(1900);
     final offset = (month.weekday % 7 - locale.firstDayOfWeekIndex + 7) % 7;
     final days = DateUtils.getDaysInMonth(month.year, month.month);
@@ -1451,10 +1532,7 @@ class _CoupleShellState extends State<CoupleShell> {
           fontWeight: FontWeight.bold,
         ),
       ),
-      const SizedBox(height: 5),
-      Text(sharedEnabled
-        ? 'Seus registros e os compartilhados pelo seu par aparecem separados.'
-        : 'Seu registro de intimidade. Os dias marcados ficam neste aparelho.'),
+      if(!sharedEnabled)const Text('Os dias marcados ficam neste aparelho.'),
       const SizedBox(height: 10),
       Panel(
         inset: 8,
@@ -1509,22 +1587,21 @@ class _CoupleShellState extends State<CoupleShell> {
                 final day = index - 7 - offset + 1;
                 if (day < 1 || day > days) return const SizedBox.shrink();
                 final date = DateTime(month.year, month.month, day);
-                final allowed = !date.isAfter(now);
+                final special=celebrations(date);
                 final dateId=dayKey(date);
                 final marked = data.intimateDays.contains(dateId);
                 final peerMarked=peerDays.contains(dateId);
                 final hasPeerEvent=eventDays.contains(dateId);
+                final hasEvent=agenda.events.any((e)=>e['day']==dateId)||data.calendarEvents.any((e)=>e.day==dateId);
                 final chosen = DateUtils.isSameDay(selectedDay, date);
                 return Semantics(
                   label:
-                      '${locale.formatFullDate(date)}${marked ? ', meu registro' : ''}${peerMarked?', registro do meu par':''}${hasPeerEvent?', evento do meu par':''}',
+                      '${locale.formatFullDate(date)}${special.isEmpty?'':', ${special.join(', ')}'}${hasEvent?', compromisso':''}${marked ? ', meu registro' : ''}${peerMarked?', registro do meu par':''}${hasPeerEvent?', evento do meu par':''}',
                   selected: chosen,
                   button: true,
-                  enabled: allowed,
+
                   child: InkWell(
-                    onTap: allowed
-                        ? () => setState(() => selectedDay = date)
-                        : null,
+                    onTap: () => setState(() => selectedDay = date),
                     borderRadius: BorderRadius.circular(11),
                     child: Container(
                       margin: const EdgeInsets.all(1),
@@ -1542,19 +1619,15 @@ class _CoupleShellState extends State<CoupleShell> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  '$day',
-                                  style: TextStyle(
-                                    color: allowed
-                                        ? null
-                                        : colors.onSurfaceVariant,
-                                  ),
-                                ),
-                                if (marked||peerMarked||hasPeerEvent)
+                                Stack(alignment:Alignment.center,children:[
+                                  if(special.isNotEmpty)Icon(Icons.favorite,size:36,color:colors.primary.withAlpha(75)),
+                                  Text('$day',style:TextStyle(fontWeight:special.isEmpty?null:FontWeight.bold)),
+                                ]),
+                                if (marked||peerMarked||hasPeerEvent||hasEvent)
                                   Row(mainAxisSize:MainAxisSize.min,children:[
                                     if(marked)Icon(Icons.favorite,size:10,color:colors.primary),
                                     if(peerMarked)Icon(Icons.favorite_border,size:10,color:colors.secondary),
-                                    if(hasPeerEvent)Icon(Icons.event_outlined,size:10,color:colors.tertiary),
+                                    if(hasPeerEvent||hasEvent)Icon(Icons.event_outlined,size:10,color:colors.tertiary),
                                   ]),
                               ],
                             ),
@@ -1571,7 +1644,8 @@ class _CoupleShellState extends State<CoupleShell> {
               locale.formatFullDate(selectedDay),
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Semantics(
+            for(final label in celebrations(selectedDay))Text(label,style:Theme.of(context).textTheme.titleMedium?.copyWith(color:colors.primary)),
+            if(!selectedDay.isAfter(now))Semantics(
               liveRegion: true,
               child: Text(registered ? 'Dia registrado' : 'Dia sem registro'),
             ),
@@ -1589,7 +1663,7 @@ class _CoupleShellState extends State<CoupleShell> {
               spacing: 8,
               runSpacing: 6,
               children: [
-                FilledButton(
+                if(!selectedDay.isAfter(now))FilledButton(
                   style: registered ? removeStyle : null,
                   onPressed: localMutationBlocked
                       ? null
@@ -1634,6 +1708,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedEnabled) ...[
         sharedDeliveryStatus(SharedCategory.intimacy),
         peerButton(SharedCategory.intimacy,label:'Todos os dias compartilhados pelo meu par'),
+        const SizedBox(height:12),agendaPanel(dateKey),
         const Section('Eventos do calendário'),
         sharedDeliveryStatus(SharedCategory.calendar),
         FilledButton.tonalIcon(onPressed:localMutationBlocked?null:()=>editCalendarEvent(),
@@ -1643,10 +1718,13 @@ class _CoupleShellState extends State<CoupleShell> {
             contentPadding:EdgeInsets.zero,title:Text(event.title),subtitle:Text('${locale.formatShortDate(DateTime.parse(event.day))}${event.note.isEmpty?'':'\n${event.note}'}'),
             trailing:PopupMenuButton<String>(enabled:!localMutationBlocked,tooltip:'Opções de ${event.title}',
               onSelected:(value)async{
-                if(value=='edit')await editCalendarEvent(event:event);
+                if(value=='google'){
+                  if(await confirm('Copiar título e nota para ${agenda.name} como evento de dia inteiro? Quem tem acesso à agenda poderá ler essa cópia.')&&mounted)await agenda.saveToGoogle(event,month);
+                }else if(value=='edit')await editCalendarEvent(event:event);
                 else await removeLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Remover evento?',
                   ()=>widget.save((d)=>d.calendarEvents.removeWhere((row)=>row.id==event.id)));
               },itemBuilder:(_)=>[
+                if(agenda.write&&!agenda.busy)const PopupMenuItem(value:'google',child:Text('Salvar na Agenda Google')),
                 const PopupMenuItem(value:'edit',child:Text('Editar')),
                 PopupMenuItem(value:'remove',child:Text('Remover',style:TextStyle(color:colors.error))),
               ]),
@@ -1663,11 +1741,12 @@ class _CoupleShellState extends State<CoupleShell> {
     ]);
   }
 
-  Future<void> editCalendarEvent({CalendarEvent? event}) async {
+  Future<void> editCalendarEvent({CalendarEvent? event,String? importTitle}) async {
     if(localMutationBlocked)return;
     await edit(
       heading:event==null?'Adicionar evento':'Editar evento',
-      label:'Título',limit:160,action:'Salvar evento',initial:event?.title??'',
+      label:'Título',limit:160,action:'Salvar evento',initial:event?.title??importTitle??'',
+      introduction:importTitle==null?null:'Ao salvar, você cria uma cópia para este dia. Seu par poderá vê-la se o compartilhamento de eventos estiver ativo.',
       note:event?.note??'',date:event?.day??dayKey(selectedDay),withDate:true,
       commit:(title,note,date)async{
         if(!isCivilDate(date)||!mounted)return false;
@@ -1702,13 +1781,14 @@ class _CoupleShellState extends State<CoupleShell> {
       context: context,
       initialDate: selectedDay,
       firstDate: DateTime(1900),
-      lastDate: now,
+      lastDate: DateTime(now.year+20),
       helpText: 'Escolher dia do calendário',
     );
     if (choice != null && mounted)
       setState(() {
         selectedDay = choice;
         month = DateTime(choice.year, choice.month);
+        unawaited(agenda.load(month));
       });
   }
 
@@ -1819,7 +1899,7 @@ class _CoupleShellState extends State<CoupleShell> {
             if (answered) const Text('Respondida hoje.'),
             if (skipped && !answered) const Text('Pergunta pausada por hoje.'),
             if (!answered && !skipped) ...[
-              const Text('Escolha uma opção ou escreva sua resposta.'),
+
               const SizedBox(height: 8),
               OutlinedButton(
                 onPressed: () =>
@@ -2126,15 +2206,14 @@ class _CoupleShellState extends State<CoupleShell> {
     bool includeLists = false,
     bool fromHome = false,
   }) => setState(() {
-    clearPeerResources();
     tab = 4;
     openKind = kind;
+    warmTab();
     showLists = includeLists;
     returnHome = fromHome;
   });
 
   void closeEntries() => setState(() {
-    clearPeerResources();
     openKind = null;
     if (returnHome) tab = 0;
     returnHome = false;
@@ -2236,7 +2315,7 @@ class _CoupleShellState extends State<CoupleShell> {
               ],
             ),
             const SizedBox(height: 8),
-            Text(data.mode.description),
+
             const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: pickStart,
@@ -2400,19 +2479,6 @@ class _CoupleShellState extends State<CoupleShell> {
                   : kind.label),
         ),
 
-        if (entries.isEmpty && peerRows.isEmpty && category == null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(switch (kind) {
-              ItemKind.memory =>
-                'Guarde uma lembrança com uma data e os detalhes do dia.',
-              ItemKind.goal =>
-                'Adicione um plano com uma data para acompanhar a contagem em Nós.',
-              ItemKind.gift =>
-                'Anote o que gostaria de ganhar e inclua detalhes para lembrar depois.',
-              ItemKind.list => '',
-            }),
-          ),
         if (kind == ItemKind.memory)
           SizedBox(
             width: double.infinity,
