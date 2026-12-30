@@ -6,7 +6,9 @@ recursos, acesso pela internet, notificações remotas ou restauração de backu
 transmissão real, permissão, chave, servidor, banco ou configuração de rede foi alterada.
 
 Base: `d9cf383b05c17c80bf50fdf6e7b96ba1df1af7d7`. A primeira rodada Java 21
-compilou o núcleo e passou 107 verificações sintéticas em dois peers. Nenhum Flutter ou
+compilou o núcleo e passou 107 verificações em dois peers. A revisão de segurança
+vinculou o reveal a prompt e autor, validou autoridade persistente DAILY e a rodada
+revisada Java 21 passou 129 verificações sintéticas. Nenhum Flutter ou
 Android físico foi executado; o código abaixo ainda precisa de integração e revisão.
 
 ## Divisão do aplicativo
@@ -30,8 +32,12 @@ Android físico foi executado; o código abaixo ainda precisa de integração e 
    de calendário), respostas, memórias, metas, listas, presentes, datas da relação,
    nome, pergunta diária. Por categoria, ambos recebem e aceitam localmente;
    valores pessoais e fotos não fazem parte do protocolo. Respostas exigem adicionalmente
-   aceite individual de cada pessoa para revelar a mesma pergunta (ID estável
-   opaco, não conteúdo). Nenhum rascunho nem histórico anterior é capturado
+   aceite individual de cada pessoa para revelar a mesma pergunta e a mesma
+   revisão de texto. O ID composto q2/escopo/id/SHA-256(prompt UTF-8 exato)
+   inclui autor do custom e digest da versão; não transmite o prompt no controle.
+   Mudança de texto, mesmo ID local, exige novo aceite dos dois. O frame de
+   resposta carrega o prompt exato e seu digest é conferido; o ACK vincula a
+   mesma referência e fence. O escopo é builtin ou um dos dois fingerprints. Nenhum rascunho nem histórico anterior é capturado
    automaticamente. A tela futura deve distinguir ativar categoria de selecionar
    registros antigos, e nunca afirmar que revogar apagará o que o parceiro já leu.
 4. **Transporte**: manter TLS mútuo/pins atuais, Wi-Fi privado, QR com expiração,
@@ -86,7 +92,9 @@ O núcleo contém categoria DAILY com UUID determinístico por epoch e dia civil
 `dailyCoordinator()` escolhe fingerprint lexicograficamente menor, sem
 identificar gênero, papel ou orientação. Um registro de atribuição contém dia
 (`subject`), ID da pergunta e digest do pool; revisão 1, imutável. O receptor
-rejeita autoria contrária e o coordenador não pode rerrolar uma data já atribuída.
+rejeita autoria contrária e o coordenador não pode rerrolar uma data já atribuída. A decodificação
+persistente também recusa slots vivos ou aposentados de autor/coordenador,
+UUID diário ou revisão incorretos, antes de reconstruir a projeção.
 Não seleciona uma pergunta de verdade: o algoritmo do app precisa ser feito
 antes de ativar a categoria.
 

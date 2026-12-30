@@ -9,7 +9,8 @@ final class SharedJournalTest {
     static final String EPOCH = "24b85e5d-52bb-420a-9d1d-f7fdec3d53ad";
     static final String OTHER_EPOCH = "fc64bde4-22ff-45bb-b86c-383ffc0d94d6";
     static final String A = "1".repeat(64), B = "2".repeat(64), OTHER = "3".repeat(64);
-    static final String QUESTION = "builtin:daily-001";
+    static final String PROMPT = "Pergunta 🎀";
+    static final String QUESTION = SharedJournal.answerSubject("builtin", "daily-001", PROMPT);
     static int checks;
     private static void check(boolean value, String name) {
         if (!value) throw new AssertionError(name);
@@ -65,7 +66,7 @@ final class SharedJournalTest {
             case MOOD -> List.of("2026-12-30","love");
             case CALENDAR -> List.of("2026-12-30","Encontro","Local sintético");
             case INTIMACY -> List.of("2026-12-30");
-            case ANSWER -> List.of("Pergunta 🎀","Resposta\nexata ç","2026-12-30T01:03:00Z");
+            case ANSWER -> List.of(PROMPT,"Resposta\nexata ç","2026-12-30T01:03:00Z");
             case MEMORY,PLAN,LIST,GIFT -> List.of("Lembrança","Nota\n🐈","2026-12-30","0","general");
             case DATES -> List.of("marriage","2020-01-01","2024-02-29");
             case NAME -> List.of("Pessoa A");
@@ -219,8 +220,112 @@ final class SharedJournalTest {
         reject(()->memories.a().queue(id(304),Category.MEMORY,"",false,
                 List.of("title","note","","0","general","private profile")),"extra fields");
     }
+    private static Pair answerGrants(Pair p, String localQuestion, String remoteQuestion) throws Exception {
+        SharedJournal a=p.a().allowReveal(localQuestion,true), b=p.b().allowReveal(remoteQuestion,true);
+        for(var c:a.revealFrames()) b=b.accept(c);
+        for(var c:b.revealFrames()) a=a.accept(c);
+        return new Pair(a,b);
+    }
+    private static void immutableAnswerConsent() throws Exception {
+        Pair both=grant(fresh(),Category.ANSWER);
+        String modified=SharedJournal.answerSubject("builtin","daily-001","Outra pergunta");
+        check(!QUESTION.equals(modified),"edited exact prompt distinct consent");
+        Pair divergent=answerGrants(both,QUESTION,modified);
+        reject(()->divergent.a().queue(id(401),Category.ANSWER,QUESTION,false,sample(Category.ANSWER)),
+                "other prompt version not granted");
+        reject(()->divergent.b().queue(id(402),Category.ANSWER,modified,false,
+                List.of("Outra pergunta","resposta","2026-12-30T01:00:00Z")),
+                "other direction cannot reveal divergent same ID");
+        Pair agreed=reveal(both,QUESTION);
+        reject(()->agreed.a().queue(id(403),Category.ANSWER,QUESTION,false,
+                List.of("Outra pergunta","resposta","2026-12-30T01:00:00Z")),
+                "queue rejects prompt mismatch even with consent");
+        var a=agreed.a().queue(id(404),Category.ANSWER,QUESTION,false,sample(Category.ANSWER));
+        SharedJournal.Change good=a.pending().get(0);
+        reject(()->new SharedJournal.Change(EPOCH,A,good.id(),Category.ANSWER,
+                good.revision(),QUESTION,false,List.of("Outra pergunta","resposta","2026-12-30T01:00:00Z"),
+                good.fence()),"wire constructor rejects mismatched prompt");
+        // Tampering one byte of the exact prompt still invalidates the decoded message.
+        byte[] bytes=SharedJournal.encodeMessage(good);
+        byte[] tampered=replaceAscii(bytes,"Pergunta","Perguntx");
+        reject(()->SharedJournal.decodeMessage(tampered),"codec rejects modified prompt bytes");
+        var applied=agreed.b().accept(good);
+        var wrongReceipt=new SharedJournal.Receipt(EPOCH,B,good.id(),Category.ANSWER,
+                good.revision(),modified,good.fence().reversed());
+        reject(()->a.accept(wrongReceipt),"ack bound to exact question digest");
+        check(applied.next().peerProjection().get(0).subject().equals(QUESTION),"received version exact");
+        String custom=SharedJournal.answerSubject(A,"custom-1","Versão original");
+        String edited=SharedJournal.answerSubject(A,"custom-1","Versão editada");
+        String otherAuthor=SharedJournal.answerSubject(B,"custom-1","Versão original");
+        check(!custom.equals(edited) && !custom.equals(otherAuthor),"author and version scoped");
+        Pair customBoth=reveal(both,custom);
+        reject(()->customBoth.a().queue(id(405),Category.ANSWER,edited,false,
+                List.of("Versão editada","resposta","2026-12-30T01:00:00Z")),"edited custom not auto-granted");
+        reject(()->customBoth.b().queue(id(406),Category.ANSWER,otherAuthor,false,
+                List.of("Versão original","resposta","2026-12-30T01:00:00Z")),"same local ID other owner not granted");
+        String outsider=SharedJournal.answerSubject(OTHER,"custom-1","Versão original");
+        reject(()->both.a().allowReveal(outsider,true),"unpaired author not allowed");
+        Pair explicitNew=reveal(customBoth,edited);
+        var editedEntry=explicitNew.a().queue(id(407),Category.ANSWER,edited,false,
+                List.of("Versão editada","resposta","2026-12-30T01:00:00Z"));
+        check(explicitNew.b().accept(editedEntry.pending().get(0)).next().peerProjection().size()==1,
+                "new explicit bilateral grant permitted");
+    }
+    private static byte[] replaceAscii(byte[] original, String from, String to) {
+        byte[] f=from.getBytes(StandardCharsets.US_ASCII), t=to.getBytes(StandardCharsets.US_ASCII);
+        if(f.length!=t.length) throw new AssertionError("fixture replacement length");
+        byte[] b=original.clone();
+        int count=0;
+        for(int i=0;i<=b.length-f.length;i++) {
+            if(Arrays.equals(b,i,i+f.length,f,0,f.length)) {
+                System.arraycopy(t,0,b,i,t.length); i+=f.length-1; count++;
+            }
+        }
+        if(count==0) throw new AssertionError("fixture field not found");
+        return b;
+    }
+    private static byte[] swapFingerprints(byte[] state) {
+        // Synthetic serialized corruption; there is no real user vault or secret.
+        String temporary="4".repeat(64);
+        return replaceAscii(replaceAscii(replaceAscii(state,A,temporary),B,A),temporary,B);
+    }
+    private static void persistedDailyAuthority() throws Exception {
+        Pair p=grant(fresh(),Category.DAILY);
+        String day="2026-12-30", rid=SharedJournal.dailyId(EPOCH,day);
+        SharedJournal a=p.a().queue(rid,Category.DAILY,day,false,sample(Category.DAILY));
+        var b=p.b().accept(a.pending().get(0)).next();
+        check(persisted(a).pending().size()==1 && persisted(b).peerProjection().size()==1,
+                "valid live daily state round trips");
+        reject(()->SharedJournal.decode(swapFingerprints(a.encode()),EPOCH,B,A),
+                "live outbound wrong coordinator fails readSlots");
+        reject(()->SharedJournal.decode(swapFingerprints(b.encode()),EPOCH,A,B),
+                "live inbound wrong coordinator fails readSlots");
+        SharedJournal retiredA=a.allow(Category.DAILY,false);
+        SharedJournal retiredB=b.allow(Category.DAILY,false);
+        check(persisted(retiredA).pending().isEmpty() && persisted(retiredB).peerProjection().isEmpty(),
+                "valid retired watermark round trips");
+        reject(()->SharedJournal.decode(swapFingerprints(retiredA.encode()),EPOCH,B,A),
+                "retired outbound wrong coordinator rejected");
+        reject(()->SharedJournal.decode(swapFingerprints(retiredB.encode()),EPOCH,A,B),
+                "retired inbound wrong coordinator rejected");
+        String wrongId=id(999);
+        reject(()->SharedJournal.decode(replaceAscii(retiredA.encode(),rid,wrongId),EPOCH,A,B),
+                "retired daily wrong canonical ID rejected");
+        // Retired state contains the record revision immediately after encoded date
+        // subject; corrupt its long value from 1 to 2 with valid remaining lengths.
+        byte[] malformed=retiredA.encode().clone();
+        byte[] marker=day.getBytes(StandardCharsets.US_ASCII);
+        int offset=-1;
+        for(int i=0;i<=malformed.length-marker.length;i++)
+            if(Arrays.equals(malformed,i,i+marker.length,marker,0,marker.length))
+                offset=i+marker.length;
+        check(offset>=0 && java.nio.ByteBuffer.wrap(malformed,offset,8).getLong()==1,
+                "fixture located retired revision");
+        java.nio.ByteBuffer.wrap(malformed,offset,8).putLong(2L);
+        reject(()->SharedJournal.decode(malformed,EPOCH,A,B),"retired daily wrong revision rejected");
+    }
     public static void main(String[] args) throws Exception {
-        resources(); replayAndLoss(); revocation(); limits();
+        resources(); replayAndLoss(); revocation(); limits(); immutableAnswerConsent(); persistedDailyAuthority();
         System.out.println("SharedJournal v2 synthetic checks: "+checks+" passed");
     }
 }

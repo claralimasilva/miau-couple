@@ -6,6 +6,8 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
@@ -76,7 +78,7 @@ final class SharedJournal {
                   Version value) implements Message {
         Reveal {
             binding(epoch, sender);
-            questionId(question);
+            answerRef(question);
             if (senderConsent <= 0 || receiverConsent <= 0) throw invalid("Reveal fence");
             Objects.requireNonNull(value);
         }
@@ -208,7 +210,7 @@ final class SharedJournal {
     }
 
     SharedJournal allowReveal(String question, boolean value) {
-        questionId(question);
+        requireAnswerScope(question);
         if (!mutuallyAllowed(Category.ANSWER)) throw invalid("Answers not shared");
         Version was = localReveal(question);
         Version next = was.change(value);
@@ -221,6 +223,7 @@ final class SharedJournal {
 
     SharedJournal accept(Reveal message) {
         requirePeer(message);
+        requireAnswerScope(message.question());
         if (!mutuallyAllowed(Category.ANSWER)
                 || message.senderConsent() != remoteConsent(Category.ANSWER).number()
                 || message.receiverConsent() != localConsent(Category.ANSWER).number())
@@ -263,6 +266,7 @@ final class SharedJournal {
         if (!mutuallyAllowed(category)) throw invalid("Mutual consent required");
         long ownReveal = 0, peerReveal = 0;
         if (category == Category.ANSWER) {
+            requireAnswerScope(subject);
             Version a = localReveal(subject), b = remoteReveal(subject);
             if (!a.allowed() || !b.allowed()) throw invalid("Mutual reveal required");
             ownReveal = a.number(); peerReveal = b.number();
@@ -400,6 +404,53 @@ final class SharedJournal {
         if (value == null || !value.matches("[A-Za-z0-9._:-]{1,160}"))
             throw invalid("Invalid question ID");
     }
+    /**
+     * Answer grants bind the immutable exact prompt, including custom author
+     * scope. A stable ID alone is insufficient: edits and divergent built-in
+     * catalogs must get independent reveal consent. Scope is either the fixed
+     * built-in namespace or a current pairing member's fingerprint.
+     */
+    private record AnswerRef(String scope, String id, String digest) {}
+
+    private static AnswerRef answerRef(String value) {
+        if (value == null || value.length() > 300) throw invalid("Invalid answer reference");
+        String[] parts = value.split("/", -1);
+        if (parts.length != 4 || !parts[0].equals("q2")
+                || !(parts[1].equals("builtin") || parts[1].matches("[0-9a-f]{64}"))
+                || !parts[3].matches("[0-9a-f]{64}")) throw invalid("Invalid answer reference");
+        questionId(parts[2]);
+        return new AnswerRef(parts[1], parts[2], parts[3]);
+    }
+
+    static String answerSubject(String scope, String id, String prompt) {
+        string(prompt, 1600, true, false);
+        String answer = "q2/" + scope + "/" + id + "/" + promptDigest(prompt);
+        answerRef(answer);
+        return answer;
+    }
+
+    private static String promptDigest(String prompt) {
+        try {
+            // No normalization: exact UTF-8 prompt bytes bind the displayed version.
+            byte[] bytes = MessageDigest.getInstance("SHA-256").digest(utf8(prompt));
+            char[] hex = new char[bytes.length * 2];
+            String alphabet = "0123456789abcdef";
+            for (int i=0; i<bytes.length; i++) {
+                hex[2*i] = alphabet.charAt((bytes[i] >>> 4) & 15);
+                hex[2*i+1] = alphabet.charAt(bytes[i] & 15);
+            }
+            return new String(hex);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+
+    private void requireAnswerScope(String reference) {
+        AnswerRef ref = answerRef(reference);
+        if (!ref.scope().equals("builtin") && !ref.scope().equals(own) && !ref.scope().equals(peer))
+            throw invalid("Unknown custom question author");
+    }
+
     static String dailyId(String epoch, String date) {
         uuid(epoch);
         date(date, false);
@@ -418,7 +469,7 @@ final class SharedJournal {
         } catch (DateTimeParseException e) { throw invalid("Invalid date"); }
     }
     private static void subject(Category category, String value) {
-        if (category == Category.ANSWER) questionId(value);
+        if (category == Category.ANSWER) answerRef(value);
         else if (category == Category.DAILY) date(value, false);
         else if (!value.isEmpty()) throw invalid("Unexpected subject");
     }
@@ -471,6 +522,8 @@ final class SharedJournal {
             case ANSWER -> {
                 count(f, 3);
                 string(f.get(0), 1600, true, false);
+                if (!answerRef(subject).digest().equals(promptDigest(f.get(0))))
+                    throw invalid("Answer prompt revision mismatch");
                 string(f.get(1), 6000, true, false);
                 string(f.get(2), 40, false, false);
                 try { java.time.Instant.parse(f.get(2)); }
@@ -684,6 +737,8 @@ final class SharedJournal {
                 result.remote.put(c,readVersion(in));
             }
             readReveals(in,result.localReveals); readReveals(in,result.remoteReveals);
+            for (String key : result.localReveals.keySet()) result.requireAnswerScope(key);
+            for (String key : result.remoteReveals.keySet()) result.requireAnswerScope(key);
             if (!result.mutuallyAllowed(Category.ANSWER)
                     && (!result.localReveals.isEmpty() || !result.remoteReveals.isEmpty()))
                 throw new IOException("Reveal without category consent");
@@ -699,7 +754,7 @@ final class SharedJournal {
         int n=in.readInt();
         if (n < 0 || n > MAX_REVEALS) throw new IOException("Reveal count");
         for (int i=0; i<n; i++) {
-            String key=readString(in); questionId(key);
+            String key=readString(in); answerRef(key);
             if (target.put(key,readVersion(in)) != null) throw new IOException("Duplicate reveal");
         }
     }
@@ -710,6 +765,12 @@ final class SharedJournal {
         for(int i=0; i<n; i++) {
             String id=readString(in); uuid(id); Category c=readCategory(in); String subject=readString(in);
             long revision=in.readLong(); boolean pending=readBoolean(in);
+            // Enforce daily authorship even for tombstones/retired watermarks
+            // with no Change payload. Never let a corrupt journal appoint both.
+            if (c == Category.DAILY && (!id.equals(dailyId(epoch, subject))
+                    || revision != 1 || outgoing != dailyCoordinator()))
+                throw new IOException("Daily slot authority");
+            if (c == Category.ANSWER) requireAnswerScope(subject);
             int length=in.readInt();
             if (length < 0 || length > MAX_FRAME_BYTES) throw new IOException("Record length");
             Change change=null;
