@@ -53,6 +53,44 @@ final class BackgroundSync {
         return new BackgroundService.Session(route,identity,scope,inbox,peer);
     }
 
+    // Called only over the mutually confirmed, pinned QR connection.
+    void bindInternet(javax.net.ssl.SSLSocket tls,DataInputStream in,DataOutputStream out,
+                      SharedReconnect.Current gate)throws Exception{
+        gate.check();
+        if(!scope.recipient().equals(LanTls.peerPin(tls)))throw new IOException("Unexpected peer");
+        var remote=BackgroundOutbox.exchange(in,out,keys(true).getPublic());
+        byte[] cert=tls.getSession().getPeerCertificates()[0].getEncoded();
+        var buffer=new ByteArrayOutputStream();
+        var data=new DataOutputStream(buffer);
+        data.writeInt(cert.length);data.write(cert);data.write(remote.getEncoded());
+        byte[] binding=buffer.toByteArray();
+        gate.check();
+        var s=session(null,binding);
+        byte[] old=read(PEER);
+        if(old==null){
+            s.inbox.initialize();
+            write(PEER,binding);
+        }else if(!Arrays.equals(binding,old))throw new IOException("Enrollment changed");
+        byte[] previous=read("relay");
+        byte[] local=previous==null?new byte[32]:Arrays.copyOf(previous,32);
+        if(previous==null)new SecureRandom().nextBytes(local);
+        byte[] tokens=InternetRelay.exchange(in,out,local);
+        gate.check();
+        // A peer may have lost the final write. Only the confirmed TLS
+        // session can replace that peer's routing capability.
+        write("relay",tokens);
+        out.writeInt(0x4d434f4b);out.flush();
+        if(in.readInt()!=0x4d434f4b)throw new IOException("Binding not confirmed");
+    }
+    BackgroundService.Session internet()throws Exception{
+        byte[] binding=read(PEER),tokens=read("relay");
+        if(binding==null||tokens==null)throw new IOException("Repeat QR pairing");
+        var s=session(null,binding);
+        s.inbox.pending();
+        s.relay=new InternetRelay(tokens,InternetRelay::https);
+        return s;
+    }
+
     BackgroundService.Session enroll(String vpnHost,SharedReconnect.Current gate)throws Exception{
         gate.check();
         String epoch=scope.epoch(),own=scope.sender(),peer=scope.recipient();
@@ -104,7 +142,7 @@ final class BackgroundSync {
         byte[] data=read(QUEUE);
         BackgroundOutbox queue;
         try{queue=BackgroundOutbox.decode(data);}finally{if(data!=null)Arrays.fill(data,(byte)0);}
-        var packets=queue.prepare(current,identity,s.peerKey,s.stored,receipt);
+        var packets=queue.prepare(current,identity,s.peerKey,s.stored,receipt,s.relay!=null);
         byte[] next=queue.encode();
         try{write(QUEUE,next);}finally{Arrays.fill(next,(byte)0);}
         s.packets=packets;

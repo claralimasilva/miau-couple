@@ -77,6 +77,48 @@ void main(){
     }
   });
 
+  testWidgets('internet requires explicit choice, supports stop and never asks for IP',(tester) async {
+    screen(tester,const Size(412,892));
+    final actions=<String>[];
+    var enabled=false;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return status();
+      throw StateError('Unexpected shared mutation');
+    });
+    messenger.setMockMethodCallHandler(transport,(call)async{
+      if(call.method=='status')return enabled?'internet':'off';
+      actions.add(call.method);
+      if(call.method=='permission')return true;
+      if(call.method=='start'){
+        expect(call.arguments,{'epoch':epoch,'peer':peer,'host':'internet'});
+        enabled=true;
+        return true;
+      }
+      if(call.method=='stop'){enabled=false;return 'off';}
+      throw StateError('Unknown transport method');
+    });
+    await tester.pumpWidget(MaterialApp(home:SharedPairPanel(link:link,camera:TestLan(),current:()=>true)));
+    await tester.pumpAndSettle();
+    final start=find.text('Ativar sincronização');
+    await revealOnPage(tester,start);
+    await tap(tester,start);
+    expect(actions,isEmpty);
+    expect(find.textContaining('48 horas'),findsOneWidget);
+    expect(find.textContaining('VPN'),findsNothing);
+    await tap(tester,find.text('Usar internet'));
+    await tester.pumpAndSettle();
+    expect(actions,['permission','start']);
+    final stop=find.text('Parar sincronização');
+    await revealOnPage(tester,stop);
+    await tap(tester,stop);
+    await tester.pumpAndSettle();
+    expect(actions,['permission','start','stop']);
+    expect(enabled,isFalse);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('native OFF keeps the existing ordinary app and never opens v2', (tester) async {
     screen(tester,const Size(320,711),textScale:2);
     final calls=<String>[];

@@ -16,7 +16,7 @@ Em **Nós → Seus dados**, gere uma cópia e guarde o código exibido separado 
 
 - Flutter 3.50.2, JDK 21 e Android SDK 36. Use `flutter pub get`, `flutter test` e `flutter build apk --release` a partir desta pasta. O comando padrão gera apenas o APK de teste, com assinatura local de teste. A chave oficial não é necessária para desenvolvimento.
 - O Android abre o cofre após a autenticação do sistema. Uma chave de envelopamento protegida pelo Keystore abre a chave de dados da sessão. Os arquivos locais são cifrados com AES-GCM e gravados atomicamente no diretório excluído de backup. Ao ir para segundo plano, a interface fecha o cofre.
-- A base de perguntas é embarcada. A navegação, os registros e a exportação funcionam sem conexão. O pareamento em beta usa a rede Wi-Fi local explicitamente selecionada, QR e TLS autenticado, com confirmação dos dois aparelhos. A câmera é opcional e as permissões de rede atendem à conexão local. Não há serviço de sincronização hospedado; o teste real em dois dispositivos continua necessário.
+- A base de perguntas é embarcada. A navegação, os registros e a exportação funcionam sem conexão. O pareamento em beta usa a rede Wi-Fi local explicitamente selecionada, QR e TLS autenticado, com confirmação dos dois aparelhos. A câmera é opcional. O APK isolado de teste permite ativar a sincronização pela internet após confirmar o QR. Consulte [o roteiro de teste](docs/internet.md). Ainda falta validar em dois celulares.
 - Os mascotes foram fornecidos em `Miau-Couple.zip`. As emoções, Quicksand e Nunito vieram do Miauboxd. As licenças das fontes acompanham os assets.
 
 Desenvolvido por Clara Cavalcante.

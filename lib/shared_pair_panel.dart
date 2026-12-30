@@ -70,31 +70,21 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   Future<void> changeTransport(SharedConnection displayed, bool active) async {
     final scope=displayed.scope;
     if(scope==null||busy)return;
-    String? host='';
+    String? host;
     if(!active){
-      var vpn=false;
-      var address='';
-      host=await showDialog<String>(context:context,builder:(context)=>StatefulBuilder(
-        builder:(context,update)=>AlertDialog(
-          scrollable:true,
-          title:const Text('Sincronizar em segundo plano'),
-          content:Column(mainAxisSize:MainAxisSize.min,children:[
-            const Text('Inicie nos dois celulares e mantenha esta tela aberta até conectar. Só entram na fila os dados autorizados. Os avisos não mostram o conteúdo.'),
-            SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Usar VPN privada'),
-              subtitle:const Text('Para redes diferentes, conecte os dois à mesma VPN antes de iniciar.'),
-              value:vpn,onChanged:(v)=>update(()=>vpn=v)),
-            if(vpn)TextField(autocorrect:false,enableSuggestions:false,
-              keyboardType:TextInputType.numberWithOptions(decimal:true),
-              decoration:const InputDecoration(labelText:'IPv4 do outro celular na VPN'),
-              onChanged:(value)=>update(()=>address=value.trim())),
-            if(!vpn)const Text('Use o mesmo Wi-Fi do pareamento.'),
-          ]),
-          actions:[
-            TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),
-            FilledButton(onPressed:vpn&&address.isEmpty?null:()=>Navigator.pop(context,vpn?address:''),
-              child:const Text('Iniciar')),
-          ],
-        )));
+      host=await showDialog<String>(context:context,builder:(context)=>AlertDialog(
+        scrollable:true,
+        title:const Text('Como sincronizar?'),
+        content:Text(transport=='localOnly'
+          ? 'Para usar a internet, confirme o QR novamente com os dois celulares atualizados no mesmo Wi-Fi.'
+          : 'Pela internet, vocês podem usar redes diferentes. Ativem uma vez em cada celular. O Supabase guarda mensagens cifradas até a entrega ou por até 48 horas. Só os aparelhos podem ler o conteúdo.'),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),
+          TextButton(onPressed:()=>Navigator.pop(context,''),child:const Text('Só neste Wi-Fi')),
+          if(transport!='localOnly')
+            FilledButton(onPressed:()=>Navigator.pop(context,'internet'),child:const Text('Usar internet')),
+        ],
+      ));
       if(host==null||!current||state?.scope?.epoch!=scope.epoch)return;
     }
     await run(()async{
@@ -113,7 +103,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         await background.invokeMethod<bool>('start',{...scope.fields,'host':host});
       }catch(_){
         if(current)setState(()=>transportError=active?'Confira o estado da sessão e tente parar novamente.':
-          'Não foi possível conectar. Confira os endereços e inicie nos dois celulares com o aplicativo aberto.');
+          'Não foi possível iniciar. Confira o vínculo. Para usar só o Wi-Fi, inicie nos dois aparelhos.');
       }finally{
         if(current)setState(()=>starting=false);
       }
@@ -121,22 +111,24 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   }
 
   Widget backgroundControls(SharedConnection displayed){
-    final active=transport!='off'&&transport!='import';
+    final active=transport!='off'&&transport!='import'&&transport!='localOnly';
     return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text('Sincronização em segundo plano',style:Theme.of(context).textTheme.titleMedium),
       Text(switch(transport){
-        'network'=>'Rede indisponível. Se mudou de rede, pare a sessão e conecte novamente.',
+        'network'=>'Não foi possível receber agora. O aplicativo tentará novamente.',
+        'internet'=>'Internet ativada. A sincronização volta ao desbloquear o app. Parar também desativa a retomada automática.',
+        'localOnly'=>'Para usar a internet, refaçam o QR no mesmo Wi-Fi.',
         'offline'=>'Sem conexão. A fila está salva e o envio será tentado novamente.',
         'pending'=>'Fila salva no aparelho. Pare e reinicie a sessão para tentar o envio.',
         'import'||'onImport'=>'Há dados aguardando importação. Confira as permissões do casal e desbloqueie novamente.',
         'on'=>'Sessão ativa. Abra e desbloqueie o aplicativo para ler as novidades.',
-        _=>'Funciona com a tela fechada. Se o Android encerrar o serviço, inicie outra sessão.',
+        _=>'Receba novidades com o app fechado, pelo Wi-Fi ou pela internet.',
       }),
       if(transportError!=null)Text(transportError!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
       if(starting)const LinearProgressIndicator(),
       OutlinedButton.icon(onPressed:busy?null:()=>changeTransport(displayed,active),
         icon:Icon(active?Icons.stop_circle_outlined:Icons.sync),
-        label:Text(starting?'Aguardando o outro celular…':active?'Parar sincronização':'Iniciar sessão')),
+        label:Text(starting?'Iniciando…':active?'Parar sincronização':'Ativar sincronização')),
     ]);
   }
 
@@ -489,7 +481,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
               :const Text('Depois que seu par autorizar Respostas, habilite aqui a revelação automática uma única vez.')),
         ],
       const SizedBox(height:8),
-      const Text('Os registros entram na fila automaticamente. Abra e desbloqueie os dois apps na mesma rede Wi-Fi para entregar e receber. O vínculo conhecido tenta reconectar; um novo QR pode ser necessário após mudança de endereço.'),
+      const Text('Os registros autorizados entram na fila. Desbloqueie o aplicativo para abrir as novidades recebidas.'),
     ],
   );
 
@@ -508,7 +500,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
           child:ListView(
             padding:EdgeInsets.fromLTRB(20,12,20,20+MediaQuery.viewInsetsOf(context).bottom),
             children:[
-              const Text('Abram e desbloqueiem os dois aparelhos na mesma rede Wi-Fi. A conexão é local e cifrada; não há servidor.'),
+              const Text('Para confirmar o QR, desbloqueiem os celulares no mesmo Wi-Fi. Depois, vocês podem ativar a sincronização pela internet.'),
               if(displayed!=null&&displayed.message.isNotEmpty) Padding(
                 padding:const EdgeInsets.only(top:12),
                 child:Semantics(liveRegion:true,child:Text(displayed.message))),
@@ -561,17 +553,18 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                     child:Text(displayed.phase=='connected'?'Encerrar conexão':'Cancelar conexão')),
                 if(displayed.ready) ...[
                   const SizedBox(height:18),
+                  if(transport!=null&&!displayed.reconnectPaused)backgroundControls(displayed),
+                  const SizedBox(height:12),
                   grants(displayed),
                   const SizedBox(height:12),
                   SwitchListTile(contentPadding:EdgeInsets.zero,
-                    title:const Text('Conexão automática pelo Wi-Fi'),
+                    title:const Text('Conexão automática'),
                     subtitle:Text(displayed.reconnectAvailable
-                      ? 'Reconecta ao mesmo aparelho já confirmado. Pode exigir novo QR se a rede ou endereço mudou.'
+                      ? 'Reconecta ao seu par pelo Wi-Fi. Desativar também para a sincronização pela internet.'
                       : 'Faça um novo QR uma vez para registrar o endereço local do par.'),
                     value:!displayed.reconnectPaused,
                     onChanged:busy?null:(value)=>run(()=>widget.link.pauseReconnect(displayed,!value,stillCurrent:()=>current)),
                   ),
-                  if(transport!=null&&!displayed.reconnectPaused)backgroundControls(displayed),
                 ],
                 if(displayed.scope!=null&&!legacy)
                   TextButton(onPressed:busy?null:()=>forget(displayed),

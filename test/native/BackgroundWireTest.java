@@ -144,6 +144,47 @@ final class BackgroundWireTest {
         rejects(()->BackgroundOutbox.exchange(new DataInputStream(new ByteArrayInputStream(binding.toByteArray())),
             new DataOutputStream(new ByteArrayOutputStream()),key.getPublic()));
 
+        // Relay fixtures use the same signed ciphertext, never a personal vault.
+        byte[] tokens=new byte[64];new SecureRandom().nextBytes(tokens);
+        byte[] reversed=new byte[64];
+        System.arraycopy(tokens,32,reversed,0,32);System.arraycopy(tokens,0,reversed,32,32);
+        var remote=new HashMap<String,String>();
+        InternetRelay.Rpc rpc=(op,cap,id,body)->{
+            switch(op){
+                case "put": remote.put(cap,body);return "queued";
+                case "next": return remote.getOrDefault(cap,"empty");
+                case "ack": remote.remove(cap);return "ok";
+                case "trim": return "ok";
+                default: throw new AssertionError();
+            }
+        };
+        var tx=new InternetRelay(tokens,rpc);
+        var rx=new InternetRelay(reversed,rpc);
+        var stored=new HashSet<String>();
+        tx.send(first,stored,()->{},0);
+        check(stored.isEmpty() && remote.size()==1);
+        var arrivals=new AtomicInteger();
+        rejects(()->rx.receive(scope,a.certificate(),p->{throw new IOException("Full");},
+            ()->{},arrivals::incrementAndGet));
+        check(remote.size()==1 && arrivals.get()==0);
+        var relayDisk=new BackgroundTransportTest.Disk();
+        var relayInbox=new BackgroundMailbox(relayDisk,scope,a.certificate(),true);
+        relayInbox.initialize();
+        check(rx.receive(scope,a.certificate(),relayInbox::receive,()->{},arrivals::incrementAndGet));
+        check(remote.isEmpty() && relayInbox.pending().size()==1 && arrivals.get()==1);
+        tx.send(first,stored,()->{},121000);
+        check(rx.receive(scope,a.certificate(),relayInbox::receive,()->{},arrivals::incrementAndGet));
+        check(arrivals.get()==1 && relayInbox.pending().size()==1);
+        rejects(()->tx.send(first,stored,()->{throw new IOException("Stopped");},250000));
+        check(remote.isEmpty());
+        rejects(()->new InternetRelay(new byte[64],rpc));
+        var controls=new BackgroundOutbox();
+        var changes=controls.prepare(revokedState,b,key.getPublic(),Set.of(),null,true);
+        check(changes.size()==1);
+        var plain=BackgroundEnvelope.open(changes.values().iterator().next(),scope.reversed(),b.certificate(),key.getPrivate());
+        var updated=BackgroundBatch.apply(sender,plain);
+        check(updated.receipt()==null && updated.next().pending().isEmpty());
+
         var revoked=new Journal(receiver.allow(category,false));
         var revokedDisk=new BackgroundTransportTest.Disk();
         var revokedInbox=new BackgroundMailbox(revokedDisk,scope,a.certificate(),true);

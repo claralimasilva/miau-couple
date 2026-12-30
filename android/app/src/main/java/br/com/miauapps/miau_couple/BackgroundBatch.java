@@ -12,7 +12,8 @@ final class BackgroundBatch {
     private BackgroundBatch(){}
     record Candidate(SharedJournal next,SharedJournal.Receipt receipt){}
     static byte[] encode(SharedJournal journal,SharedJournal.Message message)throws IOException{
-        if(!(message instanceof SharedJournal.Change)&&!(message instanceof SharedJournal.Receipt))
+        if(!(message instanceof SharedJournal.Change)&&!(message instanceof SharedJournal.Receipt)
+            &&!journal.consentFrames().get(0).equals(message))
             throw new IOException("Background message type");
         if(!message.epoch().equals(journal.epoch())||!message.sender().equals(journal.own()))
             throw new IOException("Background message owner");
@@ -64,6 +65,10 @@ final class BackgroundBatch {
             }
             if(message instanceof SharedJournal.Receipt receipt)
                 return new Candidate(next.accept(receipt),null);
+            // A control-only update has no record and cannot acknowledge a change.
+            if(message instanceof SharedJournal.Consent c && c.epoch().equals(next.epoch()) &&
+                c.sender().equals(next.peer()) && c.category()==SharedJournal.Category.values()[0] &&
+                c.value().equals(next.remoteConsent(c.category()))) return new Candidate(next,null);
             throw new IOException("Background message type");
         }catch(IllegalArgumentException invalid){throw new IOException("Background consent or identity rejected",invalid);}
     }

@@ -259,7 +259,7 @@ public class MainActivity extends FlutterActivity {
                             }
                             String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
                             if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
-                                disk.execute(()->{lan.importBackground();lan.maybeAutoReconnect();});
+                                disk.execute(()->{lan.importBackground();lan.resumeInternet();lan.maybeAutoReconnect();});
                             }
                             result.success(opened);
                         } catch (Exception failure) {

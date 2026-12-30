@@ -34,7 +34,7 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.SSLSocket;
 import javax.security.auth.x500.X500Principal;
 
-/** One foreground Wi-Fi session. No discovery, relay, background job or public endpoint. */
+/** Foreground Wi-Fi pairing and opt-in handoff to the isolated background transport. */
 final class LanSession implements SharedBridge.Session {
     private static final String KEY = "miau-couple-lan-identity-v1";
     private static final long INVITE_MS = 120_000;
@@ -85,11 +85,11 @@ final class LanSession implements SharedBridge.Session {
         if(stop)endBackground();
         if(importPending)return BackgroundService.active==null?"import":"onImport";
         var s=BackgroundService.active;
-        if(s==null)return "off";
+        if(s==null)return vault.background(epoch,"relay",null)==null?"localOnly":"off";
         if(queuePending)return "pending";
         if(s.listenerUnavailable)return "network";
         if(s.offline)return "offline";
-        return "on";
+        return s.relay==null?"on":"internet";
     }
     synchronized long startSetup(String epoch,String peer)throws Exception{
         if(localShared(epoch,peer).reconnectPaused()||BackgroundService.active!=null)
@@ -104,12 +104,25 @@ final class LanSession implements SharedBridge.Session {
     }
     void enroll(long ticket,String epoch,String peer,String host)throws Exception{
         var sync=new BackgroundSync(context,vault,checkSetup(ticket,epoch,peer),identity());
-        var session=sync.enroll(host,()->checkSetup(ticket,epoch,peer));
+        var session="internet".equals(host)?sync.internet():sync.enroll(host,()->checkSetup(ticket,epoch,peer));
         synchronized(this){
             sync.prepare(session,checkSetup(ticket,epoch,peer),null);
             queuePending=false;
             BackgroundService.begin(context,session);
+            BackgroundService.remember(context,session.relay!=null?epoch:"");
         }
+    }
+
+    synchronized void resumeInternet(){
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||!foreground||!vault.isUnlocked()||
+            BackgroundService.active!=null)return;
+        try{
+            if(!vault.readLan().sharedReady())return;
+            var j=localShared();
+            if(j.reconnectPaused()||!BackgroundService.remembered(context,j.epoch())||
+               !context.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())return;
+            enroll(startSetup(j.epoch(),j.peer()),j.epoch(),j.peer(),"internet");
+        }catch(Exception unavailable){queuePending=true;}
     }
 
     synchronized void importBackground(){
@@ -400,6 +413,15 @@ final class LanSession implements SharedBridge.Session {
         };
     }
 
+    private void bindInternet(long generation,SSLSocket tls,DataInputStream in,
+            DataOutputStream out,LanTls.Identity identity)throws Exception{
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST)return;
+        SharedJournal journal;
+        synchronized(this){current(generation);journal=localShared();}
+        new BackgroundSync(context,vault,journal,identity).bindInternet(tls,in,out,()->{
+            synchronized(this){checkShared(generation,journal.epoch(),journal.peer());}
+        });
+    }
     private synchronized void connected(long generation) throws Exception {
         current(generation);
         if (confirmation != null) confirmation.cancel();
@@ -1009,6 +1031,7 @@ final class LanSession implements SharedBridge.Session {
                     if(protocol==LanPairing.Protocol.SHARED)rememberEndpoint(generation,ownPin,peer,raw.getInetAddress());
                     SharedExchange.Store store = protocol == LanPairing.Protocol.SHARED
                         ? sharedStore(generation, ownPin, peer) : null;
+                    if(store!=null)bindInternet(generation,tls,in,out,identity);
                     connected(generation);
                     tls.setSoTimeout(15000);
                     while (true) {
@@ -1046,6 +1069,7 @@ final class LanSession implements SharedBridge.Session {
                 if(target.protocol()==LanPairing.Protocol.SHARED)rememberEndpoint(generation,ownPin,peer,raw.getInetAddress());
                 SharedExchange.Store store = target.protocol() == LanPairing.Protocol.SHARED
                     ? sharedStore(generation, ownPin, peer) : null;
+                if(store!=null)bindInternet(generation,tls,in,out,identity);
                 connected(generation);
                 tls.setSoTimeout(15000);
                 while (true) {

@@ -281,7 +281,7 @@ final class VaultStorage {
     }
 
     synchronized byte[] background(String epoch,String kind,byte[] value)throws Exception {
-        if(!LanState.validId(epoch)||!kind.matches("private|peer|queue"))throw new IOException("Scope");
+        if(!LanState.validId(epoch)||!kind.matches("private|peer|queue|relay"))throw new IOException("Scope");
         var key=dataKey();
         String name="background-"+kind+"-"+epoch+".v1";
         var file=new AtomicFile(new File(shared.getBaseFile().getParentFile(),name));
@@ -305,7 +305,7 @@ final class VaultStorage {
 
     synchronized void deleteBackground(String epoch){
         if(!LanState.validId(epoch))return;
-        for(String kind:new String[]{"private","peer","queue","inbox"}){
+        for(String kind:new String[]{"private","peer","queue","inbox","relay"}){
             File f=new File(shared.getBaseFile().getParentFile(),"background-"+kind+"-"+epoch+".v1");
             new AtomicFile(f).delete();
             new File(f.getPath()+".new").delete();

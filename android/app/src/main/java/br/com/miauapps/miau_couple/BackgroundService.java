@@ -67,6 +67,7 @@ public final class BackgroundService extends Service {
         }
     }
     static final class Session {
+        InternetRelay relay;
         final Route route;
         final LanTls.Identity identity;
         final BackgroundEnvelope.Scope scope;
@@ -89,15 +90,29 @@ public final class BackgroundService extends Service {
             invalidate();close(receiving);close(listener);
         }
         void check(Context context)throws Exception{
-            if(active!=this||!route.equals(Route.select(context,route.remote.getHostAddress(),route.vpn)))
+            if(active!=this||(relay==null&&!route.equals(Route.select(context,route.remote.getHostAddress(),route.vpn))))
                 throw new IOException("Session or network changed");
         }
     }
     static void close(Closeable c){if(c!=null)try{c.close();}catch(IOException ignored){}}
+    static boolean remembered(Context context,String epoch){
+        return context.getSharedPreferences("couple-sync",MODE_PRIVATE).getBoolean(epoch,false);
+    }
+    static void remember(Context context,String epoch){
+        var editor=context.getSharedPreferences("couple-sync",MODE_PRIVATE).edit().clear();
+        if(!epoch.isEmpty())editor.putBoolean(epoch,true);
+        editor.apply();
+    }
     static synchronized void end(Context context){
+        remember(context,"");
         Session old=active;
         active=null;
-        if(old!=null)old.retire();
+        if(old!=null){
+            old.retire();
+            if(old.relay!=null)new Thread(()->{
+                try{if(active==null)old.relay.withdraw();}catch(Exception ignored){}
+            },"couple-withdraw").start();
+        }
         context.stopService(new Intent(context,BackgroundService.class));
         context.getSystemService(NotificationManager.class).cancel(902);
     }
@@ -143,6 +158,20 @@ public final class BackgroundService extends Service {
         try{Thread.sleep(ms);return true;}catch(InterruptedException stop){return false;}
     }
     private void receive(Session s){
+        if(s.relay!=null){
+            while(active==s){
+                try{
+                    BackgroundWire.Current gate=()->s.check(this);
+                    boolean more=s.relay.receive(s.scope.reversed(),s.inbox.sender(),
+                        packet->s.inbox.receive(packet,gate),gate,()->{
+                            if(active==s)getSystemService(NotificationManager.class).notify(902,notice(true));
+                        });
+                    s.listenerUnavailable=false;
+                    if(!more&&!delay(30000))return;
+                }catch(Exception retry){s.listenerUnavailable=true;if(!delay(60000))return;}
+            }
+            return;
+        }
         while(active==s){
             try{
                 s.check(this);
@@ -169,6 +198,16 @@ public final class BackgroundService extends Service {
         while(active==s){
             var batch=s.packets;
             try{
+                if(s.relay!=null){
+                    s.relay.send(batch,s.stored,()->{
+                        s.check(this);
+                        if(batch!=s.packets)throw new IOException("Queue replaced");
+                    },android.os.SystemClock.elapsedRealtime());
+                    s.offline=false;
+                    retry=3000;
+                    if(!delay(retry))return;
+                    continue;
+                }
                 for(var item:batch.entrySet()){
                     if(s.stored.contains(item.getKey()))continue;
                     BackgroundWire.Current gate=()->{
@@ -188,7 +227,7 @@ public final class BackgroundService extends Service {
             if(!delay(retry))return;
         }
     }
-    @Override public void onTimeout(int startId,int type){end(this);stopSelf();}
+    @Override public void onTimeout(int startId,int type){stopSelf();}
     @Override public void onDestroy(){
         synchronized(BackgroundService.class){
             if(active==running)active=null;

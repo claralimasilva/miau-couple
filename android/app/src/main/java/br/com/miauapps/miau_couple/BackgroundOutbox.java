@@ -66,6 +66,10 @@ final class BackgroundOutbox {
     // Durable journal is authoritative. Never recreate an old grant or revision.
     Map<String,byte[]> prepare(SharedJournal journal, LanTls.Identity identity,
             PublicKey peer, Set<String> stored, SharedJournal.Receipt receipt)throws Exception {
+        return prepare(journal,identity,peer,stored,receipt,false);
+    }
+    Map<String,byte[]> prepare(SharedJournal journal,LanTls.Identity identity,
+            PublicKey peer,Set<String> stored,SharedJournal.Receipt receipt,boolean internet)throws Exception {
         var scope=new BackgroundEnvelope.Scope(journal.epoch(),journal.own(),journal.peer());
         if(journal.reconnectPaused())throw new IOException("Paused");
         var pending=journal.pending();
@@ -81,6 +85,9 @@ final class BackgroundOutbox {
             wanted.add(receipt);
         }
         if(wanted.size()>16)throw new IOException("Pending receipts full");
+        if(internet && wanted.isEmpty() && pending.isEmpty() &&
+            journal.consentFrames().stream().anyMatch(c->c.value().number()>0))
+            wanted.add(journal.consentFrames().get(0));
         for(var change:pending){
             if(wanted.size()>=32)break;
             wanted.add(change);

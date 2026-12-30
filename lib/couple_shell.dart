@@ -797,7 +797,7 @@ class _CoupleShellState extends State<CoupleShell> {
         openConnection: lanBusy ? null : showLanPanel,
         showShare: false,
       ),
-      if((grant?.pending??0)>0) Text('${grant!.pending} humor(es) pendente(s). Abra a conexão Wi-Fi com seu par.'),
+      if((grant?.pending??0)>0) Text('${grant!.pending} humor(es) aguardando confirmação do outro celular.'),
     ]);
   }
 
@@ -1699,7 +1699,7 @@ class _CoupleShellState extends State<CoupleShell> {
     } else if(reconnectPaused) {
       text='Conexão automática pausada. Os registros ficam no aparelho e na fila autorizada até retomar.';
     } else if(pending>0) {
-      text='$pending registro(s) na fila. A entrega ocorre automaticamente com os dois apps abertos na mesma rede Wi-Fi.';
+      text='$pending registro(s) na fila. Conectem os dois apps no mesmo Wi-Fi ou ativem a sincronização pela internet.';
     } else if(category==SharedCategory.answer&&visibleAutoAnswerChoice?.allowed!=true) {
       text='Revelação automática desativada. Autorizações individuais dadas anteriormente continuam válidas até revogar Respostas.';
     } else {
@@ -2309,7 +2309,7 @@ class _CoupleShellState extends State<CoupleShell> {
               TextButton.icon(
                 onPressed: lanBusy || lanPanelOpen ? null : showLanPanel,
                 icon: const Icon(Icons.qr_code_2),
-                label: const Text('Meu par · Rede Wi-Fi'),
+                label: Text(sharedEnabled?'Conexão e privacidade':'Meu par · Rede Wi-Fi'),
               ),
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
