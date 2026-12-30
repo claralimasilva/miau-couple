@@ -292,6 +292,15 @@ class SharedLink {
     return sharedBool(m,'pendingIntent');
   }
 
+  Future<void> refreshInbox()async{
+    try{
+      await _channel.invokeMethod<void>('refreshInbox');
+    }on MissingPluginException{
+      // Older transports use the regular polling interval.
+    }on PlatformException{
+      // A lock can race navigation. The next unlock drains the inbox.
+    }
+  }
   Future<int?> changeVersion()=>_channel.invokeMethod<int>('version');
 
   Future<SharedConnection> connection() async =>

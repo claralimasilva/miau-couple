@@ -31,6 +31,7 @@ public class MainActivity extends FlutterActivity {
         BiometricManager.Authenticators.DEVICE_CREDENTIAL;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private VaultStorage vault;
+    private boolean lanForeground;
     private DeviceAgenda agenda;
     private MethodChannel agendaChannel;
     private boolean observing;
@@ -60,7 +61,6 @@ public class MainActivity extends FlutterActivity {
                checkSelfPermission(Manifest.permission.WRITE_CALENDAR)==PackageManager.PERMISSION_GRANTED;
     }
     private LanSession lan;
-    private boolean lanForeground;
     private final ExecutorService setup=Executors.newSingleThreadExecutor();
     private MethodChannel.Result notificationPermission;
     private boolean permissionsChecked,returningFromSettings;
@@ -259,6 +259,12 @@ public class MainActivity extends FlutterActivity {
                 if (!call.method.equals("capabilities") &&
                     (!BuildConfig.MIAU_COUPLE_SHARED_TEST || !vault.isUnlocked() || !lanForeground))
                     throw new IllegalStateException("Shared channel unavailable");
+                if("refreshInbox".equals(call.method)){
+                    BackgroundService.wake();
+                    disk.execute(()->lan.importBackground());
+                    result.success(null);
+                    return;
+                }
                 if("version".equals(call.method)){result.success(vault.sharedVersion);return;}
                 result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SHARED_TEST, call.method, call.arguments(), lan));
             } catch (LanSession.InvalidInvite invalid) {

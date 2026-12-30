@@ -900,6 +900,9 @@ class _CoupleShellState extends State<CoupleShell> {
 
   void go(int value) => setState(() {
     if(value==1&&sharedEnabled)unawaited(agenda.load(month));
+    if((value==1||value==2)&&sharedCurrent&&widget.vault is AndroidVault&&sharedConnection?.ready==true){
+      unawaited(widget.shared!.refreshInbox());
+    }
     warmTab();
     tab = value;
     if (value == 4) {
@@ -2021,6 +2024,8 @@ class _CoupleShellState extends State<CoupleShell> {
           sharedConnection?.grants[SharedCategory.answer]?.mutual==true)
         TextButton.icon(
           onPressed: lanBusy||lanReading||widget.saving ? null : () async {
+            if(widget.vault is AndroidVault)await widget.shared!.refreshInbox();
+            if(!sharedCurrent)return;
             peerReadAt.remove(SharedCategory.answer);
             await refreshShared();
           },
