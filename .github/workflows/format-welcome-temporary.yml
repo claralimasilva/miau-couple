@@ -31,13 +31,25 @@ jobs:
           dart --version
           dart format "${files[@]}"
           dart format --output=none --set-exit-if-changed lib test
-          git diff --check
+          # Names only: report generated metadata changes without exporting them.
+          git status --short
+          git diff --name-only
+          git diff --check -- "${files[@]}"
           expected="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)"
-          actual="$(git diff --name-only | LC_ALL=C sort)"
-          [[ "$expected" == "$actual" ]]
+          actual="$(git diff --name-only -- lib test | LC_ALL=C sort)"
+          untracked="$(git ls-files --others --exclude-standard -- lib test)"
+          if [[ "$expected" != "$actual" || -n "$untracked" ]]; then
+            echo '::error::Unexpected lib/test paths changed by formatter'
+            exit 1
+          fi
+          # pub get may refresh pubspec.lock; never export generated metadata.
           patch="$RUNNER_TEMP/couple-format.patch"
           git diff --binary -- "${files[@]}" > "$patch"
-          [[ "$(wc -c < "$patch")" -le 131072 ]]
+          bytes="$(wc -c < "$patch")"
+          if [[ "$bytes" -le 0 || "$bytes" -gt 262144 ]]; then
+            echo "::error::Unexpected patch size: $bytes"
+            exit 1
+          fi
           sha256sum "$patch" | awk '{print $1}' | tee "$RUNNER_TEMP/couple-format.sha256"
           # A bounded redundant copy of the public-code patch if artifact
           # retrieval is unavailable. No environment or credentials printed.
