@@ -731,5 +731,4 @@ Fixture de regressão inclui novo UUID depois de revoke/regrant manual,
 mesmo UUID com reveal local idêntico mas segunda publicação após revoke
 remoto, WAIT_CREATE anterior a revoke/regrant, promoção legítima com
 UPDATE/DELETE e recibo exato. Nenhuma autorização nova é inferida de
-estado atual para um WAIT antigo. Gate permanece OFF. Resultados desta
-correção serão registrados após a rodada local autorizada.
+estado atual para um WAIT antigo. Gate permanece OFF. 18/18 blobs Java verificados byte a byte antes da rodada única. **1.013 verificações sintéticas Java PASS** (340 + 143 + 134 + 125 + 74 + 111 + 54 + 17 + 15), sete novas verificações de fence/recriação e promoção legítima. Flutter/Android runtime não executados, SDK ausente, gate OFF e nenhuma CI.
