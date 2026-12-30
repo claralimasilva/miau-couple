@@ -710,3 +710,26 @@ waiting e saveAutomatic; fixture Dart verifica diff e preflight real
 de WAIT, política revogada/legado, sem proof inventado. Android AtomicFile,
 Keystore, MainActivity e execução Flutter ainda não testados neste
 ambiente. A primeira materialização excedeu o limite de argumentos do processo antes de compilar; dividida por arquivo e removida somente a nova quebra de linha do heredoc. **18/18 blobs Java idênticos ao Git** foram verificados antes da única rodada. Resultado: **1.006 verificações sintéticas Java PASS** (340 + 143 + 134 + 125 + 74 + 111 + 47 + 17 + 15). São 38 novas verificações de canal e adapter/recuperação/prova. Gate OFF, sem CI/APK/publicação. 
+
+
+### Fence exato da reserva na espera (correção de revisão)
+
+WAIT_UPDATE e WAIT_DELETE carregam além da política e das duas revisões
+ANSWER o UUID da reserva exibida, a revisão de reveal local e o watermark
+remoto observados na espera. Uma promoção legítima durante o save é
+aceita somente na primeira publicação (revisão 1) do mesmo UUID, com
+reveal local idêntico e reveal remoto estritamente mais novo. Revogação,
+revínculo, nova reserva ou publicação manual posterior não recapturam
+autorização: a recuperação descarta a intenção antiga, preservando dados
+pessoais e qualquer vínculo atual. WAIT_CREATE captura a reserva existente
+(se houver) e ambas as revisões de reveal observadas: uma preparação
+anterior à revogação da pergunta não pode silenciosamente reautorizar.
+Os valores entram no MCV2 e no digest do recibo. Nenhum cliente v2
+anterior foi publicado; o codec antigo para tipos comuns permanece igual.
+
+Fixture de regressão inclui novo UUID depois de revoke/regrant manual,
+mesmo UUID com reveal local idêntico mas segunda publicação após revoke
+remoto, WAIT_CREATE anterior a revoke/regrant, promoção legítima com
+UPDATE/DELETE e recibo exato. Nenhuma autorização nova é inferida de
+estado atual para um WAIT antigo. Gate permanece OFF. Resultados desta
+correção serão registrados após a rodada local autorizada.

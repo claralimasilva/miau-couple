@@ -461,14 +461,15 @@ class AutomaticItem {
     'payload':kind==AutomaticKind.delete?<String,Object>{}:selection.payload.fields,
     'proof':proof.fields,
   };
-  Map<String,Object> waitingWire(SharedAutoAnswerState choice) => {
+  Map<String,Object> waitingWire(SharedAutoAnswerState choice,SharedWaitingProof waiting) => {
     'kind':'WAIT_${kind.name.toUpperCase()}',
     'category':selection.category.wire,'source':selection.source,
     'question':selection.question!.fields,
     'payload':kind==AutomaticKind.delete?<String,Object>{}:selection.payload.fields,
     'proof':{'localConsent':choice.localConsent,'peerConsent':choice.peerConsent,
       'localReveal':0,'peerReveal':0},
-    'waitingPolicy':choice.revision,
+    'waitingPolicy':choice.revision,'waitingBinding':waiting.binding,
+    'waitingLocalReveal':waiting.localReveal,'waitingPeerReveal':waiting.peerReveal,
   };
 }
 
@@ -594,7 +595,7 @@ Future<List<Map<String,Object>>> prepareAutomaticItems(SharedLink link,SharedCon
           ?await link.newAnswerEligible(scope,selection.source,q)
           :await link.waitingAnswerSource(scope,selection.source,q);
         if(!current())throw const FormatException('Sessão local mudou');
-        if(waiting) {changes.add(item.waitingWire(choice));continue;}
+        if(waiting!=null) {changes.add(item.waitingWire(choice,waiting));continue;}
       }
       final reveal=await link.answerGrant(scope,q);
       if(!reveal.localAllowed||!reveal.peerAllowed)continue;

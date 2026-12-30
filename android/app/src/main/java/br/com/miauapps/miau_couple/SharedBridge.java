@@ -50,7 +50,7 @@ final class SharedBridge {
                         throw invalid("Automatic change kind");
                     var kind=SharedJournal.AutoKind.valueOf(kindText);
                     var item=kind.waiting()
-                            ?exact(raw,"kind","category","source","question","payload","proof","waitingPolicy")
+                            ?exact(raw,"kind","category","source","question","payload","proof","waitingPolicy","waitingBinding","waitingLocalReveal","waitingPeerReveal")
                             :exact(raw,"kind","category","source","question","payload","proof");
                     var category=category(text(item,"category",16));
                     String subject="";
@@ -71,7 +71,10 @@ final class SharedBridge {
                         else fields=typedFields(category,item.get("payload"));
                     }
                     changes.add(new SharedJournal.AutoChange(kind,category,text(item,"source",160),subject,fields,
-                            proof(item.get("proof"),false),kind.waiting()?revision(item,"waitingPolicy"):0));
+                            proof(item.get("proof"),false),kind.waiting()?revision(item,"waitingPolicy"):0,
+                            kind.waiting()?text(item,"waitingBinding",36):"",
+                            kind.waiting()?revision(item,"waitingLocalReveal"):0,
+                            kind.waiting()?revision(item,"waitingPeerReveal"):0));
                 }
                 var batch=new SharedJournal.AutoBatch(uuid(text(m,"batchId",36)),scope.epoch(),own,scope.peer(),changes);
                 return session.saveAutomatic(text(m,"expected",AutoSnapshot.MAX_BYTES),text(m,"personal",AutoSnapshot.MAX_BYTES),batch);
@@ -123,8 +126,11 @@ final class SharedBridge {
                 var scope=bound(session,m);var j=scope.journal();
                 String q=SharedJournal.answerSubject(text(m,"authorScope",64),text(m,"questionId",160),text(m,"prompt",1600));
                 String source=text(m,"source",160);
-                return method.equals("waitingAnswerSource")?Map.of("waiting",j.waitingSource(source,q)):
-                        Map.of("eligible",j.newAnswerEligible(source,q));
+                boolean waiting=method.equals("waitingAnswerSource");
+                var proof=waiting?j.waitingProof(source,q):j.newAnswerProof(source,q);
+                String flag=waiting?"waiting":"eligible";
+                return proof==null?Map.of(flag,false):Map.of(flag,true,"binding",proof.id(),
+                        "localReveal",proof.localReveal(),"peerReveal",proof.peerReveal());
             }
             case "answerGrant" -> {
                 var m=exact(arguments,"epoch","peer","authorScope","questionId","prompt");var scope=bound(session,m);

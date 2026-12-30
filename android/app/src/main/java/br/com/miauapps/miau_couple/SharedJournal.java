@@ -712,9 +712,10 @@ final class SharedJournal {
      * the exact source was already shared under the current fence.
      */
     record AutoChange(AutoKind kind, Category category, String source, String subject,
-                      List<String> fields, Fence proof,long waitingPolicy) {
+                      List<String> fields, Fence proof,long waitingPolicy,
+                      String waitingBinding,long waitingLocalReveal,long waitingPeerReveal) {
         AutoChange(AutoKind kind,Category category,String source,String subject,List<String> fields,Fence proof) {
-            this(kind,category,source,subject,fields,proof,0);
+            this(kind,category,source,subject,fields,proof,0,"",0,0);
         }
         AutoChange {
             Objects.requireNonNull(kind); Objects.requireNonNull(category);
@@ -723,10 +724,16 @@ final class SharedJournal {
             fields=immutable(fields);
             validatePayload(category,subject,kind.deleting(),fields);
             Objects.requireNonNull(proof);
+            Objects.requireNonNull(waitingBinding);
             if(kind.waiting()) {
-                if(category!=Category.ANSWER||waitingPolicy<=0||proof.senderReveal()!=0||proof.receiverReveal()!=0)
+                if(category!=Category.ANSWER||waitingPolicy<=0||proof.senderReveal()!=0||proof.receiverReveal()!=0||
+                        waitingLocalReveal<0||waitingPeerReveal<0)
                     throw invalid("Waiting answer policy fence");
-            } else if (waitingPolicy!=0||(category==Category.ANSWER)!=(proof.senderReveal()>0))
+                if(!waitingBinding.isEmpty())uuid(waitingBinding);
+                if(kind!=AutoKind.WAIT_CREATE&&(waitingBinding.isEmpty()||waitingLocalReveal<=0))
+                    throw invalid("Exact waiting reservation required");
+            } else if (waitingPolicy!=0||!waitingBinding.isEmpty()||waitingLocalReveal!=0||waitingPeerReveal!=0||
+                    (category==Category.ANSWER)!=(proof.senderReveal()>0))
                 throw invalid("Answer reveal fence");
         }
     }
@@ -756,37 +763,59 @@ final class SharedJournal {
         if(!seen.equals(autoDigest(batch)))throw invalid("Conflicting automatic replay");
         return true;
     }
+    record WaitingProof(String id,long localReveal,long peerReveal) {}
     boolean automaticProofCurrent(AutoChange c) {
         try {
             if(c.kind().waiting()) {
                 requireAnswerScope(c.subject());
                 if(!c.kind().deleting())requireCurrentCustom(c.subject(),false);
-                return autoAnswerPolicy.equals(new Version(c.waitingPolicy(),true))&&
-                        mutuallyAllowed(Category.ANSWER)&&
-                        localConsent(Category.ANSWER).number()==c.proof().senderConsent()&&
-                        remoteConsent(Category.ANSWER).number()==c.proof().receiverConsent();
+                if(!autoAnswerPolicy.equals(new Version(c.waitingPolicy(),true))||
+                        !mutuallyAllowed(Category.ANSWER)||
+                        localConsent(Category.ANSWER).number()!=c.proof().senderConsent()||
+                        remoteConsent(Category.ANSWER).number()!=c.proof().receiverConsent())return false;
+                var captured=new WaitingProof(c.waitingBinding(),c.waitingLocalReveal(),c.waitingPeerReveal());
+                if(c.kind()==AutoKind.WAIT_CREATE)
+                    return captured.equals(newAnswerProof(c.source(),c.subject()));
+                WaitingProof waiting=waitingProof(c.source(),c.subject());
+                if(waiting!=null)return captured.equals(waiting);
+                // A legitimate promotion can occur between preparation and the
+                // atomic save. It is exactly the first publication of the
+                // SAME reserved network UUID, not an arbitrary current source.
+                SourceBinding b=sourceBinding(Category.ANSWER,c.source());
+                if(b==null||!b.id().equals(captured.id())||!b.subject().equals(c.subject()))return false;
+                Slot slot=sent.get(b.id());
+                if(slot==null||slot.revision()!=1||slot.change()==null||slot.change().deleted()||
+                        !isCurrent(slot.change()))return false;
+                Fence f=slot.change().fence();
+                return f.senderReveal()==captured.localReveal()&&
+                        f.receiverReveal()>captured.peerReveal()&&
+                        localReveal(c.subject()).number()==captured.localReveal();
             }
             return currentProof(c.category(),c.subject()).equals(c.proof());
         } catch(IllegalArgumentException denied){return false;}
     }
-    boolean newAnswerEligible(String source,String subject) {
+    WaitingProof newAnswerProof(String source,String subject) {
         try {
             requireAnswerScope(subject);requireCurrentCustom(subject,false);
             if(!autoAnswerPolicy.allowed()||!mutuallyAllowed(Category.ANSWER)||
-                    !source.matches("answer:[A-Za-z0-9._:-]{1,153}"))return false;
+                    !source.matches("answer:[A-Za-z0-9._:-]{1,153}")||
+                    waitingAnswers.containsKey(source))return null;
             SourceBinding b=sourceBinding(Category.ANSWER,source);
-            if(b!=null&&(!b.subject().equals(subject)||sent.containsKey(b.id())))return false;
-            return sourceBindings.values().stream().noneMatch(old->old.category()==Category.ANSWER&&
-                    old.source().equals(source)&&old.retired());
-        } catch(IllegalArgumentException denied){return false;}
+            if(b!=null&&(!b.subject().equals(subject)||sent.containsKey(b.id())))return null;
+            if(sourceBindings.values().stream().anyMatch(old->old.category()==Category.ANSWER&&
+                    old.source().equals(source)&&old.retired()))return null;
+            return new WaitingProof(b==null?"":b.id(),localReveal(subject).number(),remoteReveal(subject).number());
+        } catch(IllegalArgumentException denied){return null;}
     }
-    boolean waitingSource(String source,String subject) {
+    WaitingProof waitingProof(String source,String subject) {
         requireAnswerScope(subject);
         WaitingAnswer w=waitingAnswers.get(source);
-        if(w==null)return false;
-        if(!w.subject().equals(subject)||!waitingCurrent(w))throw invalid("Waiting source changed");
-        return true;
+        if(w==null)return null;
+        if(!w.subject().equals(subject)||!waitingCurrent(w)||remoteReveal(subject).allowed())
+            throw invalid("Waiting source changed");
+        return new WaitingProof(w.id(),w.reveal(),remoteReveal(subject).number());
     }
+    boolean waitingSource(String source,String subject) {return waitingProof(source,subject)!=null;}
     AutoApplied applyAutomatic(AutoBatch batch) {
         if(automaticBatchApplied(batch))return new AutoApplied(this,0,0,true);
         String fingerprint=autoDigest(batch);
@@ -865,7 +894,10 @@ final class SharedJournal {
             for(AutoChange c:batch.changes()) {
                 writeString(out,c.kind().name());writeCategory(out,c.category());
                 writeString(out,c.source());writeString(out,c.subject());writeFence(out,c.proof());
-                if(c.kind().waiting())out.writeLong(c.waitingPolicy());
+                if(c.kind().waiting()) {
+                    out.writeLong(c.waitingPolicy());writeString(out,c.waitingBinding());
+                    out.writeLong(c.waitingLocalReveal());out.writeLong(c.waitingPeerReveal());
+                }
                 out.writeInt(c.fields().size());
                 for(String field:c.fields())writeString(out,field);
                 if(bytes.size()>MAX_STATE_BYTES)throw invalid("Automatic batch byte limit");

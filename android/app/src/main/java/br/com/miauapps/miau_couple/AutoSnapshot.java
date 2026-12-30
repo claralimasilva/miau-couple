@@ -129,7 +129,10 @@ final class AutoSnapshot {
             string(out,c.kind().name());string(out,c.category().name());string(out,c.source());string(out,c.subject());
             var f=c.proof();out.writeLong(f.senderConsent());out.writeLong(f.receiverConsent());
             out.writeLong(f.senderReveal());out.writeLong(f.receiverReveal());
-            if(c.kind().waiting())out.writeLong(c.waitingPolicy());
+            if(c.kind().waiting()) {
+                out.writeLong(c.waitingPolicy());string(out,c.waitingBinding());
+                out.writeLong(c.waitingLocalReveal());out.writeLong(c.waitingPeerReveal());
+            }
             out.writeInt(c.fields().size());for(String field:c.fields())string(out,field);
             if(bytes.size()>MAX_INTENT)throw new IOException("Intent size");
         }
@@ -146,9 +149,13 @@ final class AutoSnapshot {
                 String source=string(in),subject=string(in);
                 var proof=new SharedJournal.Fence(in.readLong(),in.readLong(),in.readLong(),in.readLong());
                 long waitingPolicy=kind.waiting()?in.readLong():0;
+                String waitingBinding=kind.waiting()?string(in):"";
+                long waitingLocalReveal=kind.waiting()?in.readLong():0;
+                long waitingPeerReveal=kind.waiting()?in.readLong():0;
                 int n=in.readInt();if(n<0||n>5)throw new IOException("Intent fields");
                 List<String> fields=new ArrayList<>();for(int k=0;k<n;k++)fields.add(string(in));
-                items.add(new SharedJournal.AutoChange(kind,c,source,subject,fields,proof,waitingPolicy));
+                items.add(new SharedJournal.AutoChange(kind,c,source,subject,fields,proof,waitingPolicy,
+                        waitingBinding,waitingLocalReveal,waitingPeerReveal));
             }
             if(in.read()!=-1)throw new IOException("Trailing intent");
             return new SharedJournal.AutoBatch(id,epoch,own,peer,items);

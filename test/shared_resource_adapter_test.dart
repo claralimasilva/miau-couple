@@ -264,9 +264,9 @@ void main() {
       }
       if(call.method=='newAnswerEligible'){
         expect((call.arguments as Map)['source'],'answer:local-1');
-        return {'eligible':true};
+        return {'eligible':true,'binding':'','localReveal':0,'peerReveal':0};
       }
-      if(call.method=='waitingAnswerSource')return {'waiting':true};
+      if(call.method=='waitingAnswerSource')return {'waiting':true,'binding':network,'localReveal':1,'peerReveal':0};
       if(call.method=='answerGrant')return {'localConsent':1,'peerConsent':1,'localRevision':0,
         'peerRevision':0,'localAllowed':false,'peerAllowed':false};
       throw StateError('Unexpected action');
@@ -276,6 +276,9 @@ void main() {
       final wire=await prepareAutomaticItems(link,state,diff,current:()=>true);
       expect(wire.single['kind'],pair.$3);
       expect(wire.single['waitingPolicy'],1);
+      expect(wire.single['waitingBinding'],pair.$3=='WAIT_CREATE'?'':network);
+      expect(wire.single['waitingLocalReveal'],pair.$3=='WAIT_CREATE'?0:1);
+      expect(wire.single['waitingPeerReveal'],0);
       expect(wire.single['proof'],{'localConsent':1,'peerConsent':1,'localReveal':0,'peerReveal':0});
     }
     expect(calls, isNot(contains('answerGrant')));

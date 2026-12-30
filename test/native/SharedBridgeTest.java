@@ -232,14 +232,21 @@ final class SharedBridgeTest {
         String prompt="Pergunta nova do fixture?",source="answer:local-1";
         var q=Map.of("authorScope","builtin","questionId","waiting-route","prompt",prompt);
         var qArgs=args("source",source,"authorScope","builtin","questionId","waiting-route","prompt",prompt);
-        check(Boolean.TRUE.equals(map(call(f,"newAnswerEligible",qArgs)).get("eligible")),"typed eligibility");
-        var item=Map.of("kind","WAIT_CREATE","category","ANSWER","source",source,"question",q,
-                "payload",Map.of("prompt",prompt,"response","Resposta local","when","2026-12-30T00:00:00Z"),
-                "proof",Map.of("localConsent",enabled.get("localConsent"),"peerConsent",enabled.get("peerConsent"),
-                        "localReveal",0,"peerReveal",0),"waitingPolicy",enabled.get("revision"));
+        var eligible=map(call(f,"newAnswerEligible",qArgs));
+        check(Boolean.TRUE.equals(eligible.get("eligible"))&&eligible.get("binding").equals(""),
+                "typed eligibility with exact initial reveal proof");
+        var item=Map.ofEntries(Map.entry("kind","WAIT_CREATE"),Map.entry("category","ANSWER"),Map.entry("source",source),Map.entry("question",q),
+                Map.entry("payload",Map.of("prompt",prompt,"response","Resposta local","when","2026-12-30T00:00:00Z")),
+                Map.entry("proof",Map.of("localConsent",enabled.get("localConsent"),"peerConsent",enabled.get("peerConsent"),
+                        "localReveal",0,"peerReveal",0)),Map.entry("waitingPolicy",enabled.get("revision")),
+                Map.entry("waitingBinding",eligible.get("binding")),Map.entry("waitingLocalReveal",eligible.get("localReveal")),
+                Map.entry("waitingPeerReveal",eligible.get("peerReveal")));
         call(f,"saveAutomatic",args("own",OWN,"batchId",UUID.randomUUID().toString(),"expected","{}","personal","{}","changes",List.of(item)));
         check(f.own.waitingAnswerCount()==1&&f.own.pending().isEmpty(),"typed automatic waiting payload not queued");
-        check(Boolean.TRUE.equals(map(call(f,"waitingAnswerSource",qArgs)).get("waiting")),"source-specific waiting query");
+        var waiting=map(call(f,"waitingAnswerSource",qArgs));
+        check(Boolean.TRUE.equals(waiting.get("waiting"))&&LanState.validId((String)waiting.get("binding"))&&
+                waiting.get("localReveal").equals(1L)&&waiting.get("peerReveal").equals(0L),
+                "source-specific waiting query captures reservation and reveal watermark");
         Map<String,Object> missing=new HashMap<>(item);missing.remove("waitingPolicy");
         reject(()->call(f,"saveAutomatic",args("own",OWN,"batchId",UUID.randomUUID().toString(),"expected","{}","personal","{}","changes",List.of(missing))),"exact waiting policy field required");
         reject(()->SharedBridge.dispatch(false,"selectAutoAnswers",args("expectedAllowed",true,"expectedRevision",enabled.get("revision"),

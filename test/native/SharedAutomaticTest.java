@@ -80,10 +80,13 @@ final class SharedAutomaticTest {
     }
     static SharedJournal.AutoBatch waitingBatch(SharedJournal j,SharedJournal.AutoKind kind,
             String source,String subject,List<String> fields) {
+        var captured=kind==SharedJournal.AutoKind.WAIT_CREATE?j.newAnswerProof(source,subject):j.waitingProof(source,subject);
+        if(captured==null)throw new IllegalArgumentException("Fixture proof unavailable");
         return new SharedJournal.AutoBatch(UUID.randomUUID().toString(),EPOCH,OWN,PEER,List.of(
             new SharedJournal.AutoChange(kind,SharedJournal.Category.ANSWER,source,subject,fields,
                 new SharedJournal.Fence(j.localConsent(SharedJournal.Category.ANSWER).number(),
-                    j.remoteConsent(SharedJournal.Category.ANSWER).number(),0,0),j.autoAnswerPolicy().number())));
+                    j.remoteConsent(SharedJournal.Category.ANSWER).number(),0,0),j.autoAnswerPolicy().number(),
+                    captured.id(),captured.localReveal(),captured.peerReveal())));
     }
     static void waitingAtomic()throws Exception {
         var c=SharedJournal.Category.ANSWER;
@@ -137,7 +140,9 @@ final class SharedAutomaticTest {
         check(AutoSnapshot.recover(otherEpoch,create).discarded(),"other epoch recovery cannot adopt pending private answer");
         var bad=new SharedJournal.AutoBatch(create.id(),EPOCH,OWN,PEER,List.of(
                 new SharedJournal.AutoChange(SharedJournal.AutoKind.WAIT_CREATE,c,source,subject,
-                        List.of(prompt,"Outra resposta",when),new SharedJournal.Fence(1,1,0,0),1)));
+                        List.of(prompt,"Outra resposta",when),new SharedJournal.Fence(1,1,0,0),1,
+                        create.changes().get(0).waitingBinding(),create.changes().get(0).waitingLocalReveal(),
+                        create.changes().get(0).waitingPeerReveal())));
         reject(()->recovered.automaticBatchApplied(bad),"conflicting waiting receipt ID");
         reject(()->AutoSnapshot.verifyAnswerChanges(create,List.of(row),List.of(row)),
                 "existing previously unrecognized source never CREATE");
@@ -151,7 +156,36 @@ final class SharedAutomaticTest {
         reject(()->AutoSnapshot.verifyAnswerChanges(delete,List.of(row),List.of(row)),"projected disappearance not local deletion");
         reject(()->AutoSnapshot.verifyAnswerChanges(create,List.of(),List.of(row,row)),"duplicate local answer identity");
         reject(()->new SharedJournal.AutoChange(SharedJournal.AutoKind.WAIT_CREATE,c,source,subject,
-                List.of(prompt,"Resposta",when),new SharedJournal.Fence(1,1,1,1),1),"waiting payload cannot use reveal proof");
+                List.of(prompt,"Resposta",when),new SharedJournal.Fence(1,1,1,1),1,"",0,0),"waiting payload cannot use reveal proof");
+        var staleCreate=base.allowReveal(subject,true).allowReveal(subject,false).allowReveal(subject,true);
+        check(AutoSnapshot.recover(staleCreate,create).discarded(),"new answer prepared before per-question revoke/regrant is stale");
+        var original=update.changes().get(0).waitingBinding();
+        var manuallyRegranted=recovered.allowReveal(subject,false).allowReveal(subject,true).accept(otherReveal);
+        var newReservation=manuallyRegranted.reserveSource(c,source,subject);
+        var newPublished=newReservation.next().shareSource(newReservation.binding().id(),c,source,subject,
+                List.of(prompt,"Novo compartilhamento explícito",when),newReservation.next().currentProof(c,subject));
+        check(!newReservation.binding().id().equals(original),"retired waiting source receives a new explicit network UUID");
+        check(AutoSnapshot.recover(newPublished,update).discarded()&&
+                AutoSnapshot.recover(newPublished,delete).discarded(),"stale wait update/delete cannot modify recreated manual source");
+        check(newPublished.pending().size()==1&&newPublished.pending().get(0).fields().get(1).equals("Novo compartilhamento explícito"),
+                "new explicit source untouched");
+        // Adopt manual authority before first promotion, so local reveal
+        // revision does NOT change when peer revokes/regrants. The first-slot
+        // revision fence must still reject the stale waiting mutation.
+        var manualPromotion=recovered.allowReveal(subject,true).accept(otherReveal);
+        var peerRevoked=manualPromotion.accept(new SharedJournal.Reveal(EPOCH,PEER,subject,1,1,new SharedJournal.Version(2,false)));
+        var peerRegranted=peerRevoked.accept(new SharedJournal.Reveal(EPOCH,PEER,subject,1,1,new SharedJournal.Version(3,true)));
+        var sameBinding=peerRegranted.lookupSource(c,source,subject);
+        var reshared=peerRegranted.shareSource(sameBinding.id(),c,source,subject,List.of(prompt,"Nova edição manual",when),
+                peerRegranted.currentProof(c,subject));
+        check(sameBinding.id().equals(original)&&reshared.pending().get(0).revision()==2&&
+                reshared.currentProof(c,subject).senderReveal()==update.changes().get(0).waitingLocalReveal(),
+                "same UUID and local reveal but newer manual publication");
+        check(AutoSnapshot.recover(reshared,update).discarded()&&
+                AutoSnapshot.recover(reshared,delete).discarded(),"old wait mutation cannot refresh a peer-regranted slot");
+        var firstPromotionDeleted=recovered.accept(otherReveal).applyAutomatic(delete).next();
+        check(firstPromotionDeleted.waitingAnswerCount()==0&&firstPromotionDeleted.pending().stream().noneMatch(x->!x.deleted()),
+                "legitimate first promotion DELETE operates on exact reserved identity");
     }
     public static void main(String[] args)throws Exception{
         crashBoundaries();privacy();waitingAtomic();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");

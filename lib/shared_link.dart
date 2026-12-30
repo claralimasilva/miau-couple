@@ -151,6 +151,25 @@ class SharedShareProof {
   }
 }
 
+class SharedWaitingProof {
+  const SharedWaitingProof(this.binding,this.localReveal,this.peerReveal);
+  final String binding;
+  final int localReveal,peerReveal;
+  static SharedWaitingProof? decode(Object? raw,String flag,{required bool existing}) {
+    if(raw is Map&&raw[flag]==false) {
+      sharedExact(raw,{flag});return null;
+    }
+    final m=sharedExact(raw,{flag,'binding','localReveal','peerReveal'});
+    if(!sharedBool(m,flag))throw const FormatException('Espera de resposta inválida');
+    final binding=sharedText(m,'binding',36);
+    final local=sharedInt(m,'localReveal',0,0x7fffffffffffffff);
+    final peer=sharedInt(m,'peerReveal',0,0x7fffffffffffffff);
+    if(binding.isNotEmpty)sharedUuid(binding);
+    if(existing&&(binding.isEmpty||local==0))throw const FormatException('Reserva de resposta inválida');
+    return SharedWaitingProof(binding,local,peer);
+  }
+}
+
 class SharedAutoAnswerState {
   const SharedAutoAnswerState(this.scope,this.allowed,this.revision,
       this.localConsent,this.peerConsent,this.waiting);
@@ -259,16 +278,12 @@ class SharedLink {
       'expectedRevision':displayed.revision,'localConsent':displayed.localConsent,
       'peerConsent':displayed.peerConsent,'enabled':enabled},stillCurrent);
   }
-  Future<bool> waitingAnswerSource(SharedScope scope,String source,SharedQuestion displayed) async {
-    final m=sharedExact(await _enabled('waitingAnswerSource',{...scope.fields,
-      'source':sharedOpaque(source),...displayed.fields}),{'waiting'});
-    return sharedBool(m,'waiting');
-  }
-  Future<bool> newAnswerEligible(SharedScope scope,String source,SharedQuestion displayed) async {
-    final m=sharedExact(await _enabled('newAnswerEligible',{...scope.fields,
-      'source':sharedOpaque(source),...displayed.fields}),{'eligible'});
-    return sharedBool(m,'eligible');
-  }
+  Future<SharedWaitingProof?> waitingAnswerSource(SharedScope scope,String source,SharedQuestion displayed) async =>
+      SharedWaitingProof.decode(await _enabled('waitingAnswerSource',{...scope.fields,
+        'source':sharedOpaque(source),...displayed.fields}),'waiting',existing:true);
+  Future<SharedWaitingProof?> newAnswerEligible(SharedScope scope,String source,SharedQuestion displayed) async =>
+      SharedWaitingProof.decode(await _enabled('newAnswerEligible',{...scope.fields,
+        'source':sharedOpaque(source),...displayed.fields}),'eligible',existing:false);
   Future<SharedAnswerGrant> answerGrant(SharedScope scope,SharedQuestion displayed) async =>
       SharedAnswerGrant.decode(await _enabled('answerGrant',{...scope.fields,...displayed.fields}),scope,displayed);
   Future<void> allowAnswer(SharedAnswerGrant displayed,bool enabled,{bool Function()? stillCurrent}) async {
