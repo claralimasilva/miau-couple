@@ -359,6 +359,33 @@ final class SharedExchangeTest {
         check(a.disk().peerProjection().stream().anyMatch(c->c.subject().equals(subject)&&c.fields().get(1).equals("Resposta B"))&&
                 b.disk().peerProjection().stream().anyMatch(c->c.subject().equals(subject)&&c.fields().get(1).equals("Resposta A")),
                 "both exact answers visible only after mutual save/reveal");
+
+        // Simulate an explicit per-question grant carried over from the old
+        // isolated APK. Removing manual UI is not a silent revoke. A person
+        // may already have authorized reveal without writing their own answer.
+        String oldPrompt="Pergunta com autorização individual anterior?",oldId="old-grant";
+        String oldSubject=SharedJournal.answerSubject("builtin",oldId,oldPrompt);
+        a.user(j->j.allowReveal(oldSubject,true));b.user(j->j.allowReveal(oldSubject,true));
+        check(reconnectRounds(ai,bi,a,b,1),"previous explicit per-question grant reconciled");
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),false));
+        b.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),false));
+        check(reconnectRounds(ai,bi,a,b,1)&&!a.disk().autoAnswerPolicy().allowed()&&
+                a.disk().answerGrant(oldSubject).peerReveal().allowed(),
+                "disabling automatic preference preserves separate prior explicit grant");
+        a.user(j->j.reserveSource(Category.ANSWER,"answer:local-8",oldSubject).next());
+        var prior=a.disk();
+        var oldGrantIntent=new SharedJournal.AutoBatch(java.util.UUID.randomUUID().toString(),prior.epoch(),prior.own(),prior.peer(),List.of(
+            new SharedJournal.AutoChange(SharedJournal.AutoKind.CREATE,Category.ANSWER,"answer:local-8",oldSubject,
+                List.of(oldPrompt,"Resposta autorizada antes","2026-12-30T14:21:00Z"),prior.currentProof(Category.ANSWER,oldSubject))));
+        AutoSnapshot.verifyAnswerChanges(oldGrantIntent,List.of(),List.of(new AutoSnapshot.AnswerRow("local-8",oldId,oldPrompt,
+                "Resposta autorizada antes","2026-12-30T14:21:00Z",false,"","")));
+        recoverSaved(a,oldGrantIntent,"{\"answers\":[{\"id\":\"local-8\"}]}");
+        check(reconnectRounds(ai,bi,a,b,2)&&b.disk().peerProjection().stream().anyMatch(c->
+                c.subject().equals(oldSubject)&&c.fields().get(1).equals("Resposta autorizada antes")),
+                "old explicit mutual reveal remains valid without a newly written partner response");
+        b.user(j->j.allow(Category.ANSWER,false));
+        check(reconnectRounds(ai,bi,a,b,1)&&b.disk().peerProjection().stream().noneMatch(c->c.category()==Category.ANSWER),
+                "category revocation removes previously authorized peer answer projection");
     }
 
     public static void main(String[] args) throws Exception {

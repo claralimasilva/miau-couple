@@ -79,9 +79,19 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Compartilhar meu humor'), 150);
+      final share = find.byTooltip('Compartilhar meu humor');
+      await tester.scrollUntilVisible(share, 150);
       expect(find.text('Triste'), findsOneWidget);
-      await tap(tester, find.text('Compartilhar meu humor'));
+      expect(find.text('Compartilhar meu humor'), findsNothing);
+      final shareButton = find.ancestor(
+        of: share,
+        matching: find.byType(IconButton),
+      );
+      expect(shareButton, findsOneWidget);
+      expect(tester.getSize(shareButton).width, greaterThanOrEqualTo(48));
+      expect(tester.getSize(shareButton).height, greaterThanOrEqualTo(48));
+      expect(find.byTooltip('Conexão com meu par'), findsOneWidget);
+      await tap(tester, share);
       expect(link.calls, [('shareMood', 'happy')]);
       expect(
         find.text('Humor pendente de envio. Abra a conexão Wi-Fi com seu par.'),

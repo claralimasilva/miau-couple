@@ -53,6 +53,24 @@ void main() {
     expect(data.daily(date).theme, isNot(isIn(['Namoro', 'Casamento'])));
   });
 
+  test('lugares preservam a identidade e os dados da lista anterior', () {
+    final entry = Entry(
+      'legacy-place',
+      ItemKind.list,
+      'Restaurante antigo',
+      'Nota preservada',
+      '2026-12-28',
+      category: ListCategory.restaurants,
+    );
+    final before = entry.toJson();
+    expect(before['category'], 'restaurants');
+    final data = CoupleData.decode(
+      (CoupleData()..entries.add(entry)).encode(),
+    );
+    expect(data.entries.single.toJson(), before);
+    expect(data.entries.single.category.label, 'Lugares que quero visitar');
+  });
+
   testWidgets(
     'trocar de mês registra no mês visível e cancelar preserva o dia',
     (tester) async {

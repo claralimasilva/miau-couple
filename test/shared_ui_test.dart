@@ -156,6 +156,8 @@ void main(){
     await tap(tester,find.widgetWithText(FilledButton,'Autorizar'));
     expect(actions.single.method,'allow');
     expect(find.text('Revelar novas respostas quando os dois responderem?'),findsOneWidget);
+    expect(find.textContaining('já autorizou individualmente esta pergunta'),findsOneWidget);
+    expect(find.textContaining('continua valendo até revogar Respostas'),findsOneWidget);
     expect(automatic,isFalse);
     await tap(tester,find.widgetWithText(FilledButton,'Autorizar novas respostas'));
     expect(actions.length,2);

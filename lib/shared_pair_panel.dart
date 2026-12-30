@@ -185,7 +185,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
           scrollable:true,
           title: Text('Autorizar ${sharedCategoryLabels[category]}?'),
           content: Text(category == SharedCategory.answer
-              ? 'Autorize esta categoria nos dois aparelhos. Em seguida, autorize uma única vez a revelação automática. Ao responder à mesma pergunta, o texto só será revelado quando os dois responderem. Nada do histórico será enviado automaticamente.'
+              ? 'Autorize esta categoria nos dois aparelhos. Em seguida, autorize uma única vez a revelação automática. A revelação automática aguarda os dois responderem à mesma pergunta, salvo autorizações individuais anteriores, válidas até revogar Respostas. Nada do histórico será enviado automaticamente.'
               : 'Novos registros íntimos feitos após a autorização dos dois poderão ser compartilhados automaticamente. Os registros antigos continuam privados. Você pode pausar ou revogar a categoria.'),
           actions: [
             TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
@@ -221,7 +221,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       title:Text(allowed?'Compartilhar todas as categorias?':'Deixar tudo privado?'),
       content:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
         Text(allowed
-          ?'Os dois precisam autorizar. Novos registros e alterações de itens já compartilhados entram na fila automaticamente. Nenhum histórico privado é enviado. Para respostas, confirme também a revelação automática uma única vez; o texto só será compartilhado após ambos responderem à mesma pergunta.'
+          ?'Os dois precisam autorizar. Novos registros e alterações de itens já compartilhados entram na fila automaticamente. Nenhum histórico privado é enviado. Para respostas, confirme também a revelação automática uma única vez; a revelação aguarda ambos responderem à mesma pergunta, salvo autorizações individuais anteriores, válidas até revogar Respostas.'
           :'As categorias serão revogadas neste aparelho. Registros pessoais continuam guardados; dados já recebidos pelo seu par não podem ser recolhidos.'),
         if(allowed) ...[
           const SizedBox(height:10),
@@ -251,7 +251,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       scrollable:true,
       title:Text(enabled?'Revelar novas respostas quando os dois responderem?':'Pausar revelação automática?'),
       content:Text(enabled
-        ?'Ao salvar uma nova resposta, ela fica cifrada no seu aparelho. Só enviamos o texto quando seu par também responder à versão exata da pergunta e tiver autorizado a revelação. Seu par precisa fazer a mesma escolha uma única vez. Rascunhos e respostas antigas ficam privados.'
+        ?'Ao salvar uma nova resposta, ela fica cifrada no seu aparelho. A revelação automática acontece quando os dois responderem à versão exata da pergunta. Se seu par já autorizou individualmente esta pergunta, essa autorização continua valendo até revogar Respostas. Rascunhos e respostas antigas não são enviados automaticamente.'
         :'Respostas ainda aguardando ficam privadas neste aparelho. A autorização automática é revogada; uma autorização manual independente permanece. Dados que o par já recebeu não podem ser recolhidos.'),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
@@ -370,8 +370,8 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       onChanged:busy?null:(value)=>chooseAutoReplies(displayed,choice,value),
       title:const Text('Revelar novas respostas quando os dois responderem'),
       subtitle:Text(choice.allowed
-        ?choice.waiting>0?'${choice.waiting} resposta(s) aguardando seu par':'Somente respostas novas, quando os dois responderem à mesma pergunta'
-        :'As respostas permanecem privadas até ativar esta opção uma única vez'));
+        ?choice.waiting>0?'${choice.waiting} resposta(s) aguardando seu par':'Respostas novas, quando os dois responderem ou houver autorização individual anterior'
+        :'Ative para respostas novas. Autorizações individuais anteriores continuam válidas'));
   }
 
   Widget grants(SharedConnection displayed) => Column(

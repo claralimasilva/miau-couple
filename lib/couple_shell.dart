@@ -547,6 +547,39 @@ class _CoupleShellState extends State<CoupleShell> {
     ),
   );
 
+  Widget moodActions({
+    required String status,
+    required String connectionTooltip,
+    required IconData connectionIcon,
+    required VoidCallback? openConnection,
+    required bool showShare,
+    VoidCallback? share,
+  }) => Row(
+    children: [
+      Expanded(
+        child: Text(status, style: Theme.of(context).textTheme.bodySmall),
+      ),
+      const SizedBox(width: 8),
+      IconButton(
+        tooltip: connectionTooltip,
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        visualDensity: VisualDensity.standard,
+        icon: Icon(connectionIcon),
+        onPressed: openConnection,
+      ),
+      if (showShare) ...[
+        const SizedBox(width: 8),
+        IconButton(
+          tooltip: 'Compartilhar meu humor',
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          visualDensity: VisualDensity.standard,
+          icon: const Icon(Icons.send_outlined),
+          onPressed: share,
+        ),
+      ],
+    ],
+  );
+
   Widget moodPair(Mood? local) {
     if(sharedEnabled) return sharedMoodPair(local);
     return ValueListenableBuilder<LanStatus>(
@@ -581,40 +614,31 @@ class _CoupleShellState extends State<CoupleShell> {
             ),
           ),
           if (widget.lan != null)
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                TextButton.icon(
-                  onPressed: lanBusy ? null : showLanPanel,
-                  icon: Icon(
-                    status.phase == 'connected' ? Icons.wifi : Icons.qr_code_2,
-                  ),
-                  label: Text(
-                    status.phase == 'connected'
-                        ? 'Conectado'
-                        : status.paired
-                        ? 'Reconectar'
-                        : 'Vincular meu par',
-                  ),
-                ),
-                if (status.paired && local != null)
-                  TextButton.icon(
-                    icon: const Icon(Icons.send_outlined),
-                    label: const Text('Compartilhar meu humor'),
-                    onPressed: lanBusy
-                        ? null
-                        : () async {
-                            final ok = await lanAction('shareMood', local.name);
-                            if (mounted)
-                              widget.notify(
-                                ok
-                                    ? 'Humor salvo para envio pelo Wi-Fi.'
-                                    : 'Não foi possível compartilhar. Seu registro local foi preservado.',
-                              );
-                          },
-                  ),
-              ],
+            moodActions(
+              status: status.phase == 'connected'
+                  ? 'Wi-Fi conectado'
+                  : status.paired
+                  ? 'Vínculo ativo · Wi-Fi desconectado'
+                  : 'Conecte seu par',
+              connectionTooltip: status.paired
+                  ? 'Conexão com meu par'
+                  : 'Vincular meu par',
+              connectionIcon: status.phase == 'connected'
+                  ? Icons.wifi
+                  : Icons.qr_code_2,
+              openConnection: lanBusy ? null : showLanPanel,
+              showShare: status.paired && local != null,
+              share: lanBusy || local == null
+                  ? null
+                  : () async {
+                      final ok = await lanAction('shareMood', local.name);
+                      if (mounted)
+                        widget.notify(
+                          ok
+                              ? 'Humor salvo para envio pelo Wi-Fi.'
+                              : 'Não foi possível compartilhar. Seu registro local foi preservado.',
+                        );
+                    },
             ),
           if (status.pending)
             const Padding(
@@ -629,60 +653,6 @@ class _CoupleShellState extends State<CoupleShell> {
   );
 
   }
-
-  Future<void> shareLocalItem(LocalShareSelection Function(CoupleData) select,String title) async {
-    final link=widget.shared;
-    final connection=sharedConnection;
-    if(!sharedCurrent||link==null||connection==null||lanBusy||lanPanelOpen||widget.saving)return;
-    final sharing=LocalResourceSharing(link);
-    setState(()=>lanBusy=true);
-    final revision=++lanRevision;
-    lanReading=false;
-    try {
-      final displayed=select(data);
-      bool current() {
-        if(!sharedCurrent||!lanBusy||widget.saving||revision!=lanRevision)return false;
-        try {return displayed.same(select(data));}
-        catch (_) {return false;}
-      }
-      final proof=await sharing.captureProof(connection,displayed);
-      if(!mounted||!current())return;
-      final accepted=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
-        title:Text(title),
-        scrollable:true,
-        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(localSharePreview(displayed.payload),style:Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height:10),
-          const Text('Esta ação também permite compartilhar um registro antigo. Novos registros autorizados entram na fila automaticamente. O restante do histórico e o perfil privado ficam neste aparelho.'),
-        ]),
-        actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
-          FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Compartilhar'))],
-      ));
-      if(accepted!=true||!current())return;
-      await sharing.shareSelected(displayedConnection:connection,displayed:displayed,displayedProof:proof,
-        currentSelection:()=>current()?select(data):null,stillUnlocked:current);
-      if(sharedCurrent)widget.notify('Registro guardado na fila deste vínculo. A entrega ocorre pela conexão Wi-Fi entre os aparelhos.');
-    } catch (_) {
-      if(sharedCurrent)widget.notify('Não foi possível compartilhar. Confira a autorização atual; seu registro pessoal ficou salvo.');
-    } finally {
-      if(mounted){
-        setState(()=>lanBusy=false);
-        if(sharedCurrent)unawaited(refreshShared(afterAction:true));
-      }
-    }
-  }
-
-  String localSharePreview(SharedPayload p) => switch(p) {
-    SharedMoodPayload v => '${v.day} · ${Mood.values.byName(v.mood.name).label}',
-    SharedCalendarPayload v => '${v.title}\n${v.day}\n${v.note}',
-    SharedIntimacyPayload v => 'Registro de ${v.day}',
-    SharedEntryPayload v => '${v.title}\n${v.note}',
-    SharedDatesPayload v => 'Juntos desde ${v.start}${v.wedding.isEmpty?'':'\nCasamento: ${v.wedding}'}',
-    SharedNamePayload v => v.displayName,
-    SharedAnswerPayload v => '${v.prompt}\n${v.response}',
-    SharedDailyPayload _ => 'Pergunta do dia',
-    SharedQuestionPayload v => v.prompt,
-  };
 
   bool canShare(SharedCategory category) => sharedCurrent&&
       sharedConnection?.ready==true&&sharedConnection?.grants[category]?.mutual==true;
@@ -803,14 +773,23 @@ class _CoupleShellState extends State<CoupleShell> {
         moodCard(peerDisplayName??'Meu par',received==null?null:Mood.values.byName(received.mood.name),
           peerDisplayName==null?detail:'Meu par · $detail',action:showLanPanel),
       ),
-      Wrap(spacing:8,runSpacing:4,children:[
-        TextButton.icon(onPressed:lanBusy?null:showLanPanel,icon:const Icon(Icons.qr_code_2),
-          label:Text(state?.ready==true?'Conexão e privacidade':'Vincular meu par')),
-        if(local!=null&&grant?.mutual==true)
-          TextButton.icon(onPressed:lanBusy||widget.saving?null:()=>shareLocalItem(
-            (d)=>LocalShareSelection.mood(d,dayKey(now)),'Compartilhar meu humor?'),
-            icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar meu humor')),
-      ]),
+      moodActions(
+        status: state?.ready != true
+            ? 'Conecte seu par'
+            : grant?.mutual != true
+            ? 'Humor: autorização dos dois pendente'
+            : state?.phase == 'connected'
+            ? 'Humor autorizado · Wi-Fi conectado'
+            : 'Humor autorizado · Wi-Fi desconectado',
+        connectionTooltip: state?.ready == true
+            ? 'Conexão e privacidade'
+            : 'Vincular meu par',
+        connectionIcon: state?.ready == true
+            ? Icons.shield_outlined
+            : Icons.qr_code_2,
+        openConnection: lanBusy ? null : showLanPanel,
+        showShare: false,
+      ),
       if((grant?.pending??0)>0) Text('${grant!.pending} humor(es) pendente(s). Abra a conexão Wi-Fi com seu par.'),
     ]);
   }
@@ -1710,12 +1689,12 @@ class _CoupleShellState extends State<CoupleShell> {
       text=grant?.localAllowed==true
         ?'Aguardando a autorização do seu par. Novos registros ficam somente neste aparelho até os dois autorizarem.'
         :'Esta categoria está privada. Autorize em Conexão e privacidade.';
-    } else if(category==SharedCategory.answer&&visibleAutoAnswerChoice?.allowed!=true) {
-      text='As respostas continuam privadas até você autorizar a revelação automática.';
     } else if(reconnectPaused) {
       text='Conexão automática pausada. Os registros ficam no aparelho e na fila autorizada até retomar.';
     } else if(pending>0) {
       text='$pending registro(s) na fila. A entrega ocorre automaticamente com os dois apps abertos na mesma rede Wi-Fi.';
+    } else if(category==SharedCategory.answer&&visibleAutoAnswerChoice?.allowed!=true) {
+      text='Revelação automática desativada. Autorizações individuais dadas anteriormente continuam válidas até revogar Respostas.';
     } else {
       text='Compartilhamento automático ativo. Nenhum envio pendente; histórico anterior à autorização continua privado.';
     }
@@ -1730,12 +1709,12 @@ class _CoupleShellState extends State<CoupleShell> {
     if(grant?.mutual!=true)return sharedDeliveryStatus(SharedCategory.answer);
     if(choice==null)return const Text('Verificando a autorização de revelação das respostas…');
     if(!choice.allowed)return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      const Text('As respostas estão privadas. Autorize a revelação automática uma única vez para novas respostas; o texto só será recebido quando os dois responderem à mesma pergunta.'),
+      const Text('Ative a revelação automática uma única vez para novas respostas. Autorizações individuais anteriores continuam válidas até revogar Respostas.'),
       TextButton(onPressed:lanBusy?null:showLanPanel,child:const Text('Configurar revelação automática')),
     ]);
     return Padding(padding:const EdgeInsets.symmetric(vertical:5),child:Text(choice.waiting>0
-        ?'${choice.waiting} resposta(s) aguardando seu par. O texto fica cifrado até a autorização exata.'
-        :'Novas respostas serão reveladas automaticamente quando os dois responderem à mesma pergunta.'));
+        ?'${choice.waiting} resposta(s) aguardando a autorização exata do seu par. O texto continua cifrado.'
+        :'A revelação automática aguarda os dois responderem à mesma pergunta, salvo autorizações individuais anteriores, válidas até revogar Respostas.'));
   }
 
   Widget peerAnswerCard(SharedRecord row) {
@@ -2066,9 +2045,9 @@ class _CoupleShellState extends State<CoupleShell> {
       initial: initial,
       introduction: auto
         ?autoEligible
-          ?'${q.text}\n\nSua resposta aguarda o seu par responder à mesma pergunta com a revelação autorizada.'
+          ?'${q.text}\n\nSua resposta aguarda o seu par responder à mesma pergunta, salvo autorização individual anterior já concedida por ele.'
           :'${q.text}\n\nEsta edição ainda não está compartilhada. A resposta ficará somente neste aparelho.'
-        :sharedEnabled?'${q.text}\n\nA revelação automática está desativada. Confira sua preferência em Conexão e privacidade.':q.text,
+        :sharedEnabled?'${q.text}\n\nA revelação automática está desativada. Autorizações individuais já concedidas continuam válidas. Confira sua preferência em Conexão e privacidade.':q.text,
       label: 'Sua resposta',
       limit: 4000,
       action: 'Salvar resposta',
@@ -2156,23 +2135,55 @@ class _CoupleShellState extends State<CoupleShell> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
+            Row(
               children: [
-                for (final mode in RelationshipMode.values)
-                  ChoiceChip(
-                    label: Text(mode.label),
-                    selected: data.mode == mode,
-                    onSelected: localMutationBlocked
-                        ? null
-                        : (selected) async {
-                            if(selected) {
-                              if(!await reserveForLocalSave(SharedCategory.dates,'relationship'))return;
-                              if(mounted)await widget.save((d)=>d.mode=mode);
-                            }
-                          },
+                Expanded(
+                  child: Text(
+                    data.mode.label,
+                    style: Theme.of(context).textTheme.titleMedium,
                   ),
+                ),
+                const SizedBox(width: 8),
+                PopupMenuButton<RelationshipMode>(
+                  enabled: !localMutationBlocked,
+                  tooltip: 'Alterar tipo de relacionamento',
+                  initialValue: data.mode,
+                  onSelected: (mode) async {
+                    if (localMutationBlocked || data.mode == mode) return;
+                    if (!await reserveForLocalSave(
+                      SharedCategory.dates,
+                      'relationship',
+                    )) {
+                      return;
+                    }
+                    if (mounted) await widget.save((d) => d.mode = mode);
+                  },
+                  itemBuilder: (_) => [
+                    for (final mode in RelationshipMode.values)
+                      CheckedPopupMenuItem(
+                        value: mode,
+                        checked: data.mode == mode,
+                        child: Text(mode.label),
+                      ),
+                  ],
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 12,
+                      ),
+                      child: Text(
+                        'Alterar',
+                        style: TextStyle(
+                          color: localMutationBlocked
+                              ? colors.onSurfaceVariant
+                              : colors.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 8),
@@ -2204,9 +2215,6 @@ class _CoupleShellState extends State<CoupleShell> {
               onPressed: chooseCats,
               child: const Text('Personalizar gatinhos'),
             ),
-            if(start!=null&&canShare(SharedCategory.dates))
-              TextButton.icon(onPressed:lanBusy?null:()=>shareLocalItem((d)=>LocalShareSelection.dates(d,now),'Compartilhar minhas datas?'),
-                icon:const Icon(Icons.send_outlined),label:const Text('Compartilhar datas')),
             if(sharedEnabled)peerButton(SharedCategory.dates,label:'Datas informadas pelo meu par'),
           ],
         ),

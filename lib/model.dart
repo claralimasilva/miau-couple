@@ -9,7 +9,10 @@ enum RelationshipMode {
     'Ideias de encontros e conversas para seguir se conhecendo.',
   ),
   marriage('Casamento', 'Rituais da vida a dois, rotina e planos em comum.'),
-  together('Juntos', 'Perguntas sobre a relação, sem definir um rótulo.');
+  together(
+    'Juntos',
+    'Estamos em um relacionamento, sem definir como namoro ou casamento.',
+  );
 
   const RelationshipMode(this.label, this.description);
   final String label;
@@ -99,7 +102,7 @@ enum ItemKind {
 enum ListCategory {
   general('Outras listas'),
   films('Filmes e séries'),
-  restaurants('Restaurantes'),
+  restaurants('Lugares que quero visitar'),
   wishes('Lista de desejos');
 
   const ListCategory(this.label);
