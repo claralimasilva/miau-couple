@@ -392,3 +392,32 @@ sem criar e consulta de identidade reservada. Sem Keystore Android real.
 Testes Dart adicionados para capability OFF, painel consentimento/CAS
 em 320dp/2x, confirmação token+código e agenda solo persistente.
 Flutter/Dart SDK ausente: **não executados** e nenhum APK/CI/publicação.
+
+### Correção focal: remoção concorrente e identidade ausente
+
+A UI usa a mesma posse exclusiva de mutação para reservar, compartilhar,
+revelar e remover; remover mantém a posse durante preparação, diálogo,
+nova leitura do vínculo/revisões/identidade/prova, tombstone nativo e save
+pessoal. Ações de excluir/editar/compartilhar ficam bloqueadas nesse intervalo;
+callback antigo também revalida a posse. A reserva exigida para uma edição
+não pode começar em um diálogo de remoção em andamento; falha não prossegue
+com a alteração local. Um registro pessoal sem pareamento/consentimento
+continua apenas local.
+
+SharedRetirementPlan captura inclusive o estado "sem reserva". Depois da
+confirmação, consulta novamente o vínculo exato, consentimentos e identidade;
+se a reserva antes ausente apareceu, se UUID/epoch/peer/grant/prova mudou,
+recusa a remoção e exige uma nova confirmação. Não grava tombstone para um
+UUID novo que o usuário não confirmou. Para reserva existente e estável,
+envia exclusivamente o proof original ao método sincronizado do native,
+que revalida a autorização antes de persistir o tombstone. O save pessoal
+acontece antes de liberar a posse da UI; outro compartilhamento não pode
+criar uma nova reserva no intervalo. Falha conserva o histórico pessoal.
+
+Fixtures Dart focados: nome sem reserva que recebe nova identidade durante
+confirmação, troca de vínculo para dia íntimo, proof estável com tombstone
+antes da exclusão pessoal, consentimento alterado/seleção local obsoleta e
+widget de remoção com primeira consulta suspensa, botão desabilitado e
+callback antigo recusado. Flutter SDK indisponível; **não executados**.
+Nenhum arquivo Java/Android/CI foi alterado nesta correção; as 839 provas
+Java do pai referem-se à mesma fonte nativa. Gate OFF, sem publicação.

@@ -193,6 +193,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   bool get sharedCurrent => mounted && sharedEnabled && widget.shared != null;
+  bool get localMutationBlocked=>widget.saving||(sharedEnabled&&(lanBusy||lanPanelOpen));
 
   Future<void> refreshShared({bool afterAction = false}) async {
     final link = widget.shared;
@@ -364,7 +365,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Future<void> editLocalProfile() async {
-    if (widget.saving) return;
+    if (localMutationBlocked) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -375,9 +376,10 @@ class _CoupleShellState extends State<CoupleShell> {
         save: (profile) async {
           if(sharedEnabled&&profile.name!=data.profile.name) {
             if(profile.name.isEmpty&&data.profile.name.isNotEmpty) {
-              if(!await retireLocalItem((d)=>LocalShareSelection.name(d),'Retirar o nome compartilhado?'))return false;
+              return removeLocalItem((d)=>LocalShareSelection.name(d),'Retirar o nome compartilhado?',
+                ()=>widget.save((d)=>d.profile=profile,inlineError:true));
             } else if(profile.name.isNotEmpty) {
-              await reserveForLocalSave(SharedCategory.name,'display-name');
+              if(!await reserveForLocalSave(SharedCategory.name,'display-name'))return false;
             }
           }
           if(!mounted)return false;
@@ -509,46 +511,42 @@ class _CoupleShellState extends State<CoupleShell> {
   Future<void> shareLocalItem(LocalShareSelection Function(CoupleData) select,String title) async {
     final link=widget.shared;
     final connection=sharedConnection;
-    if(!sharedCurrent||link==null||connection==null||lanBusy||widget.saving) return;
-    LocalShareSelection displayed;
-    SharedShareProof proof;
+    if(!sharedCurrent||link==null||connection==null||lanBusy||lanPanelOpen||widget.saving)return;
     final sharing=LocalResourceSharing(link);
     setState(()=>lanBusy=true);
-    try {
-      displayed=select(data);
-      proof=await sharing.captureProof(connection,displayed);
-    } catch (_) {
-      if(mounted) {
-        setState(()=>lanBusy=false);
-        widget.notify('Confira a autorização dos dois aparelhos. Seu registro permanece privado.');
-      }
-      return;
-    }
-    if(!mounted||!sharedCurrent) return;
-    final accepted=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
-      title:Text(title),
-      scrollable:true,
-      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text(localSharePreview(displayed.payload),style:Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height:10),
-        const Text('Somente este registro irá para a fila cifrada deste vínculo. Outros registros e o perfil privado permanecem neste aparelho.'),
-      ]),
-      actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
-        FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Compartilhar'))],
-    ));
-    if(!sharedCurrent) return;
-    if(accepted!=true) {setState(()=>lanBusy=false);return;}
     final revision=++lanRevision;
     lanReading=false;
     try {
+      final displayed=select(data);
+      bool current() {
+        if(!sharedCurrent||!lanBusy||widget.saving||revision!=lanRevision)return false;
+        try {return displayed.same(select(data));}
+        catch (_) {return false;}
+      }
+      final proof=await sharing.captureProof(connection,displayed);
+      if(!mounted||!current())return;
+      final accepted=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+        title:Text(title),
+        scrollable:true,
+        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(localSharePreview(displayed.payload),style:Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height:10),
+          const Text('Somente este registro irá para a fila cifrada deste vínculo. Outros registros e o perfil privado permanecem neste aparelho.'),
+        ]),
+        actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
+          FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Compartilhar'))],
+      ));
+      if(accepted!=true||!current())return;
       await sharing.shareSelected(displayedConnection:connection,displayed:displayed,displayedProof:proof,
-        currentSelection:()=>sharedCurrent&&!widget.saving?select(data):null,
-        stillUnlocked:()=>sharedCurrent&&revision==lanRevision);
-      if(sharedCurrent) widget.notify('Registro guardado na fila deste vínculo. A entrega ocorre pela conexão Wi-Fi entre os aparelhos.');
+        currentSelection:()=>current()?select(data):null,stillUnlocked:current);
+      if(sharedCurrent)widget.notify('Registro guardado na fila deste vínculo. A entrega ocorre pela conexão Wi-Fi entre os aparelhos.');
     } catch (_) {
-      if(sharedCurrent) widget.notify('Não foi possível compartilhar. Confira a autorização atual; seu registro pessoal ficou salvo.');
+      if(sharedCurrent)widget.notify('Não foi possível compartilhar. Confira a autorização atual; seu registro pessoal ficou salvo.');
     } finally {
-      if(sharedCurrent) {setState(()=>lanBusy=false);await refreshShared(afterAction:true);}
+      if(mounted){
+        setState(()=>lanBusy=false);
+        if(sharedCurrent)unawaited(refreshShared(afterAction:true));
+      }
     }
   }
 
@@ -593,68 +591,70 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   /// Reserve existing/new source identity before a local edit while a v2
-  /// pair is ready. No data is collected or sent. A failed reservation
-  /// leaves a local-only save possible; sharing must be explicitly retried.
+  /// pair is ready. No data is collected or sent. A failed required
+  /// reservation keeps the editor/local item unchanged for an explicit retry.
   Future<bool> reserveForLocalSave(SharedCategory category,String source,{SharedQuestion? question}) async {
     if(!sharedEnabled)return true;
+    // Reserve and share/retire use a single UI mutation lease. A local
+    // editor may not sneak a reservation into an active removal dialog.
+    if(lanBusy||lanPanelOpen||widget.saving||!sharedCurrent)return false;
     final link=widget.shared;
     final state=sharedConnection;
     final scope=state?.scope;
     if(link==null||state==null||scope==null||!state.ready||state.grants[category]?.mutual!=true)return true;
+    setState(()=>lanBusy=true);
     try {
-      bool current()=>sharedCurrent&&sharedConnection?.scope?.same(scope)==true;
+      bool current()=>sharedCurrent&&lanBusy&&sharedConnection?.scope?.same(scope)==true;
       if(question==null) {
         await link.reserveRecord(scope,category,source,stillCurrent:current);
       } else {
         await link.reserveAnswer(scope,source,question,stillCurrent:current);
       }
       return current();
-    } catch (_) {return false;}
+    } catch (_) {
+      if(sharedCurrent)widget.notify('Não foi possível preparar o vínculo. Seu registro pessoal não foi alterado.');
+      return false;
+    } finally {if(mounted)setState(()=>lanBusy=false);}
   }
 
-  /// Confirm retirement under the exact proof visible before the removal
-  /// dialog. If the local-only save later fails, personal history remains,
-  /// and the already-retired shared item is never silently resurrected.
-  Future<bool> retireLocalItem(LocalShareSelection Function(CoupleData) select,String title) async {
-    if(!sharedEnabled)return confirm(title);
+  /// Keep the very same UI lease through lookup, user confirmation,
+  /// revalidation, native retirement and the local encrypted save.
+  /// A failed save after a tombstone preserves personal history, but never
+  /// advertises the old peer copy as active again.
+  Future<bool> removeLocalItem(LocalShareSelection Function(CoupleData) select,
+      String title,Future<bool> Function() saveLocal) async {
+    if(!sharedEnabled) {
+      if(!await confirm(title)||!mounted)return false;
+      return saveLocal();
+    }
     final link=widget.shared;
-    if(link==null||!sharedCurrent)return false;
+    if(link==null||!sharedCurrent||lanBusy||lanPanelOpen||widget.saving)return false;
+    setState(()=>lanBusy=true);
+    final revision=++lanRevision;
+    lanReading=false;
     try {
       final displayed=select(data);
-      final state=await link.connection();
-      if(!sharedCurrent)return false;
-      final scope=state.scope;
-      if(!state.ready||scope==null) {
-        if(state.pairingPhase=='NONE') return confirm(title);
-        widget.notify('Conclua a recuperação do vínculo antes de remover este registro.');
-        return false;
+      bool current() {
+        if(!sharedCurrent||!lanBusy||widget.saving||revision!=lanRevision)return false;
+        try {return displayed.same(select(data));}
+        catch (_) {return false;}
       }
-      final question=displayed.question;
-      final binding=question==null
-          ?await link.lookupRecord(scope,displayed.category,displayed.source)
-          :await link.lookupAnswer(scope,displayed.source,question);
-      if(!sharedCurrent)return false;
-      SharedShareProof? proof;
-      if(binding!=null&&state.grants[displayed.category]?.mutual==true) {
-        proof=question==null
-            ?await link.recordProof(scope,displayed.category)
-            :await link.answerProof(scope,question);
-      }
-      if(!sharedCurrent)return false;
+      final plan=await SharedRetirementPlan.prepare(link,displayed,current:current);
+      if(!mounted||!current())return false;
       final accepted=await confirm(title);
-      if(!accepted||!sharedCurrent||!displayed.same(select(data)))return false;
-      if(binding!=null) {
-        bool current()=>sharedCurrent&&!widget.saving&&displayed.same(select(data));
-        if(question==null) {
-          await link.removeRecord(binding,proof:proof,stillCurrent:current);
-        } else {
-          await link.removeAnswer(binding,question,proof:proof,stillCurrent:current);
-        }
-      }
-      return sharedCurrent;
+      if(!accepted||!current())return false;
+      await plan.retireAfterConfirmation(current:current);
+      if(!current())return false;
+      // No release or new dialog between native result and local save.
+      return await saveLocal();
     } catch (_) {
-      if(sharedCurrent)widget.notify('Não foi possível retirar o registro compartilhado. Seu registro pessoal foi preservado.');
+      if(sharedCurrent)widget.notify('O vínculo ou registro mudou. Nada foi removido do histórico pessoal; confirme novamente.');
       return false;
+    } finally {
+      if(mounted){
+        setState(()=>lanBusy=false);
+        if(sharedCurrent)unawaited(refreshShared(afterAction:true));
+      }
     }
   }
 
@@ -667,7 +667,7 @@ class _CoupleShellState extends State<CoupleShell> {
         :state?.ready!=true?'Conecte seu par':grant?.mutual!=true?'Aguardando autorização dos dois':'Sem humor recebido';
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       responsivePair(
-        moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:widget.saving?null:selectMood,local:true),
+        moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:localMutationBlocked?null:selectMood,local:true),
         moodCard('Meu par',received==null?null:Mood.values.byName(received.mood.name),detail,action:showLanPanel),
       ),
       Wrap(spacing:8,runSpacing:4,children:[
@@ -1152,6 +1152,7 @@ class _CoupleShellState extends State<CoupleShell> {
   );
 
   Future<void> selectMood() async {
+    if(localMutationBlocked)return;
     final day = dayKey(now);
     final selected = await showModalBottomSheet<Mood>(
       context: context,
@@ -1178,7 +1179,7 @@ class _CoupleShellState extends State<CoupleShell> {
       ),
     );
     if(selected!=null&&mounted) {
-      await reserveForLocalSave(SharedCategory.mood,'mood:$day');
+      if(!await reserveForLocalSave(SharedCategory.mood,'mood:$day'))return;
     }
     if (selected != null &&
         mounted &&
@@ -1189,6 +1190,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Future<void> pickStart() async {
+    if(localMutationBlocked)return;
     final today = DateUtils.dateOnly(now);
     final wedding = data.wedding;
     final limit = wedding == null ? today : DateTime.parse(wedding);
@@ -1204,12 +1206,13 @@ class _CoupleShellState extends State<CoupleShell> {
     if (date != null &&
         mounted &&
         validRelationshipDates(dayKey(date), data.wedding, now)) {
-      await reserveForLocalSave(SharedCategory.dates,'relationship');
+      if(!await reserveForLocalSave(SharedCategory.dates,'relationship'))return;
       if(mounted&&validRelationshipDates(dayKey(date),data.wedding,now))await widget.save((d) => d.start = dayKey(date));
     }
   }
 
   Future<void> pickWedding() async {
+    if(localMutationBlocked)return;
     final start = data.start;
     if (start == null) {
       widget.notify('Defina primeiro a data em que ficaram juntos.');
@@ -1235,7 +1238,7 @@ class _CoupleShellState extends State<CoupleShell> {
     if (date != null &&
         mounted &&
         validRelationshipDates(data.start, dayKey(date), now)) {
-      await reserveForLocalSave(SharedCategory.dates,'relationship');
+      if(!await reserveForLocalSave(SharedCategory.dates,'relationship'))return;
       if(mounted&&validRelationshipDates(data.start,dayKey(date),now))await widget.save((d) => d.wedding = dayKey(date));
     }
   }
@@ -1402,23 +1405,16 @@ class _CoupleShellState extends State<CoupleShell> {
               children: [
                 FilledButton(
                   style: registered ? removeStyle : null,
-                  onPressed: widget.saving
+                  onPressed: localMutationBlocked
                       ? null
                       : () async {
                           if (registered) {
-                            if(!await retireLocalItem((d)=>LocalShareSelection.intimacy(d,dateKey),
-                                'Remover registro deste dia?'))return;
+                            await removeLocalItem((d)=>LocalShareSelection.intimacy(d,dateKey),
+                                'Remover registro deste dia?',()=>widget.save((d)=>d.intimateDays.remove(dateKey)));
                           } else {
-                            await reserveForLocalSave(SharedCategory.intimacy,'intimacy:$dateKey');
+                            if(!await reserveForLocalSave(SharedCategory.intimacy,'intimacy:$dateKey')||!mounted)return;
+                            await widget.save((d)=>d.intimateDays.add(dateKey));
                           }
-                          if (!mounted) return;
-                          await widget.save((d) {
-                            if (registered) {
-                              d.intimateDays.remove(dateKey);
-                            } else {
-                              d.intimateDays.add(dateKey);
-                            }
-                          });
                         },
                   child: Text(
                     registered ? 'Remover registro' : 'Registrar dia',
@@ -1456,18 +1452,17 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedEnabled) ...[
         peerButton(SharedCategory.intimacy,label:'Dias compartilhados pelo meu par'),
         const Section('Eventos do calendário'),
-        FilledButton.tonalIcon(onPressed:widget.saving?null:()=>editCalendarEvent(),
+        FilledButton.tonalIcon(onPressed:localMutationBlocked?null:()=>editCalendarEvent(),
           icon:const Icon(Icons.add),label:const Text('Adicionar evento')),
         for(final event in (data.calendarEvents.where((e)=>e.day==dateKey||e.day.compareTo(dayKey(now))>=0).toList()..sort((a,b)=>a.day.compareTo(b.day))))
           Padding(padding:const EdgeInsets.only(top:8),child:Panel(child:ListTile(
             contentPadding:EdgeInsets.zero,title:Text(event.title),subtitle:Text('${locale.formatShortDate(DateTime.parse(event.day))}${event.note.isEmpty?'':'\n${event.note}'}'),
-            trailing:PopupMenuButton<String>(tooltip:'Opções de ${event.title}',
+            trailing:PopupMenuButton<String>(enabled:!localMutationBlocked,tooltip:'Opções de ${event.title}',
               onSelected:(value)async{
                 if(value=='edit')await editCalendarEvent(event:event);
                 else if(value=='share')await shareLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Compartilhar evento?');
-                else if(await retireLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Remover evento?')&&mounted) {
-                  await widget.save((d)=>d.calendarEvents.removeWhere((row)=>row.id==event.id));
-                }
+                else await removeLocalItem((d)=>LocalShareSelection.calendar(d,event.id),'Remover evento?',
+                  ()=>widget.save((d)=>d.calendarEvents.removeWhere((row)=>row.id==event.id)));
               },itemBuilder:(_)=>[
                 const PopupMenuItem(value:'edit',child:Text('Editar')),
                 if(canShare(SharedCategory.calendar))const PopupMenuItem(value:'share',child:Text('Compartilhar')),
@@ -1480,6 +1475,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Future<void> editCalendarEvent({CalendarEvent? event}) async {
+    if(localMutationBlocked)return;
     await edit(
       heading:event==null?'Adicionar evento':'Editar evento',
       label:'Título',limit:160,action:'Salvar evento',initial:event?.title??'',
@@ -1488,7 +1484,7 @@ class _CoupleShellState extends State<CoupleShell> {
         if(!isCivilDate(date)||!mounted)return false;
         final expectedNext=data.nextId;
         final id=event?.id??'local-$expectedNext';
-        await reserveForLocalSave(SharedCategory.calendar,'calendar:$id');
+        if(!await reserveForLocalSave(SharedCategory.calendar,'calendar:$id'))return false;
         if(!mounted||(event==null?data.nextId!=expectedNext:!data.calendarEvents.any((e)=>e.id==event.id&&e.day==event.day&&e.title==event.title&&e.note==event.note)))return false;
         return widget.save((d){
           final actualId=event?.id??d.newId();
@@ -1800,6 +1796,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   Future<void> answer(Question q, {String initial = ''}) async {
+    if(localMutationBlocked)return;
     await edit(
       heading: 'Responder pergunta',
       initial: initial,
@@ -1813,8 +1810,8 @@ class _CoupleShellState extends State<CoupleShell> {
         if(sharedEnabled&&sharedConnection?.ready==true) {
           final author=builtInQuestions.any((row)=>row.id==q.id&&row.text==q.text)
               ?'builtin':sharedConnection!.own;
-          await reserveForLocalSave(SharedCategory.answer,'answer:$id',
-            question:SharedQuestion(author,q.id,q.text));
+          if(!await reserveForLocalSave(SharedCategory.answer,'answer:$id',
+            question:SharedQuestion(author,q.id,q.text)))return false;
         }
         if(!mounted||data.nextId!=expectedNext)return false;
         return widget.save((d)=>d.answers.add(
@@ -1942,11 +1939,11 @@ class _CoupleShellState extends State<CoupleShell> {
                   ChoiceChip(
                     label: Text(mode.label),
                     selected: data.mode == mode,
-                    onSelected: widget.saving
+                    onSelected: localMutationBlocked
                         ? null
                         : (selected) async {
                             if(selected) {
-                              await reserveForLocalSave(SharedCategory.dates,'relationship');
+                              if(!await reserveForLocalSave(SharedCategory.dates,'relationship'))return;
                               if(mounted)await widget.save((d)=>d.mode=mode);
                             }
                           },
@@ -2053,7 +2050,7 @@ class _CoupleShellState extends State<CoupleShell> {
             ),
             const SizedBox(height: 8),
             TextButton.icon(
-              onPressed: widget.saving ? null : editLocalProfile,
+              onPressed: localMutationBlocked ? null : editLocalProfile,
               icon: const Icon(Icons.person_outline),
               label: const Text('Editar meu perfil'),
             ),
@@ -2116,14 +2113,14 @@ class _CoupleShellState extends State<CoupleShell> {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: () => editEntry(kind),
+              onPressed: localMutationBlocked?null:() => editEntry(kind),
               icon: const Icon(Icons.add),
               label: const Text('Adicionar memória'),
             ),
           )
         else
           FilledButton.tonalIcon(
-            onPressed: () => editEntry(kind, category: category),
+            onPressed: localMutationBlocked?null:() => editEntry(kind, category: category),
             icon: const Icon(Icons.add),
             label: Text('Adicionar ${kind.singular}'),
           ),
@@ -2151,7 +2148,7 @@ class _CoupleShellState extends State<CoupleShell> {
                         Checkbox(
                           value: entry.done,
                           semanticLabel: 'Concluído: ${entry.title}',
-                          onChanged: widget.saving
+                          onChanged: localMutationBlocked
                               ? null
                               : (checked) => toggleEntry(entry,checked??false),
                         ),
@@ -2165,19 +2162,17 @@ class _CoupleShellState extends State<CoupleShell> {
                         ),
                       ),
                       PopupMenuButton<String>(
+                        enabled:!localMutationBlocked,
                         tooltip: 'Opções de ${entry.title}',
                         onSelected: (value) async {
                           if (value == 'edit') {
                             await editEntry(kind, entry: entry);
                           } else if(value=='share') {
                             await shareLocalItem((d)=>LocalShareSelection.entry(d,entry.id),'Compartilhar este item?');
-                          } else if (await retireLocalItem(
-                                (d)=>LocalShareSelection.entry(d,entry.id),'Remover “${entry.title}”?',
-                              ) && mounted) {
-                            await widget.save(
-                              (d) => d.entries.removeWhere(
-                                (e) => e.id == entry.id,
-                              ),
+                          } else {
+                            await removeLocalItem(
+                              (d)=>LocalShareSelection.entry(d,entry.id),'Remover “${entry.title}”?',
+                              ()=>widget.save((d)=>d.entries.removeWhere((e)=>e.id==entry.id)),
                             );
                           }
                         },
@@ -2228,7 +2223,8 @@ class _CoupleShellState extends State<CoupleShell> {
     e.done==previous.done&&e.category==previous.category);
 
   Future<void> toggleEntry(Entry entry,bool done) async {
-    await reserveForLocalSave(itemCategory(entry.kind),'entry:${entry.id}');
+    if(localMutationBlocked)return;
+    if(!await reserveForLocalSave(itemCategory(entry.kind),'entry:${entry.id}'))return;
     if(!mounted||!unchangedEntry(entry))return;
     await widget.save((d){
       final index=d.entries.indexWhere((e)=>e.id==entry.id);
@@ -2241,6 +2237,7 @@ class _CoupleShellState extends State<CoupleShell> {
     Entry? entry,
     ListCategory? category,
   }) async {
+    if(localMutationBlocked)return;
     await edit(
       heading: '${entry == null ? 'Adicionar' : 'Editar'} ${kind.singular}',
       label: kind == ItemKind.gift ? 'Presente desejado' : 'Título',
@@ -2253,7 +2250,7 @@ class _CoupleShellState extends State<CoupleShell> {
       commit: (title, note, date) async {
         final expectedNext=data.nextId;
         final sourceId=entry?.id??'local-$expectedNext';
-        await reserveForLocalSave(itemCategory(kind),'entry:$sourceId');
+        if(!await reserveForLocalSave(itemCategory(kind),'entry:$sourceId'))return false;
         if(!mounted||(entry==null?data.nextId!=expectedNext:!unchangedEntry(entry)))return false;
         return widget.save((d) {
         final item = Entry(

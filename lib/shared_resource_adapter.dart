@@ -259,3 +259,100 @@ class SharedPeerView {
     return SharedPeerView._(scope, category, List.unmodifiable(rows));
   }
 }
+
+/// Read the identity/consent state before a destructive confirmation, then
+/// prove it is the same afterwards. An absent reservation is not permission
+/// to delete after another action has reserved/published the same source.
+/// The caller must additionally hold its single mutation lease across this
+/// plan, the native tombstone and the local Vault.save transaction.
+class SharedRetirementPlan {
+  SharedRetirementPlan._(this.link,this.displayed,this.state,this.binding,this.proof);
+
+  final SharedLink link;
+  final LocalShareSelection displayed;
+  final SharedConnection state;
+  final SharedIdentityBinding? binding;
+  final SharedShareProof? proof;
+
+  static bool _sameScope(SharedScope? a,SharedScope? b) =>
+      a==null ? b==null : b!=null&&a.same(b);
+
+  static bool _sameGrant(SharedGrant? a,SharedGrant? b) =>
+      a==null ? b==null : b!=null&&a.category==b.category&&
+      a.localRevision==b.localRevision&&a.peerRevision==b.peerRevision&&
+      a.localAllowed==b.localAllowed&&a.peerAllowed==b.peerAllowed;
+
+  static bool _sameBinding(SharedIdentityBinding? a,SharedIdentityBinding? b) =>
+      a==null ? b==null : b!=null&&a.scope.same(b.scope)&&
+      a.category==b.category&&a.source==b.source&&a.network==b.network&&
+      a.retired==b.retired;
+
+  static bool _sameProof(SharedShareProof? a,SharedShareProof? b) =>
+      a==null ? b==null : b!=null&&a.scope.same(b.scope)&&
+      a.category==b.category&&jsonEncode(a.fields)==jsonEncode(b.fields);
+
+  static Future<SharedIdentityBinding?> _lookup(SharedLink link,
+      SharedScope scope,LocalShareSelection displayed) {
+    final question=displayed.question;
+    return question==null
+      ?link.lookupRecord(scope,displayed.category,displayed.source)
+      :link.lookupAnswer(scope,displayed.source,question);
+  }
+
+  static Future<SharedShareProof?> _proof(SharedLink link,
+      SharedConnection state,SharedScope scope,LocalShareSelection displayed,
+      SharedIdentityBinding? binding) async {
+    if(binding==null||state.grants[displayed.category]?.mutual!=true)return null;
+    final question=displayed.question;
+    return question==null
+      ?link.recordProof(scope,displayed.category)
+      :link.answerProof(scope,question);
+  }
+
+  static Future<SharedRetirementPlan> prepare(SharedLink link,
+      LocalShareSelection displayed,{required bool Function() current}) async {
+    if(!current())throw const FormatException('Registro local mudou');
+    final state=await link.connection();
+    if(!current())throw const FormatException('Registro local mudou');
+    final scope=state.scope;
+    if(!state.ready||scope==null) {
+      if(state.pairingPhase!='NONE')throw const FormatException('Conclua a recuperação do vínculo');
+      return SharedRetirementPlan._(link,displayed,state,null,null);
+    }
+    final binding=await _lookup(link,scope,displayed);
+    if(!current())throw const FormatException('Registro local mudou');
+    final proof=await _proof(link,state,scope,displayed,binding);
+    if(!current())throw const FormatException('Registro local mudou');
+    return SharedRetirementPlan._(link,displayed,state,binding,proof);
+  }
+
+  Future<void> retireAfterConfirmation({required bool Function() current}) async {
+    if(!current())throw const FormatException('Registro local mudou');
+    final latest=await link.connection();
+    if(!current()||state.ready!=latest.ready||state.pairingPhase!=latest.pairingPhase||
+       !_sameScope(state.scope,latest.scope)||
+       !_sameGrant(state.grants[displayed.category],latest.grants[displayed.category])) {
+      throw const FormatException('Vínculo ou autorização mudou; confirme novamente');
+    }
+    final scope=latest.scope;
+    if(!latest.ready||scope==null)return; // same proven unpaired state
+    final now=await _lookup(link,scope,displayed);
+    if(!current()||!_sameBinding(binding,now)) {
+      throw const FormatException('Identidade do registro mudou; confirme novamente');
+    }
+    if(now==null)return; // no reservation, still absent under the single UI lease
+    final newProof=await _proof(link,latest,scope,displayed,now);
+    if(!current()||!_sameProof(proof,newProof)) {
+      throw const FormatException('Autorização do registro mudou; confirme novamente');
+    }
+    // The exact pre-dialog proof is sent, not the fresh one. The synchronized
+    // native method checks it again immediately before committing a tombstone.
+    final question=displayed.question;
+    if(question==null) {
+      await link.removeRecord(now,proof:proof,stillCurrent:current);
+    } else {
+      await link.removeAnswer(now,question,proof:proof,stillCurrent:current);
+    }
+    if(!current())throw const FormatException('Registro mudou durante a remoção');
+  }
+}

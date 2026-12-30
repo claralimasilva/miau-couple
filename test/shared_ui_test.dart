@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Keep the pinned Material UI.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -126,4 +128,55 @@ void main(){
     expect({first.id,second.id,third.id}.length,3);
     expect(CoupleData.decode(data.encode()).soloCycleUsed.length,3);
   });
+
+  testWidgets('intimate removal holds the UI lease and rechecks an absent reservation', (tester) async {
+    screen(tester,const Size(360,800));
+    final data=CoupleData()..start='2020-01-01';
+    data.intimateDays.add(dayKey(date));
+    final vault=TestVault()..raw=data.encode();
+    final firstLookup=Completer<Object?>();
+    final actions=<String>[];
+    var lookupCount=0;
+    var externallyReserved=false;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return status(intimacy:true);
+      actions.add(call.method);
+      if(call.method=='lookupRecord'){
+        lookupCount++;
+        if(lookupCount==1)return firstLookup.future;
+        return externallyReserved
+          ?{'found':true,'id':token,'category':'INTIMACY','source':'intimacy:${dayKey(date)}'}
+          :{'found':false};
+      }
+      throw StateError('No native share or tombstone should be issued');
+    });
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:link));
+    await tester.pumpAndSettle();
+    await tap(tester,find.bySemanticsLabel('Calendário'));
+    final share=find.widgetWithText(TextButton,'Compartilhar dia');
+    await tester.scrollUntilVisible(share,220);
+    final oldShare=tester.widget<TextButton>(share).onPressed!;
+    final remove=find.widgetWithText(FilledButton,'Remover registro');
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(lookupCount,1);
+    expect(tester.widget<TextButton>(share).onPressed,isNull);
+    oldShare(); // callback from the previous frame must not acquire a second lease
+    await tester.pump();
+    expect(actions,['lookupRecord']);
+    firstLookup.complete({'found':false});
+    await tester.pumpAndSettle();
+    expect(find.text('Remover registro deste dia?'),findsOneWidget);
+    externallyReserved=true;
+    await tap(tester,find.widgetWithText(FilledButton,'Remover'));
+    await tester.pumpAndSettle();
+    expect(lookupCount,2);
+    expect(actions,['lookupRecord','lookupRecord']);
+    expect(CoupleData.decode(vault.raw!).intimateDays,{dayKey(date)});
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
 }

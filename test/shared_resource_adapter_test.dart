@@ -212,4 +212,105 @@ void main() {
     await expectLater(SharedPeerView.load(link,SharedConnection.decode(connection()),SharedCategory.name,
       stillUnlocked:()=>true),throwsFormatException);
   });
+
+  test('absent name reservation becoming published before confirmation refuses local removal', () async {
+    final data=CoupleData()..profile=const LocalProfile(name:'Pessoa',orientation:'privado');
+    final displayed=LocalShareSelection.name(data);
+    var nowReserved=false;
+    final actions=<String>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      actions.add(call.method);
+      if(call.method=='connection')return connection();
+      if(call.method=='lookupRecord')return nowReserved
+          ?{'found':true,'id':network,'category':'NAME','source':'display-name'}
+          :{'found':false};
+      throw StateError('No tombstone or new reservation may be issued');
+    });
+    final plan=await SharedRetirementPlan.prepare(link,displayed,current:()=>true);
+    expect(plan.binding,isNull);
+    // Another actor reserved/queued the item between opening the confirmation
+    // and accepting. Even though the local name is identical, identity changed.
+    nowReserved=true;
+    await expectLater(plan.retireAfterConfirmation(current:()=>true),throwsFormatException);
+    expect(actions,['connection','lookupRecord','connection','lookupRecord']);
+    expect(data.profile.name,'Pessoa');
+  });
+
+  test('scope swapped during an intimate-day removal does not remove or query new peer', () async {
+    final data=CoupleData()..intimateDays.add(day);
+    final displayed=LocalShareSelection.intimacy(data,day);
+    var swapped=false;
+    final actions=<String>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      actions.add(call.method);
+      if(call.method=='connection')return swapped
+        ?{...connection(),'epoch':'341e388e-9ccf-43d6-8016-a9039c3c2787','peer':'f'.padLeft(64,'f')}
+        :connection();
+      if(call.method=='lookupRecord')return {'found':false};
+      throw StateError('Unexpected mutation');
+    });
+    final plan=await SharedRetirementPlan.prepare(link,displayed,current:()=>true);
+    swapped=true;
+    await expectLater(plan.retireAfterConfirmation(current:()=>true),throwsFormatException);
+    expect(actions,['connection','lookupRecord','connection']);
+    expect(data.intimateDays,{day});
+  });
+
+  test('present intimate reservation requires exact pre-dialog proof and tombstone before local delete', () async {
+    final data=CoupleData()..intimateDays.add(day);
+    final displayed=LocalShareSelection.intimacy(data,day);
+    final actions=<MethodCall>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      actions.add(call);
+      if(call.method=='connection')return connection();
+      if(call.method=='lookupRecord')return {'found':true,'id':network,'category':'INTIMACY','source':'intimacy:$day'};
+      if(call.method=='recordProof')return proofFields;
+      if(call.method=='queueRecord'){
+        // Native tombstone must occur while the personal record still exists.
+        expect(data.intimateDays.contains(day),isTrue);
+        return null;
+      }
+      throw StateError('Unexpected action');
+    });
+    final plan=await SharedRetirementPlan.prepare(link,displayed,current:()=>data.intimateDays.contains(day));
+    await plan.retireAfterConfirmation(current:()=>data.intimateDays.contains(day));
+    expect(actions.map((c)=>c.method),['connection','lookupRecord','recordProof','connection','lookupRecord','recordProof','queueRecord']);
+    expect(actions.last.arguments,{'epoch':epoch,'peer':peer,'source':'intimacy:$day','id':network,
+      'category':'INTIMACY','deleted':true,'payload':<String,Object>{},'proof':proofFields});
+    expect(data.intimateDays.remove(day),isTrue);
+  });
+
+  test('changed consent or stale local name after confirmation refuses the tombstone', () async {
+    final data=CoupleData()..profile=const LocalProfile(name:'Pessoa');
+    final item=LocalShareSelection.name(data);
+    var newConsent=false;
+    final actions=<String>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      actions.add(call.method);
+      if(call.method=='connection'){
+        final initial=connection();
+        if(!newConsent)return initial;
+        return {...initial,'grants':[
+          for(final row in initial['grants'] as List)
+            if((row as Map)['category']=='NAME') {...row,'localRevision':3}
+            else row,
+        ]};
+      }
+      if(call.method=='lookupRecord')return {'found':true,'id':network,'category':'NAME','source':'display-name'};
+      if(call.method=='recordProof')return proofFields;
+      throw StateError('Stale action must not send a tombstone');
+    });
+    final plan=await SharedRetirementPlan.prepare(link,item,current:()=>data.profile.name=='Pessoa');
+    newConsent=true;
+    await expectLater(plan.retireAfterConfirmation(current:()=>data.profile.name=='Pessoa'),throwsFormatException);
+    expect(actions,['connection','lookupRecord','recordProof','connection']);
+    data.profile=const LocalProfile(name:'Editada');
+    await expectLater(plan.retireAfterConfirmation(current:()=>data.profile.name=='Pessoa'),throwsFormatException);
+    expect(actions,['connection','lookupRecord','recordProof','connection']);
+  });
+
 }
