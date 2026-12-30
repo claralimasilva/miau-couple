@@ -36,6 +36,20 @@ Map<String,Object> status({bool intimacy=false,bool confirm=false})=>{
   ],
 };
 
+// The outer ListView owns the tested page's vertical scrolling. Its own
+// Scrollable is visited before descendants such as the QR TextField,
+// SelectableText or the calendar's non-scrollable GridView.
+Future<void> revealOnPage(WidgetTester tester,Finder target,{double delta=220}) async {
+  final page=find.byType(ListView);
+  expect(page,findsOneWidget);
+  final scrollable=find.descendant(of:page,matching:find.byType(Scrollable)).first;
+  expect(tester.widget<Scrollable>(scrollable).axisDirection,AxisDirection.down);
+  await tester.scrollUntilVisible(target,delta,scrollable:scrollable);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  expect(target.hitTestable(),findsOneWidget);
+}
+
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel=MethodChannel('test/shared-ui-v2');
@@ -76,7 +90,7 @@ void main(){
     )));
     await tester.pumpAndSettle();
     final tile=find.widgetWithText(SwitchListTile,'Registros íntimos');
-    await tester.scrollUntilVisible(tile,250);
+    await revealOnPage(tester,tile,delta:250);
     await tap(tester,tile);
     await tester.pumpAndSettle();
     expect(find.text('Autorizar Registros íntimos?'),findsOneWidget);
@@ -103,8 +117,11 @@ void main(){
       link:link,camera:TestLan(),current:()=>true,
     )));
     await tester.pumpAndSettle();
+    expect(SharedConnection.decode(status(confirm:true)).displayedProof,'$token:ABCDE 12345');
+    final code=find.byWidgetPredicate((widget)=>widget is SelectableText&&widget.data=='ABCDE 12345');
+    await revealOnPage(tester,code);
     final button=find.widgetWithText(FilledButton,'Os códigos são iguais');
-    await tester.ensureVisible(button);
+    await revealOnPage(tester,button);
     await tap(tester,button);
     expect(calls.single.method,'confirm');
     expect(calls.single.arguments,{'proof':'$token:ABCDE 12345'});
@@ -155,11 +172,13 @@ void main(){
     await tester.pumpAndSettle();
     await tap(tester,find.bySemanticsLabel('Calendário'));
     final share=find.widgetWithText(TextButton,'Compartilhar dia');
-    await tester.scrollUntilVisible(share,220);
+    await revealOnPage(tester,share);
     final oldShare=tester.widget<TextButton>(share).onPressed!;
     final remove=find.widgetWithText(FilledButton,'Remover registro');
     await tester.ensureVisible(remove);
-    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(remove.hitTestable(),findsOneWidget);
+    await tester.tap(remove.hitTestable());
     await tester.pumpAndSettle();
     expect(lookupCount,1);
     expect(tester.widget<TextButton>(share).onPressed,isNull);

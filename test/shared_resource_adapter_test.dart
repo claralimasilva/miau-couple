@@ -369,7 +369,7 @@ void main() {
     var failIntimacy=false;
     var locked=false;
     var swapped=false;
-    Map<String,Object> calendarState()=> {
+    Map<String,Object> calendarState({bool invalidRevokedCount=false})=> {
       ...connection(),
       if(swapped) 'epoch':'341e388e-9ccf-43d6-8016-a9039c3c2787',
       if(swapped) 'peer':'f'.padLeft(64,'f'),
@@ -378,7 +378,9 @@ void main() {
           {
             'category':c.wire,'localAllowed':!(revoke&&c==SharedCategory.intimacy),
             'peerAllowed':true,'localRevision':revoke&&c==SharedCategory.intimacy?2:1,
-            'peerRevision':1,'pending':0,'received':c==SharedCategory.calendar||c==SharedCategory.intimacy?1:0,
+            'peerRevision':1,'pending':0,
+            // Native status suppresses received counts without mutual consent.
+            'received':c==SharedCategory.calendar||((!revoke||invalidRevokedCount)&&c==SharedCategory.intimacy)?1:0,
           },
       ],
     };
@@ -417,6 +419,9 @@ void main() {
     failIntimacy=false;
     revoke=true;
     final revoked=SharedConnection.decode(calendarState());
+    // A revoked category must not carry a visible received count. Reject
+    // precisely the impossible status the previous fixture emitted.
+    expect(()=>SharedConnection.decode(calendarState(invalidRevokedCount:true)),throwsFormatException);
     expect(projection.matches(revoked),isFalse);
     expect(projection.visibleIntimateDays(revoked),isEmpty);
     expect(projection.visibleEvents(revoked).length,1);
