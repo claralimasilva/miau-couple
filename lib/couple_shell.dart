@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+// Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 

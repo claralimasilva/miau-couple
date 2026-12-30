@@ -1,3 +1,5 @@
+// Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -210,6 +212,8 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       themeMode: dark ? ThemeMode.dark : ThemeMode.light,
       locale: const Locale('pt', 'BR'),
       supportedLocales: const [Locale('pt', 'BR')],
+      // Keep the existing pt-BR Material localization on Flutter 3.50.2.
+      // ignore: deprecated_member_use
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: current == null
           ? Scaffold(
