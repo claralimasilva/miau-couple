@@ -658,6 +658,4 @@ de novo diff e recibo idempotente. O usuário deve ver a escolha
 integração e o cancelamento atômico estiverem completos. Nenhuma mudança
 de gate/build/produção. Fixtures novas de TLS real foram preparadas para
 um lado, ambos, restart cifrado, editar, apagar antes da outra resposta,
-pausar, revogar categoria, CAS antigo e retirar edição custom. Ambiente
-ficou offline; resultados dependem de recuperação do executor, não se
-declara QA desta etapa antes da rodada real.
+pausar, revogar categoria, CAS antigo e retirar edição custom. O executor recuperou a conexão. A rodada única local compilou o conjunto Java puro e executou **968 verificações sintéticas PASS** (340 + 143 + 134 + 125 + 63 + 111 + 20 + 17 + 15), incluindo 34 novas verificações no TLS real com journal cifrado. Dart/Android ainda não executados (SDK ausente); gate OFF e nenhuma CI/APK.
