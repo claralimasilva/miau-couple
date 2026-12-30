@@ -12,6 +12,7 @@ final class SharedBridge {
     record Connection(String phase,String message,String qr,String matrix,String code,String confirmationToken,
                       boolean sharedTransport,String pairingPhase,String epoch,String peer,boolean ready) {}
     interface Session {
+        default Map<String,Object> saveAutomatic(String expected,String personal,SharedJournal.AutoBatch batch) throws Exception {throw new IOException("Automatic save unavailable");}
         Connection sharedConnection() throws Exception;
         SharedJournal sharedProjection() throws Exception;
         void inviteShared() throws Exception;
@@ -33,6 +34,40 @@ final class SharedBridge {
         }
         if(!enabled) throw new IOException("Shared v2 is not enabled");
         switch(method) {
+            case "saveAutomatic" -> {
+                var m=exact(arguments,"epoch","peer","own","batchId","expected","personal","changes");
+                Scope scope=bound(session,m);
+                String own=pin(text(m,"own",64));
+                if(!scope.journal().own().equals(own))throw invalid("Wrong local automatic owner");
+                if(!(m.get("changes") instanceof List<?> items)||items.isEmpty()||items.size()>64)
+                    throw invalid("Automatic change count");
+                List<SharedJournal.AutoChange> changes=new ArrayList<>();
+                for(Object raw:items) {
+                    var item=exact(raw,"kind","category","source","question","payload","proof");
+                    var kind=SharedJournal.AutoKind.valueOf(text(item,"kind",8));
+                    var category=category(text(item,"category",16));
+                    String subject="";
+                    List<String> fields;
+                    if(category==SharedJournal.Category.ANSWER) {
+                        var q=exact(item.get("question"),"authorScope","questionId","prompt");
+                        String prompt=text(q,"prompt",1600);
+                        subject=SharedJournal.answerSubject(text(q,"authorScope",64),text(q,"questionId",160),prompt);
+                        if(kind==SharedJournal.AutoKind.DELETE) {exact(item.get("payload"));fields=List.of();}
+                        else {
+                            var p=exact(item.get("payload"),"prompt","response","when");
+                            if(!prompt.equals(text(p,"prompt",1600)))throw invalid("Automatic answer prompt changed");
+                            fields=List.of(prompt,text(p,"response",6000),text(p,"when",40));
+                        }
+                    } else {
+                        exact(item.get("question"));
+                        if(kind==SharedJournal.AutoKind.DELETE){exact(item.get("payload"));fields=List.of();}
+                        else fields=typedFields(category,item.get("payload"));
+                    }
+                    changes.add(new SharedJournal.AutoChange(kind,category,text(item,"source",160),subject,fields,proof(item.get("proof"),false)));
+                }
+                var batch=new SharedJournal.AutoBatch(uuid(text(m,"batchId",36)),scope.epoch(),own,scope.peer(),changes);
+                return session.saveAutomatic(text(m,"expected",AutoSnapshot.MAX_BYTES),text(m,"personal",AutoSnapshot.MAX_BYTES),batch);
+            }
             case "connection" -> { none(arguments); return status(session); }
             case "invite" -> { none(arguments); session.inviteShared(); return null; }
             case "connect" -> { session.connectShared(text(exact(arguments,"qr"),"qr",200)); return null; }

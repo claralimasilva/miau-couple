@@ -313,4 +313,30 @@ void main() {
     expect(actions,['connection','lookupRecord','recordProof','connection']);
   });
 
+
+  test('automatic diff selects only new and changed local items, not existing history or private profile',(){
+    final q=builtInQuestions.first;
+    final before=CoupleData()
+      ..profile=const LocalProfile(name:'Pessoa',orientation:'privado')
+      ..moods[day]=Mood.happy
+      ..entries.add(Entry('local-1',ItemKind.memory,'Antiga','privada',day))
+      ..answers.add(Answer(q.id,q.text,'Antiga','2026-12-30T00:00:00Z'))
+      ..nextId=2;
+    final after=CoupleData.decode(before.encode());
+    after.assignAnswerIds(); // explicit local identity migration, not a new answer
+    after.profile=const LocalProfile(name:'Pessoa',orientation:'editada');
+    after.moods[day]=Mood.sad;
+    after.entries.add(Entry(after.newId(),ItemKind.gift,'Novo presente','',day));
+    final diff=automaticDiff(before,after,SharedConnection.decode(connection()),DateTime.utc(2026,12,30));
+    expect(diff.map((e)=>e.kind),[AutomaticKind.update,AutomaticKind.create]);
+    expect(diff.map((e)=>e.selection.category),[SharedCategory.mood,SharedCategory.gift]);
+    expect(diff.any((e)=>e.selection.payload.fields.toString().contains('privad')),isFalse);
+  });
+
+  test('no mutual categories means no automatic payload',(){
+    final before=CoupleData();
+    final after=CoupleData.decode(before.encode())..intimateDays.add(day);
+    expect(automaticDiff(before,after,SharedConnection.decode(connection(allowed:false)),DateTime.utc(2026,12,30)),isEmpty);
+  });
+
 }

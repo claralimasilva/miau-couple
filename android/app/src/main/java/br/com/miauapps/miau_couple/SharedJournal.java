@@ -32,6 +32,8 @@ final class SharedJournal {
     private static final int STATE_MAGIC = 0x4d434a32;  // MCJ2
     private static final int LOCAL_MAGIC = 0x4d434c31;  // MCL1, encrypted local-only extension
     private static final int MAX_SOURCE_BINDINGS = 4096;
+    private static final int AUTO_MAGIC = 0x4d434131; // MCA1 local-only receipt extension
+    static final int MAX_AUTO_RECEIPTS = 4096;
     private static final int MAX_CYCLE_USED = 4096;
 
     enum Category {
@@ -168,6 +170,7 @@ final class SharedJournal {
     private final TreeMap<String,DailyAssignment> dailyAssignments = new TreeMap<>();
     private final TreeSet<String> cycleUsed = new TreeSet<>();
     private String cycleStart = "";
+    private final TreeMap<String,String> autoReceipts = new TreeMap<>();
 
     SharedJournal(String epoch, String own, String peer) {
         binding(epoch, own);
@@ -190,6 +193,7 @@ final class SharedJournal {
         dailyAssignments.putAll(other.dailyAssignments);
         cycleUsed.addAll(other.cycleUsed);
         cycleStart=other.cycleStart;
+        autoReceipts.putAll(other.autoReceipts);
     }
 
     String epoch() { return epoch; }
@@ -442,6 +446,113 @@ final class SharedJournal {
         } else next=new SharedJournal(this);
         next.sourceBindings.put(id,b.retire());
         return next.checked();
+    }
+
+    enum AutoKind { CREATE, UPDATE, DELETE }
+
+    /** A single typed local mutation, never the personal snapshot.
+     * A CREATE is permitted only for a record newly created after bilateral
+     * authorization; the local snapshot adapter must prove that diff.
+     * Existing historical UPDATEs have no automatic authorization unless
+     * the exact source was already shared under the current fence.
+     */
+    record AutoChange(AutoKind kind, Category category, String source, String subject,
+                      List<String> fields, Fence proof) {
+        AutoChange {
+            Objects.requireNonNull(kind); Objects.requireNonNull(category);
+            if (category==Category.DAILY) throw invalid("Daily has its own coordinator");
+            if (!source.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Local source identity");
+            fields=immutable(fields);
+            validatePayload(category,subject,kind==AutoKind.DELETE,fields);
+            Objects.requireNonNull(proof);
+            if ((category==Category.ANSWER)!=(proof.senderReveal()>0))
+                throw invalid("Answer reveal fence");
+        }
+    }
+
+    record AutoBatch(String id, String epoch, String own, String peer, List<AutoChange> changes) {
+        AutoBatch {
+            uuid(id); binding(epoch,own); binding(epoch,peer);
+            if(own.equals(peer)||changes.isEmpty()||changes.size()>64)throw invalid("Auto batch size/scope");
+            changes=immutable(changes);
+            Set<String> sources=new HashSet<>();
+            for(AutoChange c:changes)if(!sources.add(c.category().name()+"/"+c.source()))
+                throw invalid("Duplicate automatic source");
+        }
+    }
+
+    record AutoApplied(SharedJournal next,int queued,int privateCount,boolean replay) {}
+
+    /** Commit receipt and all eligible item mutations in the SAME encrypted
+     * journal write. Replaying a snapshot intent after lost ACK never
+     * resurrects a retired source or advances its revision.
+     */
+    AutoApplied applyAutomatic(AutoBatch batch) {
+        if(!epoch.equals(batch.epoch())||!own.equals(batch.own())||!peer.equals(batch.peer()))
+            throw invalid("Automatic batch scope changed");
+        String fingerprint=autoDigest(batch);
+        String seen=autoReceipts.get(batch.id());
+        if(seen!=null) {
+            if(!seen.equals(fingerprint))throw invalid("Conflicting automatic replay");
+            return new AutoApplied(this,0,0,true);
+        }
+        if(autoReceipts.size()>=MAX_AUTO_RECEIPTS)throw invalid("Automatic receipt limit");
+        SharedJournal next=this;
+        int queued=0,privateCount=0;
+        for(AutoChange c:batch.changes()) {
+            // Recheck the exact bilateral category and reveal at application,
+            // not merely the previous UI state. A revoked/regranted change
+            // cannot reappear in the next epoch or consent generation.
+            Fence current=next.fence(c.category(),c.subject());
+            if(!current.equals(c.proof()))throw invalid("Automatic authorization changed");
+            SourceBinding b=next.lookupSource(c.category(),c.source(),c.subject());
+            Slot slot=b==null?null:next.sent.get(b.id());
+            boolean published=slot!=null&&slot.change()!=null&&!slot.change().deleted()
+                    &&next.isCurrent(slot.change());
+            if(c.kind()==AutoKind.CREATE) {
+                if(published)throw invalid("Automatic creation already shared");
+                // Retired watermark or earlier private reservation is not
+                // authorization to resurrect an old source. A true new item
+                // can reserve only a fresh/unpublished incarnation.
+                if(slot!=null)throw invalid("Automatic create would reuse history");
+                Reservation reserved=next.reserveSource(c.category(),c.source(),c.subject());
+                next=reserved.next();
+                next=next.shareSource(reserved.binding().id(),c.category(),c.source(),c.subject(),c.fields(),c.proof());
+                queued++;
+            } else if(c.kind()==AutoKind.UPDATE) {
+                if(!published){privateCount++;continue;}
+                SharedJournal proposed=next.shareSource(b.id(),c.category(),c.source(),c.subject(),c.fields(),c.proof());
+                if(proposed!=next)queued++;
+                next=proposed;
+            } else {
+                if(b==null){privateCount++;continue;}
+                next=next.retireSource(b.id(),c.category(),c.source(),c.subject(),c.proof());
+                if(published)queued++;else privateCount++;
+            }
+        }
+        // Add receipt even when every existing historical edit stayed private.
+        SharedJournal committed=new SharedJournal(next);
+        committed.autoReceipts.put(batch.id(),fingerprint);
+        return new AutoApplied(committed.checked(),queued,privateCount,false);
+    }
+
+    private static String autoDigest(AutoBatch batch) {
+        try {
+            ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+            DataOutputStream out=new DataOutputStream(bytes);
+            writeString(out,batch.id());writeString(out,batch.epoch());
+            writeString(out,batch.own());writeString(out,batch.peer());
+            out.writeInt(batch.changes().size());
+            for(AutoChange c:batch.changes()) {
+                writeString(out,c.kind().name());writeCategory(out,c.category());
+                writeString(out,c.source());writeString(out,c.subject());writeFence(out,c.proof());
+                out.writeInt(c.fields().size());
+                for(String field:c.fields())writeString(out,field);
+                if(bytes.size()>MAX_STATE_BYTES)throw invalid("Automatic batch byte limit");
+            }
+            out.flush();
+            return LanState.hex(MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()),32);
+        } catch(Exception e) {throw invalid("Automatic mutation digest");}
     }
 
     /** Coordinator picks from verified local pool once per civil day.
@@ -885,7 +996,7 @@ final class SharedJournal {
             }
             writeReveals(out, localReveals); writeReveals(out, remoteReveals);
             writeSlots(out,b,sent); writeSlots(out,b,received);
-            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty()) writeLocal(out);
+            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty()) writeLocal(out);
             out.flush();
             if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
             return b.toByteArray();
@@ -958,6 +1069,10 @@ final class SharedJournal {
         writeString(out,cycleStart);
         out.writeInt(cycleUsed.size());
         for (String id:cycleUsed) writeString(out,id);
+        if(!autoReceipts.isEmpty()) {
+            out.writeInt(AUTO_MAGIC);out.writeInt(autoReceipts.size());
+            for(var e:autoReceipts.entrySet()){writeString(out,e.getKey());writeString(out,e.getValue());}
+        }
     }
 
     private void readLocal(DataInputStream in) throws IOException {
@@ -999,6 +1114,15 @@ final class SharedJournal {
             if (!cycleUsed.add(id)) throw new IOException("Invalid question cycle");
         }
         if (!expected.equals(cycleUsed)) throw new IOException("Question cycle inconsistent");
+        if(in.available()>0) {
+            if(in.readInt()!=AUTO_MAGIC)throw new IOException("Unknown automatic receipt extension");
+            n=in.readInt();if(n<=0||n>MAX_AUTO_RECEIPTS)throw new IOException("Automatic receipt count");
+            for(int i=0;i<n;i++) {
+                String id=readString(in),digest=readString(in);uuid(id);
+                if(!digest.matches("[0-9a-f]{64}")||autoReceipts.put(id,digest)!=null)
+                    throw new IOException("Automatic receipt identity");
+            }
+        }
     }
 
     private static void readReveals(DataInputStream in, Map<String, Version> target) throws IOException {

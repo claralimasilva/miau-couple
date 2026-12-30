@@ -184,6 +184,18 @@ class SharedLink {
     }
     return _channel.invokeMethod<Object?>(method,args);
   }
+  Future<bool> saveAutomatic(SharedConnection state,String batchId,String expected,String personal,
+      List<Map<String,Object>> changes,{required bool Function() stillCurrent}) async {
+    final scope=state.scope;
+    if(!state.ready||scope==null||changes.isEmpty||changes.length>64)throw const FormatException('Alteração compartilhada inválida');
+    final m=sharedExact(await _enabled('saveAutomatic',{
+      ...scope.fields,'own':state.own,'batchId':sharedUuid(batchId),'expected':expected,
+      'personal':personal,'changes':changes,
+    },stillCurrent),{'saved','pendingIntent'});
+    if(!sharedBool(m,'saved'))throw const FormatException('Registro pessoal não salvo');
+    return sharedBool(m,'pendingIntent');
+  }
+
   Future<SharedConnection> connection() async =>
       SharedConnection.decode(await _enabled('connection'));
   Future<void> invite({bool Function()? stillCurrent}) async { await _enabled('invite',null,stillCurrent); }

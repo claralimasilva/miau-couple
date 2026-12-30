@@ -163,8 +163,8 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
           scrollable:true,
           title: Text('Autorizar ${sharedCategoryLabels[category]}?'),
           content: Text(category == SharedCategory.answer
-              ? 'Respostas continuam privadas até os dois autorizarem a mesma pergunta. Nada do histórico será enviado automaticamente.'
-              : 'Somente registros que você escolher compartilhar poderão sair do aparelho, se seu par também autorizar. Você pode revogar depois.'),
+              ? 'Respostas novas serão compartilhadas automaticamente apenas quando os dois autorizarem esta categoria e a versão exata da pergunta. Nada do histórico será enviado automaticamente.'
+              : 'Novos registros íntimos feitos após a autorização dos dois poderão ser compartilhados automaticamente. Os registros antigos continuam privados. Você pode pausar ou revogar a categoria.'),
           actions: [
             TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
             FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Autorizar')),
@@ -213,7 +213,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     children:[
       Text('O que compartilhar',style:Theme.of(context).textTheme.titleLarge),
       const SizedBox(height:6),
-      const Text('Cada pessoa autoriza aqui. Só as categorias autorizadas pelos dois podem trocar registros escolhidos. Dados do perfil privado e histórico não são enviados de uma vez.'),
+      const Text('Cada pessoa autoriza aqui. Depois que os dois autorizarem, novos registros e alterações de itens já compartilhados entram automaticamente na fila cifrada. O histórico privado não é enviado. Desative uma categoria para pausar.'),
       for (final category in SharedCategory.values)
         if (displayed.grants[category] case final SharedGrant grant)
           SwitchListTile(

@@ -531,7 +531,7 @@ class _CoupleShellState extends State<CoupleShell> {
         content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text(localSharePreview(displayed.payload),style:Theme.of(context).textTheme.titleMedium),
           const SizedBox(height:10),
-          const Text('Somente este registro irá para a fila cifrada deste vínculo. Outros registros e o perfil privado permanecem neste aparelho.'),
+          const Text('Esta ação também permite compartilhar um registro antigo. Novos registros autorizados entram na fila automaticamente. O restante do histórico e o perfil privado ficam neste aparelho.'),
         ]),
         actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
           FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Compartilhar'))],

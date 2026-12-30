@@ -350,6 +350,7 @@ final class LanSession implements SharedBridge.Session {
             @Override public SharedJournal read() throws Exception {
                 synchronized (LanSession.this) {
                     checkShared(generation, epoch, peer);
+                    if(SharedBridge.ENABLED)drainAutomatic();
                     return vault.openShared(epoch, own, peer);
                 }
             }
@@ -422,7 +423,71 @@ final class LanSession implements SharedBridge.Session {
     }
 
     @Override public synchronized SharedJournal sharedProjection() throws Exception {
+        if(SharedBridge.ENABLED)drainAutomatic();
         return localShared();
+    }
+
+    /** Recover a write-ahead intent from the same encrypted personal save.
+     * Pair and proof are rechecked before any new outbound data. A definite
+     * revocation drops only the pending sharing intent, never personal JSON.
+     * Unknown/corrupt state is not treated as successful or absent.
+     */
+    synchronized void drainAutomatic() throws Exception {
+        requireAccess();
+        AutoSnapshot.State saved=vault.pendingSnapshot();
+        if(saved==null||saved.pending()==null)return;
+        var batch=saved.pending();
+        LanState pair=vault.readLan();
+        if(!pair.sharedReady()) {
+            if(!pair.sharedRequired()&&!vault.hasSharedArtifact()) {
+                vault.writeAutoSnapshot(new AutoSnapshot.State(saved.personal(),null));
+                return;
+            }
+            throw new IOException("Pending automatic intent awaits exact pair recovery");
+        }
+        SharedJournal journal=localShared();
+        boolean same=journal.epoch().equals(batch.epoch())&&journal.own().equals(batch.own())&&journal.peer().equals(batch.peer());
+        if(same) {
+            try {
+                for(var item:batch.changes()) {
+                    if(!journal.currentProof(item.category(),item.subject()).equals(item.proof())){same=false;break;}
+                }
+            } catch(IllegalArgumentException denied){same=false;}
+        }
+        if(!same) {
+            // Consent or scope was retired. Do not try to refresh the proof.
+            vault.writeAutoSnapshot(new AutoSnapshot.State(saved.personal(),null));
+            message="Registro pessoal preservado; autorização compartilhada mudou.";
+            return;
+        }
+        var applied=journal.applyAutomatic(batch);
+        if(applied.next()!=journal)vault.saveShared(applied.next(),journal.own());
+        // Journal receipt is durable before removing the snapshot intent.
+        // If this final save fails, replay will be exactly idempotent.
+        vault.writeAutoSnapshot(new AutoSnapshot.State(saved.personal(),null));
+    }
+
+    @Override public synchronized Map<String,Object> saveAutomatic(String expected,String personal,
+            SharedJournal.AutoBatch batch) throws Exception {
+        requireAccess();
+        if(!SharedBridge.ENABLED)throw new IOException("Shared v2 disabled");
+        drainAutomatic();
+        AutoSnapshot.State previous=vault.pendingSnapshot();
+        if(!expected.equals(previous==null?"":previous.personal()))
+            throw new IOException("Personal snapshot changed");
+        SharedJournal current=localShared(batch.epoch(),batch.peer());
+        // Validate all fields, current fence, historical exclusion and bounds
+        // before the atomic personal+intent commit. No outbound write here.
+        current.applyAutomatic(batch);
+        vault.writeAutoSnapshot(new AutoSnapshot.State(personal,batch));
+        try {
+            drainAutomatic();
+            return Map.of("saved",true,"pendingIntent",false);
+        } catch(Exception pending) {
+            // Personal save is already durable. Do NOT tell Flutter it failed,
+            // and never resend the raw personal snapshot. Retry recovery later.
+            return Map.of("saved",true,"pendingIntent",true);
+        }
     }
 
     @Override public synchronized void allowSharedCategories(String epoch, String peer,

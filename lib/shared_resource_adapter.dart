@@ -356,3 +356,127 @@ class SharedRetirementPlan {
     if(!current())throw const FormatException('Registro mudou durante a remoção');
   }
 }
+
+enum AutomaticKind { create, update, delete }
+
+class AutomaticItem {
+  const AutomaticItem(this.kind,this.selection);
+  final AutomaticKind kind;
+  final LocalShareSelection selection;
+
+  Map<String,Object> wire(SharedShareProof proof)=> {
+    'kind':kind.name.toUpperCase(),
+    'category':selection.category.wire,
+    'source':selection.source,
+    'question':selection.question?.fields??<String,Object>{},
+    'payload':kind==AutomaticKind.delete?<String,Object>{}:selection.payload.fields,
+    'proof':proof.fields,
+  };
+}
+
+/// Compare only local model incarnations. It never takes a peer projection
+/// or imports the history simply because a category became authorized.
+List<AutomaticItem> automaticDiff(CoupleData before,CoupleData after,
+    SharedConnection state,DateTime now) {
+  final result=<AutomaticItem>[];
+  if(!state.ready||state.scope==null)return result;
+  bool allowed(SharedCategory c)=>state.grants[c]?.mutual==true;
+
+  Map<String,LocalShareSelection> selected(CoupleData data) {
+    final rows=<String,LocalShareSelection>{};
+    void add(LocalShareSelection row) {
+      if(rows.containsKey('${row.category.wire}/${row.source}'))throw const FormatException('Identidade local duplicada');
+      rows['${row.category.wire}/${row.source}']=row;
+    }
+    if(allowed(SharedCategory.mood)) {
+      for(final day in data.moods.keys)add(LocalShareSelection.mood(data,day));
+    }
+    if(allowed(SharedCategory.intimacy)) {
+      for(final day in data.intimateDays)add(LocalShareSelection.intimacy(data,day));
+    }
+    for(final row in data.entries) {
+      final c=switch(row.kind) {
+        ItemKind.memory=>SharedCategory.memory,ItemKind.goal=>SharedCategory.plan,
+        ItemKind.list=>SharedCategory.list,ItemKind.gift=>SharedCategory.gift,
+      };
+      if(allowed(c))add(LocalShareSelection.entry(data,row.id));
+    }
+    if(allowed(SharedCategory.calendar)) {
+      for(final row in data.calendarEvents)add(LocalShareSelection.calendar(data,row.id));
+    }
+    if(allowed(SharedCategory.name)&&data.profile.name.trim().isNotEmpty)add(LocalShareSelection.name(data));
+    if(allowed(SharedCategory.dates)&&data.start!=null&&validRelationshipDates(data.start,data.wedding,now)) {
+      add(LocalShareSelection.dates(data,now));
+    }
+    if(allowed(SharedCategory.answer)) {
+      for(final answer in data.answers) {
+        final id=answer.localId;
+        if(id==null)continue;
+        final q=[...builtInQuestions,...data.customQuestions].where((q)=>q.id==answer.questionId&&q.text==answer.question).toList();
+        if(q.length!=1)continue; // old/unknown version remains private
+        add(LocalShareSelection.answer(data,id,q.single,state.own));
+      }
+    }
+    return rows;
+  }
+
+  final old=selected(before),fresh=selected(after);
+  // ID assignment for legacy answers is not a creation and must not send
+  // history. Check exact old index and contents; when ambiguous, stay private.
+  final migrated=<String>{};
+  for(var i=0;i<before.answers.length&&i<after.answers.length;i++) {
+    final a=before.answers[i],b=after.answers[i];
+    if(a.localId==null&&b.localId!=null&&a.questionId==b.questionId&&a.question==b.question&&a.text==b.text&&a.when==b.when) {
+      migrated.add('ANSWER/answer:${b.localId}');
+    }
+  }
+  for(final e in fresh.entries) {
+    final previous=old[e.key];
+    if(previous==null) {
+      if(!migrated.contains(e.key))result.add(AutomaticItem(AutomaticKind.create,e.value));
+    } else if(!previous.same(e.value)) {
+      // Native keeps an unshared historical UPDATE private.
+      result.add(AutomaticItem(AutomaticKind.update,e.value));
+    }
+  }
+  for(final e in old.entries) {
+    if(!fresh.containsKey(e.key))result.add(AutomaticItem(AutomaticKind.delete,e.value));
+  }
+  if(result.length>64)throw const FormatException('Muitas alterações para um único compartilhamento');
+  return List.unmodifiable(result);
+}
+
+/// Prepare proofs at the local save boundary. An answer without both exact
+/// reveal grants stays private; grant mismatch on other categories fails the
+/// automatic preparation rather than broadening the authorization.
+Future<List<Map<String,Object>>> prepareAutomaticItems(SharedLink link,SharedConnection state,
+    List<AutomaticItem> items,{required bool Function() current}) async {
+  final scope=state.scope;
+  if(scope==null||!state.ready||!current())return const [];
+  final changes=<Map<String,Object>>[];
+  final categoryProofs=<SharedCategory,SharedShareProof>{};
+  for(final item in items) {
+    if(!current())throw const FormatException('Sessão local mudou');
+    final selection=item.selection;
+    final q=selection.question;
+    SharedShareProof proof;
+    SharedAnswerGrant? revealState;
+    if(q!=null) {
+      final reveal=await link.answerGrant(scope,q);
+      if(!reveal.localAllowed||!reveal.peerAllowed)continue;
+      revealState=reveal;
+      proof=await link.answerProof(scope,q);
+    } else {
+      proof=categoryProofs[selection.category]??await link.recordProof(scope,selection.category);
+      categoryProofs[selection.category]=proof;
+    }
+    if(!current())throw const FormatException('Sessão local mudou');
+    final grant=state.grants[selection.category];
+    if(grant==null||proof.fields['localConsent']!=grant.localRevision||proof.fields['peerConsent']!=grant.peerRevision||
+      (revealState!=null&&(proof.fields['localReveal']!=revealState.expected['localRevision']||proof.fields['peerReveal']!=revealState.expected['peerRevision']))) {
+      throw const FormatException('Autorização automática mudou');
+    }
+    changes.add(item.wire(proof));
+  }
+  return List.unmodifiable(changes);
+}

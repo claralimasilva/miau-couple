@@ -421,3 +421,56 @@ widget de remoção com primeira consulta suspensa, botão desabilitado e
 callback antigo recusado. Flutter SDK indisponível; **não executados**.
 Nenhum arquivo Java/Android/CI foi alterado nesta correção; as 839 provas
 Java do pai referem-se à mesma fonte nativa. Gate OFF, sem publicação.
+
+## Etapa candidata: automação da alteração local e recuperação de crash
+
+Gate v2 continua OFF. O caminho Android real de salvar candidato local calcula
+somente o diff de IDs/registro selecionável entre snapshots pessoais anteriores
+e novos, sob categorias autorizadas pelos dois, com proof de revisão de categoria
+(e reveal q2 exato) observado no momento do save. Migração de IDs de respostas
+antigas não é criação. Nome é o único campo do perfil elegível; orientação, gênero
+e pronomes não entram no payload. Entrada antiga não compartilhada permanece
+privada mesmo ao editar: native só aplica UPDATE de slot próprio atualmente
+publicado sob o mesmo fence. CREATE é para nova criação após autorização, DELETE
+para a origem local, sem enviar o conteúdo excluído. Revogar e reautorizar não
+reusa uma autorização obsoleta.
+
+- `AutoSnapshot`: o JSON pessoal e a intenção automática tipada ficam em um único
+  commit autenticado do mesmo VaultStorage AtomicFile. A leitura/exportação
+  devolve **apenas** JSON pessoal, não a intenção, peer/epoch ou recibos.
+  Snapshot v1 sem intenção mantém exatamente o codec anterior. Envelope MCV2
+  limitado a 8 MiB total e 1 MiB de intenção; sem RAW snapshot em qualquer frame.
+- `SharedJournal.applyAutomatic`: batch máximo 64 itens com ID único, escopo,
+  tipos e provas exatos, commit atômico de registros/tombstones e recibo local
+  do batch. Recibo guarda SHA-256 de conteúdo e identidade, limitado a 4096
+  (sem evicção silenciosa). Replay de batch confirmado mantém revisão e nunca
+  ressuscita ID aposentado; conflito sob o mesmo ID é recusado.
+- Ordem: preflight sem gravação -> persistir pessoal+intenção -> commit do
+  journal cifrado -> limpar intenção do snapshot. Se cair entre as duas
+  gravações, reabrir/read de projeção recupera a intenção; se cair depois do
+  journal e antes da limpeza, recibo torna replay idempotente. Uma mudança de
+  grant/peer/epoch provada descarta somente intenção obsoleta; falha/corrupção
+  desconhecida bloqueia e preserva o conteúdo. Uma falha de recuperação depois do
+  save pessoal é comunicada como salvo com intenção pendente, não como perda.
+  Uma segunda gravação pessoal não sobrescreve intenção não resolvida.
+- Flutter real Android faz o diff ao salvar sem pedir novo botão para registros
+  posteriores à autorização. A interface de consentimento explica auto para
+  novos registros e alterações de itens compartilhados, não importação de
+  histórico; pausar/revogar por categoria. A ação individual continua disponível
+  para histórico deliberadamente escolhido e recuperação de registros privados.
+  A exclusão anterior (lease + tombstone explícito antes do save) continua segura;
+  a passagem automática após ela não recria ID.
+- Entrega de fila ocorre automaticamente enquanto a conexão TLS de Wi-Fi está
+  ativa (loop autenticado existente). **Reconexão automática após fechar/reabrir
+  ainda requer implementação de protocolo de descoberta/endpoint persistente**;
+  não reutilizar QR de uso único nem prometer entrega pela internet. Falta também
+  catálogo de custom perguntas mutuamente aceitas e edição comum de itens do par.
+
+Prova local única Java: **859 verificações sintéticas PASS** (839 regressão
+anterior + 20 de AutoSnapshot/journal), incluindo recuperação entre commits,
+replay após ACK perdido, tombstone/recriação, histórico privado, revoke/regrant,
+escopo incorreto, resposta com reveal exato, envelope antigo e bytes inválidos.
+A prova de fronteira é de codec/estado puro, **não** Android AtomicFile real.
+Fixtures Dart de diff/histórico/IDs e categoria OFF staged, não executadas por
+falta de SDK; Android/Flutter analyzer/runtime/QA físico v2 pendentes. Sem CI,
+APK, rede externa ou publicação.

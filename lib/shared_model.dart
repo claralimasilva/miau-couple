@@ -273,3 +273,6 @@ String _uuidV4() {
   final hex=b.map((v)=>v.toRadixString(16).padLeft(2,'0')).join();
   return '${hex.substring(0,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}-${hex.substring(16,20)}-${hex.substring(20)}';
 }
+
+/// A fresh local write-ahead transaction identity, not a peer record ID.
+String newSharedBatchId()=>_uuidV4();

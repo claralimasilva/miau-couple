@@ -110,26 +110,37 @@ final class VaultStorage {
         return new SecretKeySpec(sessionKey, "AES");
     }
 
-    synchronized String read() throws Exception {
-        byte[] encrypted = snapshot.readFully();
-        Cipher cipher = newCipher(dataKey(), encrypted);
+    synchronized AutoSnapshot.State readAutoSnapshot() throws Exception {
+        byte[] encrypted=snapshot.readFully();
+        Cipher cipher=newCipher(dataKey(),encrypted);
         cipher.updateAAD(DATA_CONTEXT);
-        byte[] plain = cipher.doFinal(encrypted, NONCE_BYTES, encrypted.length - NONCE_BYTES);
-        try {
-            return new String(plain, StandardCharsets.UTF_8);
-        } finally {
-            Arrays.fill(plain, (byte) 0);
-        }
+        byte[] plain=cipher.doFinal(encrypted,NONCE_BYTES,encrypted.length-NONCE_BYTES);
+        try { return AutoSnapshot.decode(plain); }
+        finally {Arrays.fill(plain,(byte)0);}
+    }
+
+    synchronized String read() throws Exception {
+        // BackupArchive receives only personal JSON; no pending intent or
+        // transport identity is exported.
+        return readAutoSnapshot().personal();
+    }
+
+    synchronized AutoSnapshot.State pendingSnapshot() throws Exception {
+        if(!isUnlocked())throw new IllegalStateException("Vault locked");
+        if(!hasAtomicArtifact(snapshot))return null;
+        return readAutoSnapshot();
+    }
+
+    synchronized void writeAutoSnapshot(AutoSnapshot.State state) throws Exception {
+        byte[] plain=AutoSnapshot.encode(state);
+        try { atomicWrite(snapshot,encrypt(newCipher(dataKey(),null),DATA_CONTEXT,plain)); }
+        finally {Arrays.fill(plain,(byte)0);}
     }
 
     synchronized void save(String json) throws Exception {
-        byte[] plain = json.getBytes(StandardCharsets.UTF_8);
-        try {
-            if (plain.length > MAX_BYTES) throw new IOException("Vault size limit");
-            atomicWrite(snapshot, encrypt(newCipher(dataKey(), null), DATA_CONTEXT, plain));
-        } finally {
-            Arrays.fill(plain, (byte) 0);
-        }
+        AutoSnapshot.State before=pendingSnapshot();
+        if(before!=null&&before.pending()!=null)throw new IOException("Pending automatic commit must be resolved");
+        writeAutoSnapshot(new AutoSnapshot.State(json,null));
     }
 
     synchronized LanState readLan() throws Exception {

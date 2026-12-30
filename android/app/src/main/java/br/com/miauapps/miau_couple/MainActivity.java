@@ -66,6 +66,7 @@ public class MainActivity extends FlutterActivity {
                         result.success(null);
                     }
                     case "save" -> {
+                        if(SharedBridge.ENABLED)lan.drainAutomatic();
                         vault.save(call.arguments());
                         result.success(null);
                     }

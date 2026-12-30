@@ -9,6 +9,8 @@ import 'lan_link.dart';
 import 'couple_shell.dart';
 import 'vault.dart';
 import 'shared_link.dart';
+import 'shared_model.dart';
+import 'shared_resource_adapter.dart';
 
 void main() => runApp(const MiauCouple());
 
@@ -95,6 +97,7 @@ class MiauCouple extends StatefulWidget {
 
 class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
   CoupleData? data;
+  String savedRaw='';
   bool busy = false;
   bool autoPrompted = false;
   bool backgrounded = false;
@@ -156,6 +159,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       generation++;
       messenger = GlobalKey<ScaffoldMessengerState>();
       data = null;
+      savedRaw='';
       saving = false;
       lockMessage = null;
     });
@@ -195,6 +199,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
         generation++;
         messenger = GlobalKey<ScaffoldMessengerState>();
         data = opened;
+        savedRaw=raw??'';
         dark = opened.dark;
       });
     } on PlatformException catch (error) {
@@ -225,12 +230,51 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     update(candidate);
     setState(() => saving = true);
     try {
-      await widget.vault.save(candidate.encode());
+      final personal=candidate.encode();
+      final expected=savedRaw;
+      bool pendingIntent=false,localOnly=false;
+      // Only the Android encrypted AtomicFile implementation can combine
+      // a personal save with a write-ahead sharing intent. Test/other vault
+      // implementations retain the local contract.
+      if(widget.vault is AndroidVault) {
+        final link=widget.shared??const SharedLink();
+        SharedConnection? state;
+        List<Map<String,Object>> changes=const [];
+        bool stillCurrent()=>mounted&&!backgrounded&&revision==generation&&data==current;
+        try {
+          if((await link.capabilities()).enabled&&stillCurrent()) {
+            state=await link.connection();
+            if(state.ready&&stillCurrent()) {
+              final diff=automaticDiff(current,candidate,state,widget.clock?.call()??DateTime.now());
+              changes=await prepareAutomaticItems(link,state,diff,current:stillCurrent);
+            }
+          }
+        } catch (_) {
+          // Preparation did not persist or send anything. A changed grant
+          // must not prevent ordinary private use or broaden authorization.
+          changes=const [];
+          localOnly=true;
+        }
+        if(!stillCurrent())return false;
+        if(changes.isNotEmpty&&state!=null) {
+          // Once invoked, an ambiguous failure is never followed by a
+          // second local write. Native may have committed the encrypted intent.
+          pendingIntent=await link.saveAutomatic(state,newSharedBatchId(),expected,personal,changes,
+            stillCurrent:stillCurrent);
+        } else {
+          await widget.vault.save(personal);
+        }
+      } else {
+        await widget.vault.save(personal);
+      }
       if (!mounted || revision != generation) return false;
       setState(() {
         data = candidate;
+        savedRaw=personal;
         dark = candidate.dark;
       });
+      if(pendingIntent)notify('Salvo no aparelho. A fila compartilhada será recuperada ao abrir o vínculo.');
+      else if(localOnly)notify('Salvo neste aparelho. A autorização compartilhada não pôde ser confirmada.');
       return true;
     } catch (_) {
       if (mounted && revision == generation && !inlineError) {
