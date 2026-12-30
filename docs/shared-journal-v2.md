@@ -1,0 +1,127 @@
+# Miau Couple · compartilhamento P2P v2 (núcleo candidato)
+
+**Status:** núcleo local independente, **sem bridge de produção**. O APK atual continua
+compartilhando apenas humor pelo protocolo v1. Não promete sincronização dos outros
+recursos, acesso pela internet, notificações remotas ou restauração de backups. Nenhuma
+transmissão real, permissão, chave, servidor, banco ou configuração de rede foi alterada.
+
+Base: `d9cf383b05c17c80bf50fdf6e7b96ba1df1af7d7`. A primeira rodada Java 21
+compilou o núcleo e passou 107 verificações sintéticas em dois peers. Nenhum Flutter ou
+Android físico foi executado; o código abaixo ainda precisa de integração e revisão.
+
+## Divisão do aplicativo
+
+1. **Cofre pessoal** (`CoupleData`, AES-GCM atual): dados locais, histórico, rascunhos,
+   configurações, sexualidade/gênero/pronomes, chaves e gatinho permanecem privados.
+   Não é permitido converter o cofre inteiro em JSON de transporte, nem enviar dados
+   históricos por simplesmente fazer pareamento. O nome de exibição é uma exceção
+   opcional e isolada: somente o próprio nome, categoria própria e consentimento de ambos.
+2. **Diário compartilhado v2**: registro por owner (fingerprint TLS autenticado),
+   pairing epoch, UUID aleatório persistente e revisão monotônica. IDs antigos
+   `local-1` são locais e não servem sozinhos como identidade de rede. Na integração,
+   mapear um UUID persistente para cada item local escolhido; não re-ID registros
+   históricos nem confiar no ID do outro como nosso. O modelo mantém projeções do
+   outro aparelho apartadas dos registros locais. Só o autor altera/remove seu item
+   para preservar identidade, e qualquer edição colaborativa precisa de uma operação
+   explícita com CAS e semântica de conflito. Para datas partilhadas, quando os dois
+   divergem, exibir ambos e solicitar escolha, não substituir a data local.
+3. **Consentimento**: categorias desligadas por padrão. Opções independentes:
+   humor, calendário de eventos, registro de intimidade (mais explícito e separado
+   de calendário), respostas, memórias, metas, listas, presentes, datas da relação,
+   nome, pergunta diária. Por categoria, ambos recebem e aceitam localmente;
+   valores pessoais e fotos não fazem parte do protocolo. Respostas exigem adicionalmente
+   aceite individual de cada pessoa para revelar a mesma pergunta (ID estável
+   opaco, não conteúdo). Nenhum rascunho nem histórico anterior é capturado
+   automaticamente. A tela futura deve distinguir ativar categoria de selecionar
+   registros antigos, e nunca afirmar que revogar apagará o que o parceiro já leu.
+4. **Transporte**: manter TLS mútuo/pins atuais, Wi-Fi privado, QR com expiração,
+   comparação explícita dos códigos, tokens vinculados à tentativa, geração e
+   foreground/cofre aberto. A negociação de capacidade v2 é obrigatória antes de
+   `MCP2`: ambos em v2, ou apenas protocolo v1 humor se convite/cliente legado.
+   Não tentar adivinhar v2 olhando bytes de v1 e não enviar nenhum frame v2 para
+   um peer antigo. Versão do convite autenticada no transcript (e código mostrado).
+   Um convite v2 desconhecido deve ser rejeitado com orientação de atualizar ambos.
+   Não habilitar protocolo legado quando uma falha v2 for de autenticação,
+   confirmação, validade ou consentimento. Pareamento existente v1 pode ser mantido
+   se ambos comprovarem mesmas chaves/pairing epoch durante a renegociação.
+5. **Persistência**: `SharedJournal` é puro Java, sem I/O ou criptografia própria.
+   Adaptador futuro deve cifrar `encode()` com AES/GCM e AAD novo
+   (`miau-couple/shared-journal/v2`), chave de sessão do cofre existente,
+   `AtomicFile` em `getNoBackupFilesDir()`. Não incluir projeção/diário no ZIP
+   exportado; backup continua apenas cofre pessoal no escopo atual. Validar epoch,
+   owner, peer e vínculo ativo em cada leitura/gravação. Candidato é transacional:
+   persistir e conferir escrita **antes** de publicar projeção ou enviar receipt.
+   Ao bloquear/trocar/revogar vínculo, parar socket e invalidar sessão; apagar apenas
+   o diário compartilhado antigo depois de revogação durável, preservar cofre local.
+   Nenhuma migração apaga o arquivo v1 se v2 estiver ausente/corrompido. Bloquear
+   transmissão v2 em caso de falha do diário, nunca recriar um vazio sob o mesmo epoch
+   após detectar corrupção, e nunca reativar vínculo aposentado.
+6. **Envios**: cada conexão autenticada primeiro troca controles de consentimento
+   (versões monotônicas próprias e remotas), depois reveal por pergunta, um registro
+   pendente de cada vez, confirmações da revisão exata. Antes de cada frame, checar
+   geração, presença, consentimentos vigentes e epoch. Um disconnect antes de ACK
+   conserva o envelope. Revisões locais offline podem coalescer só do mesmo owner/ID,
+   nada de mesclar registros diferentes ou descartar histórico local. Tombstones e
+   watermarks persistem após excluir/revogar, não transmitem o conteúdo retirado.
+   Limites: frame 16 KiB, 1024 IDs persistentes por vínculo total (inclusive tombstones),
+   256 grants de reveal por sentido, diário cifrado máximo 4 MiB. A interface deve
+   mostrar quando atingir limite; não excluir registros silenciosamente. Opções de
+   exportação/compactação de tombstones exigem etapa futura de ambos reconhecerem
+   um novo epoch; não implementadas.
+7. **Interface**: no Welcome e Meu cantinho > Conexão escolher categorias, tudo OFF
+   até seleção bilateral; mostrar o que está ativo, o que aguarda o outro, ou o que
+   está guardado para entregar. Exibir consentimento, autoria, estado pendente e
+   opção de revogação junto ao próprio recurso; não duplicar configurações nem
+   expor textos íntimos em notificações/preview/logs. Calendário consolida eventos
+   por ID e autoria; registro de intimidade é opção sensível separada (sem atribuir
+   ato ao outro por inferência). Respostas ficam privadas até ambos explicitarem
+   revelar a pergunta. Memórias/listas/presentes mostram registros recebidos e locais,
+   sem alegar edição remota. Datas discrepantes aparecem como propostas separadas.
+   Para lembretes/recebimento, só sinal local durante foreground; não simular
+   notificações remotas. Pareamento segue mesmo QR/tela aprovada.
+
+## Pergunta do dia
+
+O núcleo contém categoria DAILY com UUID determinístico por epoch e dia civil;
+`dailyCoordinator()` escolhe fingerprint lexicograficamente menor, sem
+identificar gênero, papel ou orientação. Um registro de atribuição contém dia
+(`subject`), ID da pergunta e digest do pool; revisão 1, imutável. O receptor
+rejeita autoria contrária e o coordenador não pode rerrolar uma data já atribuída.
+Não seleciona uma pergunta de verdade: o algoritmo do app precisa ser feito
+antes de ativar a categoria.
+
+Implementação requerida: pool elegível atual de questões built-in por modo de
+relacionamento, mais personalizadas explicitamente escolhidas; IDs estáveis
+(custom scope por autor+UUID). Persistir ciclo/sorteio sem repetição, datas
+atribuídas e IDs já usados, não excluir histórico ou respostas. Coordenador
+gera uma permutação aleatória por ciclo (fonte aleatória do sistema) e mantém
+seleção diária persistente antes de entregá-la ao parceiro. Durante período
+offline, o não-coordenador conserva última pergunta comum e indica "aguardando
+a pergunta de hoje", sem sortear concorrente. Um usuário não pareado pode sortear
+localmente e preservar seu histórico; no pareamento, escolha do coordenador para
+o próximo dia comum, sem apagar respostas anteriores. Usar datas civis
+do coordenador por ciclo, não timestamps inventados; ambos recebem o dia e
+o ID; se pool divergir, não revelar resposta a outra pergunta, pedir atualização
+ou seleção explícita, manter resposta local original. Se o consentimento DAILY
+for retirado, o núcleo não reenfileira a atribuição antiga; no regrant aguardar
+o próximo dia, não rerrolar o dia anterior/corrente.
+
+## Provas incluídas e ainda pendentes
+
+`scripts/test-shared-journal.sh`: compile Java 21, fixtures de dois peers:
+todas as categorias, grant/reveal, owner collision, UTF-8, perda ACK depois de
+commit, restart, tombstone, stale/duplicate/conflict, revoke/regrant, limites de
+schema/frame/state, nomes pessoais (sem campos extras), datas, atribuição diária
+autorizada. Não usa AndroidKeyStore, LAN, rede, dados ou segredos reais. Teste de
+falha de commit é do contrato imutável, não Android AtomicFile real.
+
+Próximos gates ANTES de publicar: revisão do núcleo/contrato; implementação do
+adaptador cifrado, negociação v1/v2 e encerramento/cancelamento no LanSession;
+fixture loopback TLS v2 que prova zero transmissão sem autorização e nenhum
+receipt antes do commit; projeção UI e consentimento explícito por recurso
+com testes 320dp, text scale 2x e duas contas sintéticas; persistência com lock,
+process restart, revogação/offline, orçamento de armazenamento; sorteio real
+coordenado, histórico e divergência de pool; prova física em dois aparelhos
+na mesma rede. Só então alterar o texto público das funções. Não usar o
+termo "funciona pela internet" até existir e ser aprovado outro projeto de
+sinalização/relay com privacidade e custo real analisados.

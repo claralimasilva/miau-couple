@@ -1,0 +1,731 @@
+package br.com.miauapps.miau_couple;
+
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+
+/**
+ * Detached v2 synchronization core. No Android, sockets, credentials or I/O.
+ *
+ * Every transition returns a new journal. The caller must atomically encrypt and
+ * persist its encoding BEFORE emitting a message/receipt or updating the UI.
+ * Call only from the authenticated peer/epoch and generation-fenced LAN session.
+ * Local application history is separate; never serialize CoupleData into frames.
+ *
+ * There is intentionally no production bridge to this class yet. Merely pairing
+ * a v1 client does not enable any v2 category or reveal.
+ */
+final class SharedJournal {
+    static final int MAX_FRAME_BYTES = 16 * 1024;
+    static final int MAX_STATE_BYTES = 4 * 1024 * 1024;
+    static final int MAX_RECORDS = 1024;
+    static final int MAX_REVEALS = 256;
+    private static final int FRAME_MAGIC = 0x4d435032;  // MCP2
+    private static final int STATE_MAGIC = 0x4d434a32;  // MCJ2
+
+    enum Category {
+        MOOD, CALENDAR, INTIMACY, ANSWER, MEMORY, PLAN, LIST, GIFT, DATES, NAME, DAILY
+    }
+
+    record Version(long number, boolean allowed) {
+        Version {
+            if (number < 0 || (number == 0 && allowed))
+                throw invalid("Invalid consent revision");
+        }
+        static final Version OFF = new Version(0, false);
+        Version change(boolean allowed) {
+            if (this.allowed == allowed) return this;
+            return new Version(Math.addExact(number, 1), allowed);
+        }
+    }
+
+    /** Wire fields are sender/receiver-relative, not the local device's view. */
+    record Fence(long senderConsent, long receiverConsent,
+                 long senderReveal, long receiverReveal) {
+        Fence {
+            if (senderConsent <= 0 || receiverConsent <= 0
+                    || senderReveal < 0 || receiverReveal < 0
+                    || ((senderReveal == 0) != (receiverReveal == 0)))
+                throw invalid("Invalid consent fence");
+        }
+        Fence reversed() {
+            return new Fence(receiverConsent, senderConsent, receiverReveal, senderReveal);
+        }
+    }
+
+    interface Message {
+        String epoch();
+        String sender();
+    }
+    record Consent(String epoch, String sender, Category category,
+                   Version value) implements Message {
+        Consent {
+            binding(epoch, sender);
+            Objects.requireNonNull(category);
+            Objects.requireNonNull(value);
+        }
+    }
+    record Reveal(String epoch, String sender, String question,
+                  long senderConsent, long receiverConsent,
+                  Version value) implements Message {
+        Reveal {
+            binding(epoch, sender);
+            questionId(question);
+            if (senderConsent <= 0 || receiverConsent <= 0) throw invalid("Reveal fence");
+            Objects.requireNonNull(value);
+        }
+    }
+    record Change(String epoch, String sender, String id, Category category,
+                  long revision, String subject, boolean deleted,
+                  List<String> fields, Fence fence) implements Message {
+        Change {
+            binding(epoch, sender);
+            uuid(id);
+            Objects.requireNonNull(category);
+            if (revision <= 0) throw invalid("Invalid revision");
+            Objects.requireNonNull(fence);
+            fields = List.copyOf(fields);
+            validatePayload(category, subject, deleted, fields);
+            if ((category == Category.ANSWER) != (fence.senderReveal() > 0))
+                throw invalid("Answer reveal fence");
+            if (category == Category.DAILY &&
+                    (!id.equals(dailyId(epoch, subject)) || revision != 1 || deleted))
+                throw invalid("Daily assignment immutable");
+        }
+    }
+    /** Receipt has no record text. A receipt is accepted only for exactly a pending frame. */
+    record Receipt(String epoch, String sender, String id, Category category,
+                   long revision, String subject, Fence fence) implements Message {
+        Receipt {
+            binding(epoch, sender);
+            uuid(id);
+            Objects.requireNonNull(category);
+            if (revision <= 0) throw invalid("Invalid receipt");
+            Objects.requireNonNull(fence);
+            SharedJournal.subject(category, subject);
+            if ((category == Category.ANSWER) != (fence.senderReveal() > 0))
+                throw invalid("Answer receipt reveal fence");
+        }
+    }
+
+    // A stale/revoked record keeps only its owner-scoped ID and revision watermark.
+    // Its content is dropped. This is not deletion of the author's local history.
+    private record Slot(Category category, String subject, long revision,
+                        Change change, boolean pending) {
+        Slot {
+            Objects.requireNonNull(category);
+            SharedJournal.subject(category, subject);
+            if (revision <= 0 || (pending && change == null))
+                throw invalid("Invalid slot");
+            if (change != null && (category != change.category()
+                    || !subject.equals(change.subject()) || revision != change.revision()))
+                throw invalid("Slot identity mismatch");
+        }
+        Slot retire() { return new Slot(category, subject, revision, null, false); }
+        Slot delivered() { return new Slot(category, subject, revision, change, false); }
+    }
+
+    private final String epoch, own, peer;
+    private final EnumMap<Category, Version> local = new EnumMap<>(Category.class);
+    private final EnumMap<Category, Version> remote = new EnumMap<>(Category.class);
+    // Reveal consent is an additional bilateral grant per question, not per library.
+    private final TreeMap<String, Version> localReveals = new TreeMap<>();
+    private final TreeMap<String, Version> remoteReveals = new TreeMap<>();
+    private final TreeMap<String, Slot> sent = new TreeMap<>();
+    private final TreeMap<String, Slot> received = new TreeMap<>();
+
+    SharedJournal(String epoch, String own, String peer) {
+        binding(epoch, own);
+        binding(epoch, peer);
+        if (own.equals(peer)) throw invalid("Same device");
+        this.epoch = epoch;
+        this.own = own;
+        this.peer = peer;
+    }
+
+    private SharedJournal(SharedJournal other) {
+        this(other.epoch, other.own, other.peer);
+        local.putAll(other.local);
+        remote.putAll(other.remote);
+        localReveals.putAll(other.localReveals);
+        remoteReveals.putAll(other.remoteReveals);
+        sent.putAll(other.sent);
+        received.putAll(other.received);
+    }
+
+    String epoch() { return epoch; }
+    String own() { return own; }
+    String peer() { return peer; }
+    boolean dailyCoordinator() { return own.compareTo(peer) < 0; }
+
+    Version localConsent(Category category) { return local.getOrDefault(category, Version.OFF); }
+    Version remoteConsent(Category category) { return remote.getOrDefault(category, Version.OFF); }
+    boolean mutuallyAllowed(Category category) {
+        return localConsent(category).allowed() && remoteConsent(category).allowed();
+    }
+    private Version localReveal(String question) {
+        return localReveals.getOrDefault(question, Version.OFF);
+    }
+    private Version remoteReveal(String question) {
+        return remoteReveals.getOrDefault(question, Version.OFF);
+    }
+
+    List<Consent> consentFrames() {
+        return Arrays.stream(Category.values()).map(c ->
+                new Consent(epoch, own, c, localConsent(c))).toList();
+    }
+    List<Reveal> revealFrames() {
+        if (!mutuallyAllowed(Category.ANSWER)) return List.of();
+        return localReveals.entrySet().stream().map(e ->
+                new Reveal(epoch, own, e.getKey(), localConsent(Category.ANSWER).number(),
+                        remoteConsent(Category.ANSWER).number(), e.getValue())).toList();
+    }
+
+    SharedJournal allow(Category category, boolean value) {
+        Version was = localConsent(category);
+        Version next = was.change(value);
+        if (was.equals(next)) return this;
+        SharedJournal result = new SharedJournal(this);
+        result.local.put(category, next);
+        result.retireCategory(category);
+        return result.checked();
+    }
+
+    SharedJournal accept(Consent message) {
+        requirePeer(message);
+        Version was = remoteConsent(message.category());
+        if (!advances(was, message.value())) return this;
+        SharedJournal result = new SharedJournal(this);
+        result.remote.put(message.category(), message.value());
+        result.retireCategory(message.category());
+        return result.checked();
+    }
+
+    SharedJournal allowReveal(String question, boolean value) {
+        questionId(question);
+        if (!mutuallyAllowed(Category.ANSWER)) throw invalid("Answers not shared");
+        Version was = localReveal(question);
+        Version next = was.change(value);
+        if (was.equals(next)) return this;
+        SharedJournal result = new SharedJournal(this);
+        result.localReveals.put(question, next);
+        result.retireSubject(question);
+        return result.checked();
+    }
+
+    SharedJournal accept(Reveal message) {
+        requirePeer(message);
+        if (!mutuallyAllowed(Category.ANSWER)
+                || message.senderConsent() != remoteConsent(Category.ANSWER).number()
+                || message.receiverConsent() != localConsent(Category.ANSWER).number())
+            throw invalid("Old answer category consent");
+        Version was = remoteReveal(message.question());
+        if (!advances(was, message.value())) return this;
+        SharedJournal result = new SharedJournal(this);
+        result.remoteReveals.put(message.question(), message.value());
+        result.retireSubject(message.question());
+        return result.checked();
+    }
+
+    private static boolean advances(Version previous, Version next) {
+        if (next.number() < previous.number()) return false; // stale control ignored
+        if (next.number() == previous.number()) {
+            if (!next.equals(previous)) throw invalid("Conflicting consent");
+            return false;
+        }
+        // A newer revision with same boolean can represent revoke+grant while offline.
+        return true;
+    }
+
+    private void retireCategory(Category category) {
+        sent.replaceAll((id, s) -> s.category() == category ? s.retire() : s);
+        received.replaceAll((id, s) -> s.category() == category ? s.retire() : s);
+        if (category == Category.ANSWER) {
+            localReveals.clear();
+            remoteReveals.clear();
+        }
+    }
+
+    private void retireSubject(String question) {
+        sent.replaceAll((id, s) -> s.category() == Category.ANSWER
+                && s.subject().equals(question) ? s.retire() : s);
+        received.replaceAll((id, s) -> s.category() == Category.ANSWER
+                && s.subject().equals(question) ? s.retire() : s);
+    }
+
+    private Fence fence(Category category, String subject) {
+        if (!mutuallyAllowed(category)) throw invalid("Mutual consent required");
+        long ownReveal = 0, peerReveal = 0;
+        if (category == Category.ANSWER) {
+            Version a = localReveal(subject), b = remoteReveal(subject);
+            if (!a.allowed() || !b.allowed()) throw invalid("Mutual reveal required");
+            ownReveal = a.number(); peerReveal = b.number();
+        }
+        return new Fence(localConsent(category).number(), remoteConsent(category).number(),
+                ownReveal, peerReveal);
+    }
+
+    /**
+     * Only an explicit local user-authorized change enters the shared queue.
+     * Pure projection from an old local snapshot is forbidden without consent.
+     */
+    SharedJournal queue(String id, Category category, String subject,
+                        boolean deleted, List<String> fields) {
+        uuid(id);
+        Fence grant = fence(category, subject);
+        Slot before = sent.get(id);
+        sameSlot(before, category, subject);
+        if (category == Category.DAILY) {
+            if (!dailyCoordinator()) throw invalid("Only coordinator assigns daily question");
+            if (before != null) throw invalid("Daily assignment already exists");
+        }
+        if (deleted && before == null) throw invalid("Cannot delete unknown shared ID");
+        long revision = before == null ? 1 : Math.addExact(before.revision(), 1);
+        Change change = new Change(epoch, own, id, category, revision, subject,
+                deleted, fields, grant);
+        SharedJournal result = new SharedJournal(this);
+        result.sent.put(id, new Slot(category, subject, revision, change, true));
+        return result.checked();
+    }
+
+    // The caller may send one pending change only after exchanging current control
+    // frames in the same authenticated connection. Recompute after every frame.
+    List<Change> pending() {
+        List<Change> result = new ArrayList<>();
+        for (Slot slot : sent.values()) {
+            if (slot.pending() && isCurrent(slot.change()))
+                result.add(slot.change());
+        }
+        return List.copyOf(result);
+    }
+
+    List<Change> peerProjection() {
+        List<Change> result = new ArrayList<>();
+        for (Slot slot : received.values()) {
+            Change c = slot.change();
+            if (c != null && !c.deleted() && isCurrent(c))
+                result.add(c);
+        }
+        return List.copyOf(result);
+    }
+
+    private boolean isCurrent(Change c) {
+        try {
+            Fence localFence = fence(c.category(), c.subject());
+            return c.fence().equals(c.sender().equals(own) ? localFence : localFence.reversed());
+        } catch (IllegalArgumentException denied) { return false; }
+    }
+
+    record Applied(SharedJournal next, Receipt receipt) {}
+
+    /**
+     * Receiver never accepts records on behalf of local author.
+     * Return receipt only after adapter durably commits next. Retransmit identical
+     * revision safely; conflict at same revision fails instead of overwriting.
+     */
+    Applied accept(Change message) {
+        requirePeer(message);
+        if (!isCurrent(message)) throw invalid("Stale or missing consent");
+        if (message.category() == Category.DAILY && dailyCoordinator())
+            throw invalid("Unexpected daily assignment");
+        Slot previous = received.get(message.id());
+        sameSlot(previous, message.category(), message.subject());
+        Receipt ack = new Receipt(epoch, own, message.id(), message.category(),
+                message.revision(), message.subject(), message.fence().reversed());
+        if (previous != null && message.revision() < previous.revision())
+            return new Applied(this, ack); // obsolete but authenticated under current grant
+        if (previous != null && message.revision() == previous.revision()) {
+            if (!message.equals(previous.change()))
+                throw invalid("Conflicting/revoked duplicate");
+            return new Applied(this, ack);
+        }
+        // A deleted/updated record may be first seen because an offline outbox
+        // coalesces local revisions. It never resurrects an older revision.
+        SharedJournal result = new SharedJournal(this);
+        result.received.put(message.id(), new Slot(message.category(), message.subject(),
+                message.revision(), message, false));
+        return new Applied(result.checked(), ack);
+    }
+
+    SharedJournal accept(Receipt message) {
+        requirePeer(message);
+        Slot slot = sent.get(message.id());
+        if (slot == null || !slot.pending()) return this;
+        Change pending = slot.change();
+        if (message.revision() < pending.revision()) return this;
+        if (message.revision() != pending.revision()
+                || message.category() != pending.category()
+                || !message.subject().equals(pending.subject())
+                || !message.fence().equals(pending.fence().reversed())
+                || !isCurrent(pending)) throw invalid("Invalid acknowledgement");
+        SharedJournal result = new SharedJournal(this);
+        result.sent.put(message.id(), slot.delivered());
+        return result.checked();
+    }
+
+    private void requirePeer(Message m) {
+        if (!epoch.equals(m.epoch()) || !peer.equals(m.sender()))
+            throw invalid("Wrong peer/epoch");
+    }
+
+    private static void sameSlot(Slot slot, Category category, String subject) {
+        if (slot != null && (slot.category() != category || !slot.subject().equals(subject)))
+            throw invalid("Record identity collision");
+    }
+
+    private SharedJournal checked() {
+        // Enforce budget before returning candidate. No partial state escapes on failure.
+        encode();
+        return this;
+    }
+
+    private static IllegalArgumentException invalid(String s) {
+        return new IllegalArgumentException(s);
+    }
+    private static void binding(String epoch, String pin) {
+        uuid(epoch);
+        if (pin == null || !pin.matches("[0-9a-f]{64}")) throw invalid("Device identity");
+    }
+    private static void uuid(String value) {
+        if (value == null || !UUID.fromString(value).toString().equals(value))
+            throw invalid("Invalid ID");
+    }
+    private static void questionId(String value) {
+        if (value == null || !value.matches("[A-Za-z0-9._:-]{1,160}"))
+            throw invalid("Invalid question ID");
+    }
+    static String dailyId(String epoch, String date) {
+        uuid(epoch);
+        date(date, false);
+        // Deterministic identifier, NOT authentication or cryptography.
+        return UUID.nameUUIDFromBytes(("miau-daily-v2/" + epoch + "/" + date)
+                .getBytes(StandardCharsets.US_ASCII)).toString();
+    }
+    private static LocalDate date(String value, boolean optional) {
+        if (optional && value.isEmpty()) return null;
+        if (!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))
+            throw invalid("Invalid date");
+        try {
+            LocalDate d = LocalDate.parse(value);
+            if (d.getYear() < 1900) throw invalid("Invalid date");
+            return d;
+        } catch (DateTimeParseException e) { throw invalid("Invalid date"); }
+    }
+    private static void subject(Category category, String value) {
+        if (category == Category.ANSWER) questionId(value);
+        else if (category == Category.DAILY) date(value, false);
+        else if (!value.isEmpty()) throw invalid("Unexpected subject");
+    }
+    private static byte[] utf8(String value) {
+        try {
+            ByteBuffer buffer = StandardCharsets.UTF_8.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .encode(CharBuffer.wrap(value));
+            byte[] bytes = new byte[buffer.remaining()];
+            buffer.get(bytes); return bytes;
+        } catch (CharacterCodingException e) { throw invalid("Malformed UTF-8"); }
+    }
+    private static void string(String value, int limit, boolean multiline, boolean optional) {
+        if (value == null || (!optional && value.trim().isEmpty()) || utf8(value).length > limit)
+            throw invalid("Invalid text length");
+        for (int offset = 0; offset < value.length();) {
+            int cp = value.codePointAt(offset);
+            if ((Character.isISOControl(cp) && !(multiline && (cp == 10 || cp == 13 || cp == 9)))
+                    || (!multiline && (cp == 0x2028 || cp == 0x2029)))
+                throw invalid("Invalid text control");
+            offset += Character.charCount(cp);
+        }
+    }
+    private static void oneOf(String value, String... options) {
+        if (!Arrays.asList(options).contains(value)) throw invalid("Invalid value");
+    }
+    private static void count(List<String> fields, int n) {
+        if (fields.size() != n) throw invalid("Wrong record fields");
+    }
+    private static void validatePayload(Category c, String subject, boolean deleted, List<String> f) {
+        subject(c, subject);
+        if (deleted) {
+            count(f, 0);
+            if (c == Category.DAILY) throw invalid("Immutable daily assignment");
+            return;
+        }
+        switch (c) {
+            case MOOD -> {
+                count(f, 2); date(f.get(0), false);
+                oneOf(f.get(1), "happy", "love", "sad", "angry", "scared", "shocked");
+            }
+            case CALENDAR -> {
+                count(f, 3); date(f.get(0), false);
+                string(f.get(1), 640, false, false); string(f.get(2), 4000, true, true);
+            }
+            case INTIMACY -> {
+                count(f, 1); date(f.get(0), false);
+            }
+            case ANSWER -> {
+                count(f, 3);
+                string(f.get(0), 1600, true, false);
+                string(f.get(1), 6000, true, false);
+                string(f.get(2), 40, false, false);
+                try { java.time.Instant.parse(f.get(2)); }
+                catch (DateTimeParseException e) { throw invalid("Answer time"); }
+            }
+            case MEMORY, PLAN, LIST, GIFT -> {
+                count(f, 5);
+                string(f.get(0), 640, false, false); string(f.get(1), 4000, true, true);
+                date(f.get(2), true); oneOf(f.get(3), "0", "1");
+                oneOf(f.get(4), "general", "films", "restaurants", "wishes");
+            }
+            case DATES -> {
+                count(f, 3); oneOf(f.get(0), "dating", "marriage", "together");
+                LocalDate start = date(f.get(1), true), wedding = date(f.get(2), true);
+                if (wedding != null && (start == null || wedding.isBefore(start)))
+                    throw invalid("Relationship dates");
+            }
+            case NAME -> {
+                count(f, 1); string(f.get(0), 320, false, false);
+            }
+            case DAILY -> {
+                // A preinstalled stable ID or explicitly shared custom question ID,
+                // not an arbitrary private answer/profile or local snapshot.
+                count(f, 2); questionId(f.get(0));
+                if (!f.get(1).matches("[0-9a-f]{64}")) throw invalid("Question pool digest");
+            }
+        }
+    }
+
+    private static void writeString(DataOutputStream out, String value) throws IOException {
+        byte[] b = utf8(value);
+        if (b.length > MAX_FRAME_BYTES) throw invalid("Field size");
+        out.writeInt(b.length); out.write(b);
+    }
+    private static String readString(DataInputStream in) throws IOException {
+        int n = in.readInt();
+        if (n < 0 || n > MAX_FRAME_BYTES) throw new IOException("Field size");
+        byte[] b = in.readNBytes(n);
+        if (b.length != n) throw new EOFException();
+        return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(b)).toString();
+    }
+    private static void writeCategory(DataOutputStream out, Category c) throws IOException {
+        // Stable names rather than fragile enum ordinals.
+        writeString(out, c.name());
+    }
+    private static Category readCategory(DataInputStream in) throws IOException {
+        return Category.valueOf(readString(in));
+    }
+    private static void writeVersion(DataOutputStream out, Version v) throws IOException {
+        out.writeLong(v.number()); out.writeByte(v.allowed() ? 1 : 0);
+    }
+    private static boolean readBoolean(DataInputStream in) throws IOException {
+        int b = in.readUnsignedByte();
+        if (b > 1) throw new IOException("Invalid boolean");
+        return b == 1;
+    }
+    private static Version readVersion(DataInputStream in) throws IOException {
+        return new Version(in.readLong(), readBoolean(in));
+    }
+    private static void writeFence(DataOutputStream out, Fence f) throws IOException {
+        out.writeLong(f.senderConsent()); out.writeLong(f.receiverConsent());
+        out.writeLong(f.senderReveal()); out.writeLong(f.receiverReveal());
+    }
+    private static Fence readFence(DataInputStream in) throws IOException {
+        return new Fence(in.readLong(), in.readLong(), in.readLong(), in.readLong());
+    }
+
+    static byte[] encodeMessage(Message message) {
+        try {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(b);
+            out.writeInt(FRAME_MAGIC);
+            int type = message instanceof Consent ? 1 : message instanceof Reveal ? 2
+                    : message instanceof Change ? 3 : message instanceof Receipt ? 4 : 0;
+            if (type == 0) throw invalid("Unknown type");
+            out.writeByte(type);
+            writeString(out, message.epoch()); writeString(out, message.sender());
+            switch (type) {
+                case 1 -> {
+                    Consent c = (Consent) message;
+                    writeCategory(out, c.category()); writeVersion(out, c.value());
+                }
+                case 2 -> {
+                    Reveal r = (Reveal) message;
+                    writeString(out, r.question()); out.writeLong(r.senderConsent());
+                    out.writeLong(r.receiverConsent()); writeVersion(out, r.value());
+                }
+                case 3 -> {
+                    Change c = (Change) message;
+                    writeString(out, c.id()); writeCategory(out, c.category());
+                    out.writeLong(c.revision()); writeString(out, c.subject()); writeFence(out, c.fence());
+                    out.writeByte(c.deleted() ? 1 : 0); out.writeByte(c.fields().size());
+                    for (String s : c.fields()) writeString(out, s);
+                }
+                case 4 -> {
+                    Receipt r = (Receipt) message;
+                    writeString(out, r.id()); writeCategory(out, r.category());
+                    out.writeLong(r.revision()); writeString(out, r.subject()); writeFence(out, r.fence());
+                }
+                default -> throw invalid("Unknown type");
+            }
+            out.flush();
+            if (b.size() > MAX_FRAME_BYTES) throw invalid("Frame size");
+            return b.toByteArray();
+        } catch (IOException e) { throw invalid("Frame encoding"); }
+    }
+
+    static Message decodeMessage(byte[] b) throws IOException {
+        if (b.length > MAX_FRAME_BYTES) throw new IOException("Frame size");
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(b))) {
+            if (in.readInt() != FRAME_MAGIC) throw new IOException("Wrong protocol");
+            int type = in.readUnsignedByte();
+            String epoch = readString(in), sender = readString(in);
+            Message result;
+            switch (type) {
+                case 1 -> result = new Consent(epoch, sender, readCategory(in), readVersion(in));
+                case 2 -> result = new Reveal(epoch, sender, readString(in), in.readLong(), in.readLong(), readVersion(in));
+                case 3 -> {
+                    String id = readString(in);
+                    Category category = readCategory(in);
+                    long revision = in.readLong();
+                    String subject = readString(in);
+                    Fence fence = readFence(in);
+                    boolean deleted = readBoolean(in);
+                    int n = in.readUnsignedByte();
+                    if (n > 5) throw new IOException("Field count");
+                    ArrayList<String> fields = new ArrayList<>();
+                    for (int i = 0; i < n; i++) fields.add(readString(in));
+                    result = new Change(epoch, sender, id, category, revision, subject, deleted, fields, fence);
+                }
+                case 4 -> result = new Receipt(epoch, sender, readString(in), readCategory(in),
+                        in.readLong(), readString(in), readFence(in));
+                default -> throw new IOException("Unknown type");
+            }
+            if (in.read() != -1) throw new IOException("Trailing frame");
+            return result;
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IOException("Invalid frame", e);
+        }
+    }
+
+    /** Bounded payload, read length before allocation; no protocol fallback. */
+    static void writeMessage(DataOutputStream out, Message message) throws IOException {
+        byte[] b = encodeMessage(message);
+        out.writeInt(b.length); out.write(b); out.flush();
+    }
+    static Message readMessage(DataInputStream in) throws IOException {
+        int n = in.readInt();
+        if (n < 5 || n > MAX_FRAME_BYTES) throw new IOException("Frame size");
+        byte[] b = in.readNBytes(n);
+        if (b.length != n) throw new EOFException();
+        return decodeMessage(b);
+    }
+
+    byte[] encode() {
+        if (sent.size() + received.size() > MAX_RECORDS
+                || localReveals.size() > MAX_REVEALS || remoteReveals.size() > MAX_REVEALS)
+            throw invalid("Journal record limit");
+        try {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(b);
+            out.writeInt(STATE_MAGIC); writeString(out, epoch); writeString(out, own); writeString(out, peer);
+            out.writeInt(Category.values().length);
+            for (Category c : Category.values()) {
+                writeCategory(out,c); writeVersion(out,localConsent(c)); writeVersion(out,remoteConsent(c));
+            }
+            writeReveals(out, localReveals); writeReveals(out, remoteReveals);
+            writeSlots(out,b,sent); writeSlots(out,b,received);
+            out.flush();
+            if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
+            return b.toByteArray();
+        } catch (IOException e) { throw invalid("Journal encoding"); }
+    }
+
+    private static void writeReveals(DataOutputStream out, Map<String, Version> grants) throws IOException {
+        out.writeInt(grants.size());
+        for (var e : grants.entrySet()) { writeString(out,e.getKey()); writeVersion(out,e.getValue()); }
+    }
+    private static void writeSlots(DataOutputStream out, ByteArrayOutputStream b,
+                                   Map<String, Slot> slots) throws IOException {
+        out.writeInt(slots.size());
+        for (var e : slots.entrySet()) {
+            Slot s = e.getValue();
+            writeString(out,e.getKey()); writeCategory(out,s.category()); writeString(out,s.subject());
+            out.writeLong(s.revision()); out.writeByte(s.pending() ? 1 : 0);
+            if (s.change() == null) out.writeInt(0);
+            else {
+                byte[] payload = encodeMessage(s.change());
+                if (b.size() + payload.length + 4 > MAX_STATE_BYTES) throw invalid("Journal byte limit");
+                out.writeInt(payload.length); out.write(payload);
+            }
+            if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
+        }
+    }
+
+    static SharedJournal decode(byte[] b, String epoch, String own, String peer) throws IOException {
+        if (b.length > MAX_STATE_BYTES) throw new IOException("Journal size");
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(b))) {
+            if (in.readInt() != STATE_MAGIC) throw new IOException("Wrong journal version");
+            SharedJournal result = new SharedJournal(readString(in), readString(in), readString(in));
+            if (!result.epoch.equals(epoch) || !result.own.equals(own) || !result.peer.equals(peer))
+                throw new IOException("Wrong journal peer/epoch");
+            int n = in.readInt();
+            if (n != Category.values().length) throw new IOException("Consent count");
+            for (int i=0; i<n; i++) {
+                Category c=readCategory(in);
+                if (result.local.put(c,readVersion(in)) != null) throw new IOException("Duplicate consent");
+                result.remote.put(c,readVersion(in));
+            }
+            readReveals(in,result.localReveals); readReveals(in,result.remoteReveals);
+            if (!result.mutuallyAllowed(Category.ANSWER)
+                    && (!result.localReveals.isEmpty() || !result.remoteReveals.isEmpty()))
+                throw new IOException("Reveal without category consent");
+            result.readSlots(in,result.sent,true,MAX_RECORDS);
+            result.readSlots(in,result.received,false,MAX_RECORDS-result.sent.size());
+            if (in.read()!=-1) throw new IOException("Trailing journal");
+            return result;
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IOException("Invalid journal",e);
+        }
+    }
+    private static void readReveals(DataInputStream in, Map<String, Version> target) throws IOException {
+        int n=in.readInt();
+        if (n < 0 || n > MAX_REVEALS) throw new IOException("Reveal count");
+        for (int i=0; i<n; i++) {
+            String key=readString(in); questionId(key);
+            if (target.put(key,readVersion(in)) != null) throw new IOException("Duplicate reveal");
+        }
+    }
+    private void readSlots(DataInputStream in, Map<String,Slot> target,
+                           boolean outgoing, int limit) throws IOException {
+        int n=in.readInt();
+        if (n < 0 || n > limit) throw new IOException("Record count");
+        for(int i=0; i<n; i++) {
+            String id=readString(in); uuid(id); Category c=readCategory(in); String subject=readString(in);
+            long revision=in.readLong(); boolean pending=readBoolean(in);
+            int length=in.readInt();
+            if (length < 0 || length > MAX_FRAME_BYTES) throw new IOException("Record length");
+            Change change=null;
+            if(length > 0) {
+                byte[] payload=in.readNBytes(length);
+                if(payload.length!=length) throw new EOFException();
+                Message message=decodeMessage(payload);
+                if(!(message instanceof Change record) || !id.equals(record.id())
+                        || !epoch.equals(record.epoch()) || !(outgoing ? own : peer).equals(record.sender())
+                        || !isCurrent(record))
+                    throw new IOException("Record binding/fence");
+                change=record;
+            }
+            if(!outgoing && pending) throw new IOException("Pending inbound");
+            if(target.put(id,new Slot(c,subject,revision,change,pending))!=null)
+                throw new IOException("Duplicate record");
+        }
+    }
+}
