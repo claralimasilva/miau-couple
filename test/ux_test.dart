@@ -156,7 +156,7 @@ void main() {
       const Directionality(textDirection: TextDirection.ltr, child: SizedBox()),
     );
     final host = tester.element(find.byType(SizedBox).first);
-    for (final asset in [
+    for (final asset in <ImageProvider<Object>>[
       const AssetImage('assets/emotions/emotion_happy.png'),
       ResizeImage(const AssetImage('assets/cats/rosa-lilas.png'), width: 139),
       ResizeImage(const AssetImage('assets/cats/rosa-lilas.png'), width: 112),
