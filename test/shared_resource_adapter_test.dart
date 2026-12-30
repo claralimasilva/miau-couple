@@ -215,6 +215,27 @@ void main() {
       stillUnlocked:()=>true),throwsFormatException);
   });
 
+  test('one bulk consent sends every exact displayed category revision, no item data', () async {
+    final displayed=SharedConnection.decode(connection());
+    Map? request;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      if(call.method=='allow'){request=call.arguments as Map;return null;}
+      throw StateError('Unexpected action');
+    });
+    await link.allow(displayed,{for(final c in SharedCategory.values)c:true},stillCurrent:()=>true);
+    expect(request!.keys.toSet(),{'epoch','peer','selection'});
+    expect(request!['epoch'],epoch);
+    expect(request!['peer'],peer);
+    final selected=request!['selection'] as Map;
+    expect(selected.keys.toSet(),SharedCategory.values.map((c)=>c.wire).toSet());
+    for(final value in selected.values){
+      expect(value,{'allowed':true,'localRevision':1,'peerRevision':1});
+    }
+    await link.allow(displayed,{for(final c in SharedCategory.values)c:false},stillCurrent:()=>true);
+    expect((request!['selection'] as Map).values.every((r)=>(r as Map)['allowed']==false),isTrue);
+  });
+
   test('calendar reads confirmed peer events and intimacy independently without importing', () async {
     final data=CoupleData()..intimateDays.add('2026-12-29');
     final localId=data.newId();

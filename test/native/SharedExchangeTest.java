@@ -484,6 +484,143 @@ final class SharedExchangeTest {
                 unknownGrant.peerConsent(),unknownGrant.localConsent(),new SharedJournal.Version(1,true))),
                 "unknown custom control is not treated as obsolete history");
 
+        // Automatic answer policy is a distinct local opt-in. Neither
+        // answer payload goes over TLS until the exact peer reveal arrives.
+        String autoPrompt="Uma pergunta com resposta dos dois?";
+        String autoSubject=SharedJournal.answerSubject("builtin","auto-answer-fixture",autoPrompt);
+        String aSource="answer:auto-a",bSource="answer:auto-b";
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),true));
+        b.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),true));
+        a.user(j->j.stageNewAnswer(aSource,autoSubject,
+                List.of(autoPrompt,"Resposta privada A","2026-12-30T14:00:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        check(a.disk().waitingAnswerCount()==1&&a.disk().pending().stream().noneMatch(c->c.subject().equals(autoSubject)),
+                "one answer durably waiting, not in the wire outbox");
+        success(run(ai,bi,a,b,false));
+        check(a.disk().waitingAnswerCount()==1&&b.disk().peerProjection().stream().noneMatch(c->c.subject().equals(autoSubject)),
+                "one-sided automatic answer never transferred on real TLS");
+        check(!new String(a.sealed,StandardCharsets.UTF_8).contains("Resposta privada A"),"waiting payload encrypted");
+        a.user(j->j.editWaitingAnswer(aSource,autoSubject,
+                List.of(autoPrompt,"Resposta mais recente A","2026-12-30T14:01:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        b.user(j->j.stageNewAnswer(bSource,autoSubject,
+                List.of(autoPrompt,"Resposta B","2026-12-30T14:01:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        success(run(ai,bi,a,b,false));
+        check(a.disk().waitingAnswerCount()==0&&b.disk().waitingAnswerCount()==0,
+                "both exact reveals promote waiting intents atomically");
+        check(a.disk().peerProjection().stream().anyMatch(c->c.subject().equals(autoSubject)&&
+                c.fields().get(1).equals("Resposta B"))
+                &&b.disk().peerProjection().stream().anyMatch(c->c.subject().equals(autoSubject)&&
+                c.fields().get(1).equals("Resposta mais recente A")),
+                "both actual replies, latest waiting revision only");
+        success(run(ai,bi,a,b,false));
+        check(a.disk().peerProjection().stream().filter(c->c.subject().equals(autoSubject)).count()==1
+                &&b.disk().peerProjection().stream().filter(c->c.subject().equals(autoSubject)).count()==1,
+                "persistent outbox ACK and repeated exchange do not duplicate");
+
+        String deleteAutoPrompt="Pergunta com resposta removida?";
+        String deleteAutoSubject=SharedJournal.answerSubject("builtin","auto-delete-fixture",deleteAutoPrompt);
+        String deleteAutoSource="answer:auto-delete";
+        a.user(j->j.stageNewAnswer(deleteAutoSource,deleteAutoSubject,
+                List.of(deleteAutoPrompt,"Não deve sair","2026-12-30T14:02:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        success(run(ai,bi,a,b,false));
+        a.user(j->{var binding=j.lookupSource(Category.ANSWER,deleteAutoSource,deleteAutoSubject);
+            return j.retireSource(binding.id(),Category.ANSWER,deleteAutoSource,deleteAutoSubject,null);});
+        // B answers offline, based on the previously received offer. Consent
+        // exchange must retire this pending payload before any transfer.
+        b.user(j->j.stageNewAnswer("answer:auto-delete-peer",deleteAutoSubject,
+                List.of(deleteAutoPrompt,"Resposta offline B","2026-12-30T14:03:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        success(run(ai,bi,a,b,false));
+        check(a.disk().waitingAnswerCount()==0
+                &&a.disk().peerProjection().stream().noneMatch(c->c.subject().equals(deleteAutoSubject))
+                &&b.disk().pending().stream().noneMatch(c->c.subject().equals(deleteAutoSubject)),
+                "pending deletion and new peer answer cannot leak after consent exchange");
+
+        // Explicit manual exact reveal is allowed even if the other user did
+        // not take the auto-on-answer route. A distinct policy disable later
+        // must not revoke that explicit grant.
+        String explicitPrompt="Uma pergunta já autorizada?";
+        String explicitSubject=SharedJournal.answerSubject("builtin","auto-manual-fixture",explicitPrompt);
+        a.user(j->j.allowReveal(explicitSubject,true)); b.user(j->j.allowReveal(explicitSubject,true));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.stageNewAnswer("answer:auto-manual",explicitSubject,
+                List.of(explicitPrompt,"Permitida manualmente","2026-12-30T14:04:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        check(a.disk().pending().stream().anyMatch(c->c.subject().equals(explicitSubject)),
+                "pre-existing explicit exact mutual grant may promote immediately");
+        success(run(ai,bi,a,b,false));
+        String pausePrompt="Pergunta ainda privada?";
+        String pauseSubject=SharedJournal.answerSubject("builtin","auto-pause-fixture",pausePrompt);
+        String pauseSource="answer:auto-pause";
+        a.user(j->j.stageNewAnswer(pauseSource,pauseSubject,
+                List.of(pausePrompt,"Não compartilhar","2026-12-30T14:05:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),false));
+        check(a.disk().waitingAnswerCount()==0&&!a.disk().autoAnswerPolicy().allowed(),
+                "pause discards waiting but retains personal source outside journal");
+        check(a.disk().currentProof(Category.ANSWER,explicitSubject)!=null,
+                "pause automatic policy preserves explicit manual grant");
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),true));
+        rejects(()->a.user(j->j.stageNewAnswer(pauseSource,pauseSubject,
+                List.of(pausePrompt,"Não compartilhar","2026-12-30T14:05:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number())),
+                "paused old source never auto-created after re-enable");
+        success(run(ai,bi,a,b,false));
+        check(b.disk().peerProjection().stream().noneMatch(c->c.subject().equals(pauseSubject)),
+                "paused response never transferred");
+        String revokeAutoSubject=SharedJournal.answerSubject("builtin","auto-revoke-fixture",pausePrompt);
+        String revokeAutoSource="answer:auto-revoke";
+        a.user(j->j.stageNewAnswer(revokeAutoSource,revokeAutoSubject,
+                List.of(pausePrompt,"Privado","2026-12-30T14:06:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        b.user(j->j.allow(Category.ANSWER,false));
+        success(run(ai,bi,a,b,false));
+        check(a.disk().waitingAnswerCount()==0&&!a.disk().autoAnswerPolicy().allowed(),
+                "peer category revoke retires all waiting and automatic option");
+        b.user(j->j.allow(Category.ANSWER,true));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number(),true));
+        rejects(()->a.user(j->j.stageNewAnswer(revokeAutoSource,revokeAutoSubject,
+                List.of(pausePrompt,"Privado","2026-12-30T14:06:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number())),
+                "revoked history cannot reappear after both grants");
+        rejects(()->a.user(j->j.stageNewAnswer("answer:invalid-prompt",revokeAutoSubject,
+                List.of("Outro conteúdo","Privado","2026-12-30T14:06:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number())),
+                "answer waiting exact q2 prompt is enforced");
+
+        var oldPolicy=a.disk().autoAnswerPolicy();
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),
+                j.remoteConsent(Category.ANSWER).number(),false));
+        a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),
+                j.remoteConsent(Category.ANSWER).number(),true));
+        rejects(()->a.user(j->j.selectAutoAnswers(oldPolicy,j.localConsent(Category.ANSWER).number(),
+                j.remoteConsent(Category.ANSWER).number(),false)),"stale displayed auto selection refused");
+        rejects(()->a.user(j->j.selectAutoAnswers(j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number()-1,
+                j.remoteConsent(Category.ANSWER).number(),false)),"stale category grant cannot toggle automatic preference");
+        rejects(()->a.user(j->j.editWaitingAnswer("answer:old-history",revokeAutoSubject,
+                List.of(pausePrompt,"Histórico","2026-12-30T14:08:00Z"),j.autoAnswerPolicy(),
+                j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number())),
+                "historical update never creates waiting intent");
+        String waitingCustomId=java.util.UUID.randomUUID().toString();
+        String waitingCustomPrompt="Uma pergunta nova personalizada?";
+        String waitingCustomSubject=SharedJournal.answerSubject(aPin,"auto-custom-new",waitingCustomPrompt);
+        a.user(j->j.queue(waitingCustomId,Category.QUESTION,"",false,List.of("auto-custom-new",waitingCustomPrompt)));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.stageNewAnswer("answer:auto-custom-wait",waitingCustomSubject,
+                List.of(waitingCustomPrompt,"Privado até o outro responder","2026-12-30T14:09:00Z"),
+                j.autoAnswerPolicy(),j.localConsent(Category.ANSWER).number(),j.remoteConsent(Category.ANSWER).number()));
+        check(a.disk().waitingAnswerCount()==1,"confirmed custom exact question can wait");
+        rejects(()->SharedJournal.decode(a.disk().encode(),"141e388e-9ccf-43d6-8016-a9039c3c2787",aPin,bPin),
+                "waiting encrypted journal cannot restore under another epoch");
+        a.user(j->j.queue(waitingCustomId,Category.QUESTION,"",false,List.of("auto-custom-new","Edição nova?")));
+        success(run(ai,bi,a,b,false)); success(run(ai,bi,a,b,false));
+        check(a.disk().waitingAnswerCount()==0&&b.disk().peerProjection().stream().noneMatch(c->c.subject().equals(waitingCustomSubject)),
+                "custom edition change retires waiting exact answer before any transfer");
+
         a.activate();
         ByteArrayOutputStream bad=new ByteArrayOutputStream();
         new DataOutputStream(bad).writeInt(Integer.MAX_VALUE);

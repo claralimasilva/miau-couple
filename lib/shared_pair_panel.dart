@@ -177,6 +177,36 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       stillCurrent:()=>current));
   }
 
+  Future<void> chooseAll(SharedConnection displayed, bool allowed) async {
+    final scope=displayed.scope;
+    if (!current || busy || scope==null || !displayed.ready ||
+        displayed.grants.length!=SharedCategory.values.length) return;
+    final yes=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+      scrollable:true,
+      title:Text(allowed?'Compartilhar todas as categorias?':'Deixar tudo privado?'),
+      content:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+        Text(allowed
+          ?'Os dois precisam autorizar. Novos registros e alterações de itens já compartilhados entram na fila automaticamente. Nenhum histórico privado é enviado. Respostas ainda exigem autorização da versão exata da pergunta.'
+          :'As categorias serão revogadas neste aparelho. Registros pessoais continuam guardados; dados já recebidos pelo seu par não podem ser recolhidos.'),
+        if(allowed) ...[
+          const SizedBox(height:10),
+          for(final category in SharedCategory.values)
+            Padding(padding:const EdgeInsets.only(top:3),child:Text('• ${sharedCategoryLabels[category]}')),
+        ],
+      ]),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(context,true),
+          child:Text(allowed?'Autorizar todas':'Deixar privado')),
+      ],
+    ));
+    if(yes!=true||!current||state?.scope?.same(scope)!=true)return;
+    // Use every revision actually shown at confirmation. Native CAS refuses
+    // the entire selection if even one local/peer grant changed meanwhile.
+    final selected={for(final category in SharedCategory.values)category:allowed};
+    await run(()=>widget.link.allow(displayed,selected,stillCurrent:()=>current));
+  }
+
   Future<void> forget(SharedConnection displayed) async {
     final scope = displayed.scope;
     if (!current || busy || scope == null) return;
@@ -215,6 +245,11 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       Text('O que compartilhar',style:Theme.of(context).textTheme.titleLarge),
       const SizedBox(height:6),
       const Text('Cada pessoa autoriza aqui. Depois que os dois autorizarem, novos registros e alterações de itens já compartilhados entram automaticamente na fila cifrada. O histórico privado não é enviado. Desative uma categoria para pausar.'),
+      if(displayed.grants.values.any((g)=>!g.localAllowed))
+        FilledButton.tonalIcon(onPressed:busy?null:()=>chooseAll(displayed,true),
+          icon:const Icon(Icons.checklist),label:const Text('Compartilhar todas')),
+      if(displayed.grants.values.any((g)=>g.localAllowed))
+        TextButton(onPressed:busy?null:()=>chooseAll(displayed,false),child:const Text('Deixar tudo privado')),
       for (final category in SharedCategory.values)
         if (displayed.grants[category] case final SharedGrant grant)
           SwitchListTile(

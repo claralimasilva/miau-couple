@@ -36,6 +36,8 @@ final class SharedJournal {
     private static final int RECONNECT_MAGIC=0x4d435231; // MCR1 encrypted local endpoint
     private static final int RETIRED_CUSTOM_MAGIC=0x4d435131; // MCQ1 exact retired question editions
     private static final int MAX_RETIRED_CUSTOM=4096;
+    private static final int WAITING_ANSWER_MAGIC=0x4d435731; // MCW1 encrypted local reply intents
+    private static final int MAX_WAITING_ANSWERS=256;
     static final int MAX_AUTO_RECEIPTS = 4096;
     private static final int MAX_CYCLE_USED = 4096;
 
@@ -150,6 +152,10 @@ final class SharedJournal {
     // Retain the peer-authored version separately from local retirement.
     // A retired exact q2 never authorizes an answer again in this epoch.
     private final TreeSet<String> retiredCustom = new TreeSet<>();
+    // Local explicit opt-in and answer intents never enter the wire codec.
+    private Version autoAnswerPolicy=Version.OFF;
+    private final TreeSet<String> autoOwnedReveals=new TreeSet<>();
+    private final TreeMap<String,WaitingAnswer> waitingAnswers=new TreeMap<>();
     private final TreeMap<String, Slot> sent = new TreeMap<>();
     private final TreeMap<String, Slot> received = new TreeMap<>();
 
@@ -196,6 +202,9 @@ final class SharedJournal {
         localReveals.putAll(other.localReveals);
         remoteReveals.putAll(other.remoteReveals);
         retiredCustom.addAll(other.retiredCustom);
+        autoAnswerPolicy=other.autoAnswerPolicy;
+        autoOwnedReveals.addAll(other.autoOwnedReveals);
+        waitingAnswers.putAll(other.waitingAnswers);
         sent.putAll(other.sent);
         received.putAll(other.received);
         sourceBindings.putAll(other.sourceBindings);
@@ -305,10 +314,15 @@ final class SharedJournal {
         if (!mutuallyAllowed(Category.ANSWER)) throw invalid("Answers not shared");
         Version was = localReveal(question);
         Version next = was.change(value);
-        if (was.equals(next)) return this;
+        if (was.equals(next) && !autoOwnedReveals.contains(question) &&
+                (value || !hasWaitingSubject(question))) return this;
         SharedJournal result = new SharedJournal(this);
-        result.localReveals.put(question, next);
-        result.retireSubject(question);
+        result.autoOwnedReveals.remove(question); // explicit manual authority, not automatic
+        if (!value) result.cancelWaitingSubject(question);
+        if (!was.equals(next)) {
+            result.localReveals.put(question, next);
+            result.retireSubject(question);
+        }
         return result.checked();
     }
 
@@ -330,7 +344,11 @@ final class SharedJournal {
         SharedJournal result = new SharedJournal(this);
         result.remoteReveals.put(message.question(), message.value());
         result.retireSubject(message.question());
-        return result.checked();
+        if (!message.value().allowed()) {
+            result.cancelWaitingSubject(message.question());
+            result.revokeUnusedAutomaticReveal(message.question());
+        }
+        return result.promoteWaiting(message.question()).checked();
     }
 
     private static boolean advances(Version previous, Version next) {
@@ -360,6 +378,9 @@ final class SharedJournal {
         if (category == Category.ANSWER) {
             localReveals.clear();
             remoteReveals.clear();
+            retireAllWaiting();
+            autoOwnedReveals.clear();
+            autoAnswerPolicy=autoAnswerPolicy.change(false);
         }
         if(category==Category.QUESTION) {
             // Retire custom answer content and permissions while keeping
@@ -380,6 +401,8 @@ final class SharedJournal {
     private void retireCustomSubject(String q) {
         if (answerRef(q).scope().equals("builtin")) throw invalid("Not a custom edition");
         retiredCustom.add(q);
+        cancelWaitingSubject(q);
+        autoOwnedReveals.remove(q);
         retireSubject(q);
         if (localReveals.containsKey(q)) localReveals.put(q, localReveal(q).change(false));
     }
@@ -501,6 +524,10 @@ final class SharedJournal {
             next=queue(id,category,subject,true,List.of());
         } else next=new SharedJournal(this);
         next.sourceBindings.put(id,b.retire());
+        WaitingAnswer waiting=next.waitingAnswers.remove(source);
+        if (waiting!=null && (!waiting.id().equals(id)||!waiting.subject().equals(subject)))
+            throw invalid("Waiting answer binding changed");
+        if(category==Category.ANSWER)next.revokeUnusedAutomaticReveal(subject);
         return next.checked();
     }
 
@@ -517,6 +544,158 @@ final class SharedJournal {
     SharedJournal pauseReconnect(boolean paused) {
         if(reconnectPaused==paused)return this;
         SharedJournal next=new SharedJournal(this);next.reconnectPaused=paused;return next.checked();
+    }
+
+    /** Local durable opt-in: category consent is separate. A new answer
+     * explicitly saved after this opt-in can signal its exact q2 reveal,
+     * but its text stays in the encrypted journal until the peer also grants
+     * this exact question (by saving a new answer or manual confirmation). */
+    Version autoAnswerPolicy() { return autoAnswerPolicy; }
+    int waitingAnswerCount() { return waitingAnswers.size(); }
+
+    SharedJournal selectAutoAnswers(Version expected,long ownConsent,long peerConsent,boolean enabled) {
+        if (!autoAnswerPolicy.equals(expected) ||
+                localConsent(Category.ANSWER).number()!=ownConsent ||
+                remoteConsent(Category.ANSWER).number()!=peerConsent)
+            throw invalid("Automatic answer selection changed");
+        if (enabled && !mutuallyAllowed(Category.ANSWER)) throw invalid("Both must authorize answers");
+        Version next=autoAnswerPolicy.change(enabled);
+        if (next.equals(autoAnswerPolicy)) return this;
+        SharedJournal result=new SharedJournal(this);
+        result.autoAnswerPolicy=next;
+        if (!enabled) {
+            result.retireAllWaiting();
+            for (String q : new ArrayList<>(result.autoOwnedReveals)) {
+                result.localReveals.put(q,result.localReveal(q).change(false));
+                result.retireSubject(q);
+            }
+            result.autoOwnedReveals.clear();
+        }
+        return result.checked();
+    }
+
+    record WaitingAnswer(String id,String source,String subject,List<String> fields,
+                         long policy,long ownConsent,long peerConsent,long reveal) {
+        WaitingAnswer {
+            uuid(id);
+            if (!source.matches("answer:[A-Za-z0-9._:-]{1,153}")) throw invalid("Waiting answer source");
+            fields=immutable(fields); validatePayload(Category.ANSWER,subject,false,fields);
+            if(policy<=0||ownConsent<=0||peerConsent<=0||reveal<=0)
+                throw invalid("Waiting answer fence");
+        }
+    }
+
+    /** Must only be called from a proven newly-created local answer diff
+     * committed with the existing encrypted personal write-ahead snapshot.
+     * No UI/channel or import caller should submit existing history here.
+     * Until wired into that atomic adapter this remains an inactive core. */
+    SharedJournal stageNewAnswer(String source,String subject,List<String> fields,
+                                 Version expectedPolicy,long ownConsent,long peerConsent) {
+        requireAnswerScope(subject); requireCurrentCustom(subject,false);
+        validatePayload(Category.ANSWER,subject,false,fields);
+        if(!autoAnswerPolicy.allowed()||!autoAnswerPolicy.equals(expectedPolicy)||
+                !mutuallyAllowed(Category.ANSWER)||
+                localConsent(Category.ANSWER).number()!=ownConsent||
+                remoteConsent(Category.ANSWER).number()!=peerConsent)
+            throw invalid("Automatic answer consent changed");
+        WaitingAnswer previous=waitingAnswers.get(source);
+        if(previous!=null) {
+            if(!previous.subject().equals(subject)||!previous.fields().equals(fields)||
+                    previous.policy()!=expectedPolicy.number()||previous.ownConsent()!=ownConsent||
+                    previous.peerConsent()!=peerConsent)throw invalid("Conflicting new answer intent");
+            return this;
+        }
+        SourceBinding existing=sourceBinding(Category.ANSWER,source);
+        if ((existing!=null&&sent.containsKey(existing.id())) ||
+                sourceBindings.values().stream().anyMatch(b->b.category()==Category.ANSWER&&
+                        b.source().equals(source)&&b.retired()))
+            throw invalid("Answer is not new");
+        if(waitingAnswers.size()>=MAX_WAITING_ANSWERS)throw invalid("Waiting answer limit");
+        Reservation reserved=reserveSource(Category.ANSWER,source,subject);
+        SharedJournal result=new SharedJournal(reserved.next());
+        Version reveal=result.localReveal(subject);
+        if(!reveal.allowed()) {
+            reveal=reveal.change(true);
+            result.localReveals.put(subject,reveal);
+            result.autoOwnedReveals.add(subject);
+            result.retireSubject(subject);
+        }
+        result.waitingAnswers.put(source,new WaitingAnswer(reserved.binding().id(),source,subject,
+                fields,expectedPolicy.number(),ownConsent,peerConsent,reveal.number()));
+        return result.promoteWaiting(subject).checked();
+    }
+
+    /** Exact same waiting source only; never creates an intent for history. */
+    SharedJournal editWaitingAnswer(String source,String subject,List<String> fields,
+                                    Version expectedPolicy,long ownConsent,long peerConsent) {
+        WaitingAnswer old=waitingAnswers.get(source);
+        if(old==null||!old.subject().equals(subject)||!autoAnswerPolicy.equals(expectedPolicy)||
+                old.policy()!=expectedPolicy.number()||old.ownConsent()!=ownConsent||
+                old.peerConsent()!=peerConsent||!waitingCurrent(old))
+            throw invalid("Waiting answer changed");
+        WaitingAnswer next=new WaitingAnswer(old.id(),source,subject,fields,
+                old.policy(),ownConsent,peerConsent,old.reveal());
+        if(next.equals(old))return this;
+        SharedJournal result=new SharedJournal(this);result.waitingAnswers.put(source,next);
+        return result.promoteWaiting(subject).checked();
+    }
+
+    private boolean waitingCurrent(WaitingAnswer w) {
+        SourceBinding b=sourceBinding(Category.ANSWER,w.source());
+        if(b==null||!b.id().equals(w.id())||!b.subject().equals(w.subject())||
+                sent.containsKey(w.id())||!autoAnswerPolicy.allowed()||
+                autoAnswerPolicy.number()!=w.policy()||!mutuallyAllowed(Category.ANSWER)||
+                localConsent(Category.ANSWER).number()!=w.ownConsent()||
+                remoteConsent(Category.ANSWER).number()!=w.peerConsent()||
+                !localReveal(w.subject()).allowed()||localReveal(w.subject()).number()!=w.reveal())
+            return false;
+        try {requireCurrentCustom(w.subject(),false);return true;}
+        catch(IllegalArgumentException invalid){return false;}
+    }
+
+    private boolean hasWaitingSubject(String q) {
+        return waitingAnswers.values().stream().anyMatch(w->w.subject().equals(q));
+    }
+    private void retireWaiting(WaitingAnswer w) {
+        SourceBinding binding=sourceBindings.get(w.id());
+        if(binding==null||binding.retired()||binding.category()!=Category.ANSWER||
+                !binding.source().equals(w.source())||!binding.subject().equals(w.subject()))
+            throw invalid("Waiting answer identity changed");
+        sourceBindings.put(binding.id(),binding.retire());
+        waitingAnswers.remove(w.source());
+    }
+    private void cancelWaitingSubject(String q) {
+        for(WaitingAnswer w:new ArrayList<>(waitingAnswers.values()))
+            if(w.subject().equals(q))retireWaiting(w);
+    }
+    private void retireAllWaiting() {
+        for(WaitingAnswer w:new ArrayList<>(waitingAnswers.values()))retireWaiting(w);
+    }
+    private void revokeUnusedAutomaticReveal(String q) {
+        if(!autoOwnedReveals.contains(q)||hasWaitingSubject(q))return;
+        boolean published=sent.values().stream().anyMatch(slot->slot.change()!=null&&
+                slot.category()==Category.ANSWER&&slot.subject().equals(q)&&
+                !slot.change().deleted()&&isCurrent(slot.change()));
+        if(!published) {
+            autoOwnedReveals.remove(q);
+            localReveals.put(q,localReveal(q).change(false));
+            retireSubject(q);
+        }
+    }
+    private SharedJournal promoteWaiting(String q) {
+        if(!hasWaitingSubject(q)||!remoteReveal(q).allowed())return this;
+        SharedJournal next=this;
+        for(WaitingAnswer w:new ArrayList<>(waitingAnswers.values())) {
+            if(!w.subject().equals(q))continue;
+            if(!next.waitingCurrent(w))throw invalid("Waiting answer authorization changed");
+            Fence grant=next.fence(Category.ANSWER,q);
+            // Remove the local-only intent before creating the ordinary
+            // authenticated outbox slot, in the same candidate journal.
+            SharedJournal candidate=new SharedJournal(next);
+            candidate.waitingAnswers.remove(w.source());
+            next=candidate.shareSource(w.id(),Category.ANSWER,w.source(),q,w.fields(),grant);
+        }
+        return next;
     }
 
     enum AutoKind { CREATE, UPDATE, DELETE }
@@ -1120,7 +1299,8 @@ final class SharedJournal {
     byte[] encode() {
         if (sent.size() + received.size() > MAX_RECORDS
                 || localReveals.size() > MAX_REVEALS || remoteReveals.size() > MAX_REVEALS
-                || retiredCustom.size() > MAX_RETIRED_CUSTOM)
+                || retiredCustom.size() > MAX_RETIRED_CUSTOM
+                || waitingAnswers.size()>MAX_WAITING_ANSWERS || autoOwnedReveals.size()>MAX_REVEALS)
             throw invalid("Journal record limit");
         try {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -1132,7 +1312,8 @@ final class SharedJournal {
             }
             writeReveals(out, localReveals); writeReveals(out, remoteReveals);
             writeSlots(out,b,sent); writeSlots(out,b,received);
-            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty() || !reconnectHost.isEmpty() || reconnectPaused || !retiredCustom.isEmpty()) writeLocal(out);
+            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty() || !reconnectHost.isEmpty() || reconnectPaused || !retiredCustom.isEmpty()
+                    || autoAnswerPolicy.number()>0 || !waitingAnswers.isEmpty() || !autoOwnedReveals.isEmpty()) writeLocal(out);
             out.flush();
             if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
             return b.toByteArray();
@@ -1187,6 +1368,14 @@ final class SharedJournal {
             for (String q : result.retiredCustom) {
                 if (result.localReveal(q).allowed()) throw new IOException("Retired local reveal");
             }
+            if (result.autoAnswerPolicy.allowed() && !result.mutuallyAllowed(Category.ANSWER))
+                throw new IOException("Automatic answer policy without category consent");
+            for (String q : result.autoOwnedReveals)
+                if(!result.autoAnswerPolicy.allowed()||!result.localReveal(q).allowed()||result.retiredCustom.contains(q))
+                    throw new IOException("Invalid automatically owned reveal");
+            for (WaitingAnswer w : result.waitingAnswers.values())
+                if(!result.waitingCurrent(w)||result.remoteReveal(w.subject()).allowed())
+                    throw new IOException("Invalid waiting answer fence");
             for(Slot slot:result.sent.values())if(slot.change()!=null&&!result.isCurrent(slot.change()))throw new IOException("Outgoing record fence");
             for(Slot slot:result.received.values())if(slot.change()!=null&&!result.isCurrent(slot.change()))throw new IOException("Incoming record fence");
             if (in.read()!=-1) throw new IOException("Trailing journal");
@@ -1219,6 +1408,17 @@ final class SharedJournal {
         if (!retiredCustom.isEmpty()) {
             out.writeInt(RETIRED_CUSTOM_MAGIC); out.writeInt(retiredCustom.size());
             for (String q : retiredCustom) writeString(out, q);
+        }
+        if (autoAnswerPolicy.number()>0 || !waitingAnswers.isEmpty() || !autoOwnedReveals.isEmpty()) {
+            out.writeInt(WAITING_ANSWER_MAGIC); writeVersion(out,autoAnswerPolicy);
+            out.writeInt(autoOwnedReveals.size());
+            for(String q:autoOwnedReveals)writeString(out,q);
+            out.writeInt(waitingAnswers.size());
+            for(WaitingAnswer w:waitingAnswers.values()) {
+                writeString(out,w.id());writeString(out,w.source());writeString(out,w.subject());
+                for(String field:w.fields())writeString(out,field);
+                out.writeLong(w.policy());out.writeLong(w.ownConsent());out.writeLong(w.peerConsent());out.writeLong(w.reveal());
+            }
         }
     }
 
@@ -1288,6 +1488,25 @@ final class SharedJournal {
                     String q=readString(in); requireAnswerScope(q);
                     if(answerRef(q).scope().equals("builtin")||!retiredCustom.add(q))
                         throw new IOException("Invalid retired custom edition");
+                }
+                nextMarker=in.available()>0;
+                if(nextMarker)marker=in.readInt();
+            }
+            if(nextMarker&&marker==WAITING_ANSWER_MAGIC) {
+                autoAnswerPolicy=readVersion(in);
+                if(autoAnswerPolicy.number()==0)throw new IOException("Empty automatic answer policy");
+                n=in.readInt();if(n<0||n>MAX_REVEALS)throw new IOException("Automatic reveal count");
+                for(int i=0;i<n;i++) {
+                    String q=readString(in);requireAnswerScope(q);
+                    if(!autoOwnedReveals.add(q))throw new IOException("Duplicate automatic reveal");
+                }
+                n=in.readInt();if(n<0||n>MAX_WAITING_ANSWERS)throw new IOException("Waiting answer count");
+                for(int i=0;i<n;i++) {
+                    WaitingAnswer w=new WaitingAnswer(readString(in),readString(in),readString(in),
+                            List.of(readString(in),readString(in),readString(in)),
+                            in.readLong(),in.readLong(),in.readLong(),in.readLong());
+                    requireAnswerScope(w.subject());
+                    if(waitingAnswers.put(w.source(),w)!=null)throw new IOException("Duplicate waiting answer");
                 }
                 nextMarker=false;
             }

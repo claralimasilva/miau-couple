@@ -621,3 +621,43 @@ Java nativo byte-exact do candidato anterior (934 verificações PASS);
 não houve rodada extra de Java/CI. Gate OFF; diário entre fusos/modos/pools
 divergentes continua bloqueando atribuição incompatível em vez de inventar
 ou rerrolar, ainda precisa desenho/QA dos dois aparelhos.
+
+
+## Etapa candidata: consentimento em lote e espera local de resposta
+
+A tela de consentimento permite Autorizar todas ou Deixar tudo privado
+num único resumo explícito. Cada lado ainda escolhe, por padrão OFF.
+A operação envia só o mapa das categorias e revisões exatas exibidas,
+num CAS nativo único; nenhuma categoria se ativa silenciosamente ou
+envia histórico. Os controles individuais permanecem. Respostas mantêm
+na interface a orientação atual de autorização por pergunta, pois o
+novo core abaixo ainda não está ligado ao save atômico e à preferência
+visível.
+
+Core local inativo: política de revelação automática separada, com
+revisão CAS da própria escolha e das duas revisões ANSWER. O método de
+nova resposta exige a prova de diff de criação real do futuro adaptador
+atômico (não recebe histórico, importação nem rascunho). Reserva ID local
+estável, q2 exato e campos tipados; guarda no MCW1 do mesmo journal
+cifrado a intenção limitada a 256, com época implícita no journal, política,
+consentimentos e revisão de reveal. O texto não está no outbox nem
+no codec de rede até que o reveal exato do par também seja autorizado.
+Salvar o outro lado com a mesma política ou um grant manual já confirmado
+pode ativar a espera; a promoção cria o slot/outbox e remove a intenção
+no mesmo candidato durável. Edição da espera não cria histórico; remoção,
+revogação, troca de edição, pausa e alteração de categoria aposentam a
+intenção e sua reserva, sem ressuscitar o item. Revelações automáticas
+locais têm propriedade separada das manuais para que pausar a preferência
+não revogue uma autorização manual independente.
+
+IMPORTANTE: isto ainda não é o fluxo automático completo. Não há rota
+MethodChannel para essa preferência e a criação/edição da intenção ainda
+precisa usar uma extensão explícita do AutoSnapshot/AutoBatch com prova
+de novo diff e recibo idempotente. O usuário deve ver a escolha
+'Revelar novas respostas quando os dois responderem' só quando essa
+integração e o cancelamento atômico estiverem completos. Nenhuma mudança
+de gate/build/produção. Fixtures novas de TLS real foram preparadas para
+um lado, ambos, restart cifrado, editar, apagar antes da outra resposta,
+pausar, revogar categoria, CAS antigo e retirar edição custom. Ambiente
+ficou offline; resultados dependem de recuperação do executor, não se
+declara QA desta etapa antes da rodada real.
