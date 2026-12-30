@@ -29,6 +29,7 @@ jobs:
           mkdir -p qa-evidence
           git rev-parse HEAD > qa-evidence/source-commit.txt
           python3 scripts/shared-test-build-policy.py --self-test
+          python3 scripts/test-shared-test-source-evidence.py
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -43,8 +44,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git diff --quiet
-          git diff --cached --quiet
+          python3 scripts/shared-test-source-evidence.py --pre-format qa-evidence
           # The same pinned formatter used by normal CI runs exactly once.
           # Capture the resulting source tree even if formatting reports a
           # parse error; no ref is updated and no APK is built on failure.
