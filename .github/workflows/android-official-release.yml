@@ -196,6 +196,7 @@ jobs:
       COUPLE_VERSION_CODE: ${{ needs.build.outputs.code }}
       COUPLE_TAG: ${{ needs.build.outputs.tag }}
       EXPECTED_UNSIGNED_SHA: ${{ needs.build.outputs.unsigned_sha }}
+      EXPECTED_UNSIGNED_ARTIFACT_ID: ${{ needs.build.outputs.unsigned_artifact }}
     steps:
       - name: Recheck main and approved certificate
         shell: bash
@@ -208,9 +209,11 @@ jobs:
           [[ "${CONFIGURED_CERT_SHA256,,}" == "$EXPECTED_CERT_SHA256" ]]
           [[ "$COUPLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$COUPLE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           [[ "$COUPLE_TAG" == "miau-couple-v$COUPLE_VERSION" && "$EXPECTED_UNSIGNED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_UNSIGNED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.unsigned_artifact }}
+          merge-multiple: true
           path: unsigned
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -243,7 +246,7 @@ jobs:
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          [[ "$(find unsigned -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" == $'SHA256SUMS\napp.apk' ]]
+          [[ "$(find unsigned -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" == $'SHA256SUMS\napp.apk' ]]
           test -f unsigned/app.apk
           test ! -L unsigned/app.apk
           [[ "$(sha256sum unsigned/app.apk | cut -d ' ' -f 1)" == "$EXPECTED_UNSIGNED_SHA" ]]
@@ -353,10 +356,17 @@ jobs:
       COUPLE_VERSION_CODE: ${{ needs.build.outputs.code }}
       COUPLE_TAG: ${{ needs.build.outputs.tag }}
       EXPECTED_SIGNED_SHA: ${{ needs.sign.outputs.signed_sha }}
+      EXPECTED_SIGNED_ARTIFACT_ID: ${{ needs.sign.outputs.signed_artifact }}
     steps:
+      - name: Require one exact signed artifact identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SIGNED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.sign.outputs.signed_artifact }}
+          merge-multiple: true
           path: official
       - name: Require preinstalled Android verification tools
         shell: bash
@@ -379,7 +389,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           name="Miau-Couple-$COUPLE_VERSION.apk"
           apk="official/$name"
-          [[ "$(find official -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" == "$name"$'\nSHA256SUMS' ]]
+          [[ "$(find official -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" == "$name"$'\nSHA256SUMS' ]]
           test -f "$apk"
           test ! -L "$apk"
           [[ "$(sha256sum "$apk" | cut -d ' ' -f 1)" == "$EXPECTED_SIGNED_SHA" ]]
@@ -446,8 +456,9 @@ jobs:
           import pathlib
 
           data = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "couple-draft.json").read_text())
-          if (not data["draft"] or data["prerelease"] or data["tag_name"] != os.environ["COUPLE_TAG"]
-                  or data["target_commitish"] != os.environ["GITHUB_SHA"]):
+          # target_commitish is not authoritative for an already-created tag.
+          # The exact remote tag ref is verified before and after publication.
+          if not data["draft"] or data["prerelease"] or data["tag_name"] != os.environ["COUPLE_TAG"]:
               raise SystemExit("Unexpected draft release state")
           files = sorted(pathlib.Path("official").iterdir())
           assets = {a["name"]: a for a in data["assets"]}
