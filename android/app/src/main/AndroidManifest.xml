@@ -15,6 +15,9 @@
         android:dataExtractionRules="@xml/no_data_extraction"
         android:usesCleartextTraffic="false">
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" tools:node="remove" />
+        <!-- Remove the externally driven AndroidX profiling/benchmark receiver.
+             Its separate startup initializer still installs baseline profiles. -->
+        <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
