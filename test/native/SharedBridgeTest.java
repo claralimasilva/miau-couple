@@ -45,12 +45,20 @@ final class SharedBridgeTest {
         public void allowSharedAnswer(String epoch,String remote,String author,String id,String prompt,boolean enabled) throws Exception {
             bound(epoch,remote);own=own.allowReveal(SharedJournal.answerSubject(author,id,prompt),enabled);mutations++;
         }
-        public void queueShared(String epoch,String remote,String id,SharedJournal.Category c,String subject,boolean deleted,List<String> fields) throws Exception {
-            bound(epoch,remote);own=own.queue(id,c,subject,deleted,fields);mutations++;
+        public SharedJournal.SourceBinding reserveSharedSource(String epoch,String remote,SharedJournal.Category c,String source,String subject) throws Exception {
+            bound(epoch,remote);
+            var r=own.reserveSource(c,source,subject,()->source.equals("local-2")?ID2:ID);
+            own=r.next();mutations++;return r.binding();
         }
-        public void queueSharedAnswer(String epoch,String remote,String id,String author,String stable,String prompt,String response,String when,boolean deleted) throws Exception {
-            bound(epoch,remote);own=own.queue(id,SharedJournal.Category.ANSWER,SharedJournal.answerSubject(author,stable,prompt),
-                    deleted,deleted?List.of():List.of(prompt,response,when));mutations++;
+        public void shareSharedSource(String epoch,String remote,String id,SharedJournal.Category c,String source,String subject,boolean deleted,List<String> fields,SharedJournal.Fence expected) throws Exception {
+            bound(epoch,remote);
+            own=deleted?own.retireSource(id,c,source,subject,expected):own.shareSource(id,c,source,subject,fields,expected);
+            mutations++;
+        }
+        public SharedJournal.DailyAssignment assignSharedDaily(String epoch,String remote,String day,List<String> eligible,String digest) throws Exception {
+            bound(epoch,remote);
+            var r=own.assignDaily(day,eligible,digest,n->n-1);
+            own=r.next();mutations++;return r.assignment();
         }
         void syncControls() {
             for(var c:own.consentFrames()) peer=peer.accept(c);
@@ -81,23 +89,26 @@ final class SharedBridgeTest {
         check(map(SharedBridge.dispatch(false,"capabilities",null,f)).equals(Map.of("version",2,"enabled",false,"resources",List.of())),
                 "disabled capability exact and no private state");
         for(String operation:List.of("connection","invite","connect","confirm","cancel","forget","allow","allowAnswer",
-                "queueRecord","queueAnswer","dailyPool","queueDaily","records"))
+                "reserveRecord","reserveAnswer","recordProof","answerProof","queueRecord","queueAnswer","dailyPool","assignDaily","records"))
             reject(()->SharedBridge.dispatch(false,operation,null,f),"disabled "+operation);
         check(f.calls==0&&f.mutations==0,"disabled gate untouched session");
     }
     static void recordsAndScope() throws Exception {
         Fixture f=new Fixture(); f.mutually(SharedJournal.Category.MEMORY);
-        call(f,"queueRecord",args("id",ID,"category","MEMORY","deleted",false,"payload",
+        var binding=map(call(f,"reserveRecord",args("source","local-1","category","MEMORY")));
+        check(binding.get("id").equals(ID)&&f.own.pending().isEmpty(),"reservation does not send");
+        Object memoryProof=call(f,"recordProof",args("category","MEMORY"));
+        call(f,"queueRecord",args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",false,"payload",
                 Map.of("title","Meu item","note","Texto sintético","day","2026-12-30","done",false,"listCategory","general")));
         check(f.own.pending().size()==1,"single explicit owned item");
         int previous=f.mutations;
-        reject(()->call(f,"queueRecord",args("id",ID,"category","MEMORY","deleted",false,"payload",
+        reject(()->call(f,"queueRecord",args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",false,"payload",
                 Map.of("title","x","note","y","day","","done",false,"listCategory","general","vault","snapshot"))),
                 "extra private payload field");
-        var stale=args("id",ID,"category","MEMORY","deleted",true,"payload",Map.of());
+        var stale=args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",true,"payload",Map.of());
         stale.put("peer","f".repeat(64));
         reject(()->call(f,"queueRecord",stale),"wrong scope");
-        reject(()->call(f,"queueRecord",args("id",ID,"category","MEMORY","deleted",true,"payload",Map.of("note","private"))),
+        reject(()->call(f,"queueRecord",args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",true,"payload",Map.of("note","private"))),
                 "deletion never sends original text");
         check(f.mutations==previous,"failed schema/scope untouched");
         f.provide(ID2,SharedJournal.Category.MEMORY,List.of("Par A","one","2026-12-30","0","general"));
@@ -114,32 +125,41 @@ final class SharedBridgeTest {
         call(f,"allow",args("selection",Map.of("MEMORY",false)));
         var empty=map(call(f,"records",args("category","MEMORY","offset",0,"limit",32,"token","")));
         check(records(empty).isEmpty(),"revoked projection immediately hidden");
+        f.mutually(SharedJournal.Category.MEMORY);
+        reject(()->call(f,"queueRecord",args("source","local-1","id",ID,"category","MEMORY","proof",memoryProof,"deleted",false,
+                "payload",Map.of("title","x","note","","day","","done",false,"listCategory","general"))),"stale displayed consent proof");
+        check(f.own.pending().isEmpty(),"stale proof no enqueue");
         reject(()->call(f,"records",args("category","MEMORY","offset",0,"limit",100,"token","")),"page bound");
         var status=map(call(f,"connection",null));
         check(!status.toString().contains("Texto sintético")&&!status.toString().contains("Par A"),"status no payload");
         var forget=args();forget.put("epoch","341e388e-9ccf-43d6-8016-a9039c3c2787");
         reject(()->call(f,"forget",forget),"stale forget");
         f.mutually(SharedJournal.Category.NAME);
-        reject(()->call(f,"queueRecord",args("id",ID2,"category","NAME","deleted",false,
+        call(f,"reserveRecord",args("source","local-2","category","NAME"));
+        Object nameProof=call(f,"recordProof",args("category","NAME"));
+        reject(()->call(f,"queueRecord",args("source","local-2","id",ID2,"category","NAME","proof",nameProof,"deleted",false,
                 "payload",Map.of("displayName","Clara","orientation","private"))),"private profile not accepted");
-        call(f,"queueRecord",args("id",ID2,"category","NAME","deleted",false,"payload",Map.of("displayName","Pessoa")));
+        call(f,"queueRecord",args("source","local-2","id",ID2,"category","NAME","proof",nameProof,"deleted",false,"payload",Map.of("displayName","Pessoa")));
         check(f.own.pending().stream().anyMatch(r->r.category()==SharedJournal.Category.NAME&&r.fields().equals(List.of("Pessoa"))),
                 "only display name");
     }
     static void answersAndDaily() throws Exception {
         Fixture f=new Fixture(); f.mutually(SharedJournal.Category.ANSWER);
         String prompt="Pergunta sintética?";
+        call(f,"reserveAnswer",args("source","answer-1","authorScope","builtin","questionId","q1","prompt",prompt));
         call(f,"allowAnswer",args("authorScope","builtin","questionId","q1","prompt",prompt,"enabled",true));
-        reject(()->call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt",prompt,
+        reject(()->call(f,"answerProof",args("authorScope","builtin","questionId","q1","prompt",prompt)),"proof requires mutual reveal");
+        reject(()->call(f,"queueAnswer",args("source","answer-1","id",ID,"proof",Map.of("localConsent",1,"peerConsent",1,"localReveal",1,"peerReveal",1),"authorScope","builtin","questionId","q1","prompt",prompt,
                 "response","um texto","when","2026-12-30T01:01:00Z","deleted",false)),"no mutual reveal");
         f.peer=f.peer.allowReveal(SharedJournal.answerSubject("builtin","q1",prompt),true); f.syncControls();
-        reject(()->call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt","Pergunta editada?",
+        Object answerProof=call(f,"answerProof",args("authorScope","builtin","questionId","q1","prompt",prompt));
+        reject(()->call(f,"queueAnswer",args("source","answer-1","id",ID,"proof",answerProof,"authorScope","builtin","questionId","q1","prompt","Pergunta editada?",
                 "response","um texto","when","2026-12-30T01:01:00Z","deleted",false)),"exact displayed revision");
-        call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt",prompt,
+        call(f,"queueAnswer",args("source","answer-1","id",ID,"proof",answerProof,"authorScope","builtin","questionId","q1","prompt",prompt,
                 "response","um texto","when","2026-12-30T01:01:00Z","deleted",false));
         check(f.own.pending().get(0).subject().equals(SharedJournal.answerSubject("builtin","q1",prompt)),
                 "native independently derives reveal digest");
-        call(f,"queueAnswer",args("id",ID,"authorScope","builtin","questionId","q1","prompt",prompt,
+        call(f,"queueAnswer",args("source","answer-1","id",ID,"proof",answerProof,"authorScope","builtin","questionId","q1","prompt",prompt,
                 "response","","when","","deleted",true));
         check(f.own.pending().get(0).deleted(),"explicit answer tombstone");
 
@@ -155,16 +175,17 @@ final class SharedBridgeTest {
         reject(()->call(f,"dailyPool",args("pool",List.of(q1,q1))),"duplicate ID");
         reject(()->call(f,"dailyPool",args("pool",List.of(Map.of("authorScope","f".repeat(64),"questionId","id",
                 "prompt","unpaired custom")))),"unpaired custom author");
-        reject(()->call(f,"queueDaily",args("day","2026-12-30","questionId","builtin:q1","poolDigest",edited.get("digest"),
+        reject(()->call(f,"assignDaily",args("day","2026-12-30","poolDigest",edited.get("digest"),
                 "pool",List.of(q1,q2))),"wrong catalog digest");
-        reject(()->call(f,"queueDaily",args("day","2026-12-30","questionId","builtin:missing","poolDigest",p.get("digest"),
-                "pool",List.of(q1,q2))),"unknown daily question");
-        call(f,"queueDaily",args("day","2026-12-30","questionId","builtin:q1","poolDigest",p.get("digest"),
-                "pool",List.of(q2,q1)));
+        reject(()->call(f,"assignDaily",args("day","2026-12-30","questionId","builtin:missing","poolDigest",p.get("digest"),
+                "pool",List.of(q1,q2))),"caller cannot pick an arbitrary ID");
+        var daily=map(call(f,"assignDaily",args("day","2026-12-30","poolDigest",p.get("digest"),
+                "pool",List.of(q2,q1))));
         check(f.own.pending().stream().anyMatch(r->r.category()==SharedJournal.Category.DAILY
                 &&r.fields().get(0).equals("builtin:q1")&&r.fields().get(1).equals(p.get("digest"))),"one authoritative daily assignment");
-        reject(()->call(f,"queueDaily",args("day","2026-12-30","questionId",OWN+":custom1","poolDigest",p.get("digest"),
-                "pool",List.of(q2,q1))),"no reroll");
+        var again=map(call(f,"assignDaily",args("day","2026-12-30","poolDigest",p.get("digest"),
+                "pool",List.of(q2,q1))));
+        check(again.equals(daily),"no reroll");
     }
     public static void main(String[] args) throws Exception {
         gate();recordsAndScope();answersAndDaily();

@@ -131,21 +131,25 @@ bool validRelationshipDates(String? start, String? wedding, DateTime today) {
 }
 
 class Answer {
-  Answer(this.questionId, this.question, this.text, this.when);
+  Answer(this.questionId, this.question, this.text, this.when, {this.localId});
 
   final String questionId;
   final String question;
   final String text;
   final String when;
+  // Stable local identity; old encrypted snapshots can omit it. The sharing
+  // adapter must require a persisted ID before reserving a network ID.
+  final String? localId;
 
   factory Answer.fromJson(Map<String, dynamic> json) =>
-      Answer(json['questionId'], json['question'], json['text'], json['when']);
+      Answer(json['questionId'], json['question'], json['text'], json['when'], localId: json['localId']);
 
   Map<String, dynamic> toJson() => {
     'questionId': questionId,
     'question': question,
     'text': text,
     'when': when,
+    if (localId != null) 'localId': localId,
   };
 }
 
@@ -191,6 +195,27 @@ class Entry {
   };
 }
 
+class CalendarEvent {
+  CalendarEvent(this.id, this.day, this.title, this.note) {
+    if (!RegExp(r'^local-[0-9]+$').hasMatch(id) ||
+        !isCivilDate(day) || title.trim().isEmpty ||
+        title.length > 640 || note.length > 4000) {
+      throw const FormatException('Evento de calendário inválido');
+    }
+  }
+  final String id, day, title, note;
+
+  factory CalendarEvent.fromJson(Map<String, dynamic> json) =>
+      CalendarEvent(json['id'], json['day'], json['title'], json['note']);
+
+  Map<String, String> toJson() => {
+    'id': id,
+    'day': day,
+    'title': title,
+    'note': note,
+  };
+}
+
 class CoupleData {
   RelationshipMode mode = RelationshipMode.dating;
   WelcomeStep welcomeStep = WelcomeStep.complete;
@@ -206,8 +231,35 @@ class CoupleData {
   final customQuestions = <Question>[];
   final answers = <Answer>[];
   final entries = <Entry>[];
+  final calendarEvents = <CalendarEvent>[];
 
   String newId() => 'local-${nextId++}';
+
+  /// Call inside the existing encrypted Vault.save transaction before
+  /// allowing a previously saved answer to be selected for sharing.
+  /// No content/ordering/date changes and no automatic network action.
+  void assignAnswerIds() {
+    final seen = <String>{};
+    for (final answer in answers) {
+      if (answer.localId case final String id) {
+        if (!RegExp(r'^local-[0-9]+$').hasMatch(id) || !seen.add(id)) {
+          throw const FormatException('Identidade de resposta inválida');
+        }
+      }
+    }
+    for (var index = 0; index < answers.length; index++) {
+      final answer = answers[index];
+      if (answer.localId != null) continue;
+      final id = newId();
+      if (!seen.add(id)) {
+        throw const FormatException('Identidade de resposta duplicada');
+      }
+      answers[index] = Answer(
+        answer.questionId, answer.question, answer.text, answer.when,
+        localId: id,
+      );
+    }
+  }
 
   Question daily(DateTime now) {
     final option = mode == RelationshipMode.dating ? 'Namoro' : 'Casamento';
@@ -246,6 +298,8 @@ class CoupleData {
     ],
     'answers': answers.map((e) => e.toJson()).toList(),
     'entries': entries.map((e) => e.toJson()).toList(),
+    if (calendarEvents.isNotEmpty)
+      'calendarEvents': calendarEvents.map((e) => e.toJson()).toList(),
   });
 
   factory CoupleData.decode(String raw) {
@@ -279,7 +333,10 @@ class CoupleData {
         ),
       )
       ..answers.addAll((json['answers'] as List).map((e) => Answer.fromJson(e)))
-      ..entries.addAll((json['entries'] as List).map((e) => Entry.fromJson(e)));
+      ..entries.addAll((json['entries'] as List).map((e) => Entry.fromJson(e)))
+      ..calendarEvents.addAll(
+        (json['calendarEvents'] as List? ?? const []).map((e) => CalendarEvent.fromJson(e)),
+      );
   }
 
   CoupleData();

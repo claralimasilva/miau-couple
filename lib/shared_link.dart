@@ -101,6 +101,36 @@ class SharedRecordPage {
   }
 }
 
+class SharedShareProof {
+  SharedShareProof._(this.scope,this.category,this.question,this.fields);
+  final SharedScope scope;
+  final SharedCategory category;
+  final SharedQuestion? question;
+  final Map<String,Object> fields;
+  factory SharedShareProof.decode(Object? raw,SharedScope scope,
+      SharedCategory category,{SharedQuestion? question}) {
+    final m=sharedExact(raw,{'localConsent','peerConsent','localReveal','peerReveal'});
+    final a=sharedInt(m,'localConsent',1,0x7fffffffffffffff);
+    final b=sharedInt(m,'peerConsent',1,0x7fffffffffffffff);
+    final c=sharedInt(m,'localReveal',0,0x7fffffffffffffff);
+    final d=sharedInt(m,'peerReveal',0,0x7fffffffffffffff);
+    if((category==SharedCategory.answer)!=(question!=null)||
+        (category==SharedCategory.answer?(c==0||d==0):(c!=0||d!=0))) {
+      throw const FormatException('Autorização compartilhada inválida');
+    }
+    return SharedShareProof._(scope,category,question,Map.unmodifiable({
+      'localConsent':a,'peerConsent':b,'localReveal':c,'peerReveal':d,
+    }));
+  }
+  void verify(SharedIdentityBinding binding,{SharedQuestion? displayed}) {
+    if(!scope.same(binding.scope)||category!=binding.category||
+        question?.authorScope!=displayed?.authorScope||
+        question?.stableId!=displayed?.stableId||question?.prompt!=displayed?.prompt) {
+      throw const FormatException('Autorização de outro registro/pergunta');
+    }
+  }
+}
+
 class SharedPool {
   const SharedPool(this.digest,this.ids);
   final String digest;
@@ -126,9 +156,12 @@ class SharedLink {
   Future<SharedCapabilities> capabilities() async =>
       SharedCapabilities.decode(await _channel.invokeMethod<Object?>('capabilities'));
 
-  Future<Object?> _enabled(String method,[Object? args]) async {
+  Future<Object?> _enabled(String method,[Object? args,bool Function()? stillCurrent]) async {
     if(!(await capabilities()).enabled) {
       throw PlatformException(code:'SHARED_DISABLED',message:'Compartilhamento em preparação.');
+    }
+    if(stillCurrent!=null&&!stillCurrent()) {
+      throw PlatformException(code:'LOCAL_CHANGED',message:'O registro local mudou. Confirme novamente.');
     }
     return _channel.invokeMethod<Object?>(method,args);
   }
@@ -150,36 +183,89 @@ class SharedLink {
   Future<void> allowAnswer(SharedScope scope,SharedQuestion displayed,bool enabled) async {
     await _enabled('allowAnswer',{...scope.fields,...displayed.fields,'enabled':enabled});
   }
-  Future<void> queueRecord(SharedScope scope,String recordId,SharedPayload payload) async {
-    if(payload.category==SharedCategory.answer||payload.category==SharedCategory.daily) {
-      throw const FormatException('Use ação específica da pergunta');
-    }
-    await _enabled('queueRecord',{...scope.fields,'id':sharedUuid(recordId),
-      'category':payload.category.wire,'deleted':false,'payload':payload.fields});
-  }
-  Future<void> removeRecord(SharedScope scope,String recordId,SharedCategory category) async {
+  Future<SharedIdentityBinding> reserveRecord(
+      SharedScope scope,SharedCategory category,String source,{bool Function()? stillCurrent}) async {
     if(category==SharedCategory.answer||category==SharedCategory.daily) {
       throw const FormatException('Use ação específica da pergunta');
     }
-    await _enabled('queueRecord',{...scope.fields,'id':sharedUuid(recordId),
-      'category':category.wire,'deleted':true,'payload':<String,Object>{}});
+    final m=sharedExact(await _enabled('reserveRecord',{...scope.fields,
+      'category':category.wire,'source':sharedOpaque(source)},stillCurrent),{'id','category','source'});
+    if(m['category']!=category.wire||m['source']!=source) {
+      throw const FormatException('Reserva compartilhada incompatível');
+    }
+    return SharedIdentityBinding(scope,category,source,sharedUuid(m['id']));
   }
-  Future<void> queueAnswer(SharedScope scope,String recordId,SharedQuestion displayed,
-      String response,DateTime when) async {
-    await _enabled('queueAnswer',{...scope.fields,'id':sharedUuid(recordId),...displayed.fields,
-      'response':response,'when':when.toUtc().toIso8601String(),'deleted':false});
+  Future<SharedIdentityBinding> reserveAnswer(
+      SharedScope scope,String source,SharedQuestion displayed,{bool Function()? stillCurrent}) async {
+    final m=sharedExact(await _enabled('reserveAnswer',{...scope.fields,
+      'source':sharedOpaque(source),...displayed.fields},stillCurrent),{'id','category','source'});
+    if(m['category']!=SharedCategory.answer.wire||m['source']!=source) {
+      throw const FormatException('Reserva compartilhada incompatível');
+    }
+    return SharedIdentityBinding(scope,SharedCategory.answer,source,sharedUuid(m['id']));
   }
-  Future<void> removeAnswer(SharedScope scope,String recordId,SharedQuestion displayed) async {
-    await _enabled('queueAnswer',{...scope.fields,'id':sharedUuid(recordId),...displayed.fields,
-      'response':'','when':'','deleted':true});
+  Future<SharedShareProof> recordProof(SharedScope scope,SharedCategory category) async {
+    if(category==SharedCategory.answer||category==SharedCategory.daily) {
+      throw const FormatException('Use ação específica da pergunta');
+    }
+    return SharedShareProof.decode(await _enabled('recordProof',{
+      ...scope.fields,'category':category.wire,
+    }),scope,category);
+  }
+  Future<SharedShareProof> answerProof(SharedScope scope,SharedQuestion displayed) async =>
+      SharedShareProof.decode(await _enabled('answerProof',{
+        ...scope.fields,...displayed.fields,
+      }),scope,SharedCategory.answer,question:displayed);
+  void _verifyBinding(SharedIdentityBinding binding,SharedCategory category) {
+    if(binding.category!=category||binding.retired) {
+      throw const FormatException('Identidade compartilhada incompatível');
+    }
+  }
+  Future<void> queueRecord(SharedIdentityBinding binding,SharedPayload payload,{required SharedShareProof proof,bool Function()? stillCurrent}) async {
+    if(payload.category==SharedCategory.answer||payload.category==SharedCategory.daily) {
+      throw const FormatException('Use ação específica da pergunta');
+    }
+    _verifyBinding(binding,payload.category);
+    proof.verify(binding);
+    await _enabled('queueRecord',{...binding.scope.fields,'source':binding.source,'id':binding.network,
+      'category':binding.category.wire,'deleted':false,'payload':payload.fields,'proof':proof.fields},stillCurrent);
+  }
+  Future<void> removeRecord(SharedIdentityBinding binding,{SharedShareProof? proof}) async {
+    if(binding.category==SharedCategory.answer||binding.category==SharedCategory.daily) {
+      throw const FormatException('Use ação específica da pergunta');
+    }
+    _verifyBinding(binding,binding.category);
+    proof?.verify(binding);
+    await _enabled('queueRecord',{...binding.scope.fields,'source':binding.source,'id':binding.network,
+      'category':binding.category.wire,'deleted':true,'payload':<String,Object>{},'proof':proof?.fields??<String,Object>{}});
+  }
+  Future<void> queueAnswer(SharedIdentityBinding binding,SharedQuestion displayed,
+      String response,DateTime when,{required SharedShareProof proof,bool Function()? stillCurrent}) async {
+    _verifyBinding(binding,SharedCategory.answer);
+    proof.verify(binding,displayed:displayed);
+    await _enabled('queueAnswer',{...binding.scope.fields,'source':binding.source,'id':binding.network,
+      ...displayed.fields,'response':response,'when':when.toUtc().toIso8601String(),'deleted':false,'proof':proof.fields},stillCurrent);
+  }
+  Future<void> removeAnswer(SharedIdentityBinding binding,SharedQuestion displayed,{SharedShareProof? proof}) async {
+    _verifyBinding(binding,SharedCategory.answer);
+    proof?.verify(binding,displayed:displayed);
+    await _enabled('queueAnswer',{...binding.scope.fields,'source':binding.source,'id':binding.network,
+      ...displayed.fields,'response':'','when':'','deleted':true,'proof':proof?.fields??<String,Object>{}});
   }
   Future<SharedPool> dailyPool(SharedScope scope,List<SharedQuestion> locallyVerifiedPool) async {
     return SharedPool.decode(await _enabled('dailyPool',{...scope.fields,
       'pool':[for(final q in locallyVerifiedPool)q.fields]}));
   }
-  Future<void> queueDaily(SharedScope scope,SharedDailyPayload assignment,List<SharedQuestion> locallyVerifiedPool) async {
-    await _enabled('queueDaily',{...scope.fields,...assignment.fields,
-      'pool':[for(final q in locallyVerifiedPool)q.fields]});
+  Future<SharedDailyPayload> assignDaily(SharedScope scope,String day,
+      List<SharedQuestion> locallyVerifiedPool,SharedPool verifiedPool) async {
+    final result=SharedPayload.decode(SharedCategory.daily,await _enabled('assignDaily',{
+      ...scope.fields,'day':day,'poolDigest':verifiedPool.digest,
+      'pool':[for(final q in locallyVerifiedPool)q.fields],
+    })) as SharedDailyPayload;
+    // A past assignment can have an older digest, but never invent a new
+    // prompt. Caller must resolve against the exact local pool before display.
+    if(result.day!=day) throw const FormatException('Dia compartilhado incompatível');
+    return result;
   }
   Future<SharedRecordPage> records(SharedScope scope,SharedCategory category,
       {int offset=0,int limit=16,String token=''}) async {

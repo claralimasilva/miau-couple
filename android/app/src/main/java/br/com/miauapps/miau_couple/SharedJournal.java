@@ -30,6 +30,9 @@ final class SharedJournal {
     static final int MAX_REVEALS = 256;
     private static final int FRAME_MAGIC = 0x4d435032;  // MCP2
     private static final int STATE_MAGIC = 0x4d434a32;  // MCJ2
+    private static final int LOCAL_MAGIC = 0x4d434c31;  // MCL1, encrypted local-only extension
+    private static final int MAX_SOURCE_BINDINGS = 4096;
+    private static final int MAX_CYCLE_USED = 4096;
 
     enum Category {
         MOOD, CALENDAR, INTIMACY, ANSWER, MEMORY, PLAN, LIST, GIFT, DATES, NAME, DAILY
@@ -142,6 +145,30 @@ final class SharedJournal {
     private final TreeMap<String, Slot> sent = new TreeMap<>();
     private final TreeMap<String, Slot> received = new TreeMap<>();
 
+    // Local provenance only. Never included in frames or exported CoupleData.
+    // Stored inside the same authenticated AtomicFile as the outbox.
+    record SourceBinding(String id, Category category, String source, String subject, boolean retired) {
+        SourceBinding {
+            uuid(id);
+            if (category == Category.DAILY) throw invalid("Daily is not a source item");
+            if (!source.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Local source identity");
+            SharedJournal.subject(category, subject);
+        }
+        SourceBinding retire() { return new SourceBinding(id,category,source,subject,true); }
+    }
+    record Reservation(SharedJournal next, SourceBinding binding) {}
+    record DailyAssignment(String day, String questionId, String poolDigest) {
+        DailyAssignment {
+            date(day,false); SharedJournal.questionId(questionId);
+            if (!poolDigest.matches("[0-9a-f]{64}")) throw invalid("Question pool digest");
+        }
+    }
+    record DailyResult(SharedJournal next, DailyAssignment assignment) {}
+    private final TreeMap<String,SourceBinding> sourceBindings = new TreeMap<>();
+    private final TreeMap<String,DailyAssignment> dailyAssignments = new TreeMap<>();
+    private final TreeSet<String> cycleUsed = new TreeSet<>();
+    private String cycleStart = "";
+
     SharedJournal(String epoch, String own, String peer) {
         binding(epoch, own);
         binding(epoch, peer);
@@ -159,6 +186,10 @@ final class SharedJournal {
         remoteReveals.putAll(other.remoteReveals);
         sent.putAll(other.sent);
         received.putAll(other.received);
+        sourceBindings.putAll(other.sourceBindings);
+        dailyAssignments.putAll(other.dailyAssignments);
+        cycleUsed.addAll(other.cycleUsed);
+        cycleStart=other.cycleStart;
     }
 
     String epoch() { return epoch; }
@@ -269,6 +300,8 @@ final class SharedJournal {
                 && s.subject().equals(question) ? s.retire() : s);
     }
 
+    Fence currentProof(Category category,String subject) { return fence(category,subject); }
+
     private Fence fence(Category category, String subject) {
         if (!mutuallyAllowed(category)) throw invalid("Mutual consent required");
         long ownReveal = 0, peerReveal = 0;
@@ -303,6 +336,105 @@ final class SharedJournal {
         SharedJournal result = new SharedJournal(this);
         result.sent.put(id, new Slot(category, subject, revision, change, true));
         return result.checked();
+    }
+
+    private SourceBinding sourceBinding(Category category,String source) {
+        for (SourceBinding b : sourceBindings.values()) {
+            if (!b.retired() && b.category()==category && b.source().equals(source)) return b;
+        }
+        return null;
+    }
+
+    /** Reserve before saving/displaying a new local item. It sends nothing. */
+    Reservation reserveSource(Category category,String source,String subject,
+                              java.util.function.Supplier<String> createId) {
+        if (category==Category.ANSWER) requireAnswerScope(subject);
+        SourceBinding old=sourceBinding(category,source);
+        if (old!=null) {
+            if (!old.subject().equals(subject)) throw invalid("Local subject changed");
+            return new Reservation(this,old);
+        }
+        SourceBinding binding=new SourceBinding(createId.get(),category,source,subject,false);
+        if (sourceBindings.containsKey(binding.id()) || sent.containsKey(binding.id()))
+            throw invalid("Local network ID reused");
+        SharedJournal next=new SharedJournal(this);
+        next.sourceBindings.put(binding.id(),binding);
+        return new Reservation(next.checked(),binding);
+    }
+
+    Reservation reserveSource(Category category,String source,String subject) {
+        return reserveSource(category,source,subject,()->UUID.randomUUID().toString());
+    }
+
+    /** Explicit one-item action. Caller must verify the current local record.
+     * Retry after lost local acknowledgement is idempotent under exactly the
+     * same grant/payload. No old consent is carried into a new share. */
+    SharedJournal shareSource(String id,Category category,String source,String subject,List<String> fields,Fence expected) {
+        SourceBinding b=sourceBinding(category,source);
+        if (b==null || !b.id().equals(id) || !b.subject().equals(subject))
+            throw invalid("Local source reservation changed");
+        Fence grant=fence(category,subject);
+        if (!grant.equals(expected)) throw invalid("Sharing authorization changed");
+        Slot slot=sent.get(id);
+        if (slot!=null && slot.change()!=null && !slot.change().deleted()
+                && slot.change().fence().equals(grant) && slot.change().fields().equals(fields))
+            return this;
+        return queue(id,category,subject,false,fields);
+    }
+
+    /** Permanent retirement of the local incarnation. A never-shared/revoked
+     * reservation is retired without sending any new data. */
+    SharedJournal retireSource(String id,Category category,String source,String subject,Fence expected) {
+        SourceBinding b=sourceBindings.get(id);
+        if (b==null || b.category()!=category || !b.source().equals(source) || !b.subject().equals(subject))
+            throw invalid("Local source reservation changed");
+        if (b.retired()) return this; // exact repeat only; cannot affect recreated item
+        Slot slot=sent.get(id);
+        SharedJournal next;
+        if (slot!=null && slot.change()!=null && !slot.change().deleted() && isCurrent(slot.change())) {
+            if (!fence(category,subject).equals(expected)) throw invalid("Retirement authorization changed");
+            next=queue(id,category,subject,true,List.of());
+        } else next=new SharedJournal(this);
+        next.sourceBindings.put(id,b.retire());
+        return next.checked();
+    }
+
+    /** Coordinator picks from verified local pool once per civil day.
+     * Decision and network event are committed together as one journal.
+     * The bounded cycle retains removed IDs so adding them back does not
+     * silently repeat them; when exhausted, fail closed rather than evict. */
+    DailyResult assignDaily(String day,List<String> eligible,String digest,
+                            java.util.function.IntUnaryOperator choose) {
+        date(day,false);
+        if (!dailyCoordinator()) throw invalid("Only coordinator assigns daily question");
+        fence(Category.DAILY,day);
+        DailyAssignment existing=dailyAssignments.get(day);
+        if (existing!=null) return new DailyResult(this,existing);
+        if (!dailyAssignments.isEmpty() && dailyAssignments.lastKey().compareTo(day)>0)
+            throw invalid("Cannot backdate daily question");
+        if (eligible.isEmpty() || eligible.size()>512 || new HashSet<>(eligible).size()!=eligible.size())
+            throw invalid("Invalid eligible question pool");
+        for (String id:eligible) questionId(id);
+        TreeSet<String> used=new TreeSet<>(cycleUsed);
+        List<String> options=new ArrayList<>();
+        for (String id:eligible) if (!used.contains(id)) options.add(id);
+        boolean reset=options.isEmpty();
+        if (reset) { used.clear(); options.addAll(eligible); }
+        int index=choose.applyAsInt(options.size());
+        if (index<0 || index>=options.size()) throw invalid("Invalid random index");
+        DailyAssignment a=new DailyAssignment(day,options.get(index),digest);
+        used.add(a.questionId());
+        if (used.size()>MAX_CYCLE_USED) throw invalid("Question cycle limit");
+        SharedJournal next=queue(dailyId(epoch,day),Category.DAILY,day,false,List.of(a.questionId(),a.poolDigest()));
+        next.dailyAssignments.put(day,a);
+        next.cycleUsed.clear();
+        next.cycleUsed.addAll(used);
+        if (cycleStart.isEmpty() || reset) next.cycleStart=day;
+        return new DailyResult(next.checked(),a);
+    }
+
+    DailyResult assignDaily(String day,List<String> eligible,String digest) {
+        return assignDaily(day,eligible,digest,bound->new java.security.SecureRandom().nextInt(bound));
     }
 
     // The caller may send one pending change only after exchanging current control
@@ -708,6 +840,7 @@ final class SharedJournal {
             }
             writeReveals(out, localReveals); writeReveals(out, remoteReveals);
             writeSlots(out,b,sent); writeSlots(out,b,received);
+            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty()) writeLocal(out);
             out.flush();
             if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
             return b.toByteArray();
@@ -757,12 +890,72 @@ final class SharedJournal {
                 throw new IOException("Reveal without category consent");
             result.readSlots(in,result.sent,true,MAX_RECORDS);
             result.readSlots(in,result.received,false,MAX_RECORDS-result.sent.size());
+            if (in.available()>0) result.readLocal(in);
             if (in.read()!=-1) throw new IOException("Trailing journal");
             return result;
         } catch (IllegalArgumentException | NullPointerException e) {
             throw new IOException("Invalid journal",e);
         }
     }
+    private void writeLocal(DataOutputStream out) throws IOException {
+        if (sourceBindings.size()>MAX_SOURCE_BINDINGS || dailyAssignments.size()>MAX_RECORDS || cycleUsed.size()>MAX_CYCLE_USED)
+            throw invalid("Local model limit");
+        out.writeInt(LOCAL_MAGIC);
+        out.writeInt(sourceBindings.size());
+        for (SourceBinding b:sourceBindings.values()) {
+            writeString(out,b.id()); writeCategory(out,b.category()); writeString(out,b.source());
+            writeString(out,b.subject()); out.writeByte(b.retired()?1:0);
+        }
+        out.writeInt(dailyAssignments.size());
+        for (DailyAssignment a:dailyAssignments.values()) {
+            writeString(out,a.day()); writeString(out,a.questionId()); writeString(out,a.poolDigest());
+        }
+        writeString(out,cycleStart);
+        out.writeInt(cycleUsed.size());
+        for (String id:cycleUsed) writeString(out,id);
+    }
+
+    private void readLocal(DataInputStream in) throws IOException {
+        if (in.readInt()!=LOCAL_MAGIC) throw new IOException("Unknown local model");
+        int n=in.readInt();
+        if (n<0 || n>MAX_SOURCE_BINDINGS) throw new IOException("Local binding count");
+        Set<String> active=new HashSet<>();
+        for (int i=0;i<n;i++) {
+            SourceBinding b=new SourceBinding(readString(in),readCategory(in),readString(in),readString(in),readBoolean(in));
+            if (b.category()==Category.ANSWER) requireAnswerScope(b.subject());
+            if (sourceBindings.put(b.id(),b)!=null || (!b.retired() && !active.add(b.category().name()+"/"+b.source())))
+                throw new IOException("Duplicate local binding");
+            Slot slot=sent.get(b.id());
+            if (slot!=null && (slot.category()!=b.category() || !slot.subject().equals(b.subject())
+                    || (b.retired() && slot.change()!=null && !slot.change().deleted())))
+                throw new IOException("Local binding inconsistent");
+        }
+        n=in.readInt();
+        if (n<0 || n>MAX_RECORDS || (n>0 && !dailyCoordinator())) throw new IOException("Daily model authority");
+        for (int i=0;i<n;i++) {
+            DailyAssignment a=new DailyAssignment(readString(in),readString(in),readString(in));
+            Slot slot=sent.get(dailyId(epoch,a.day()));
+            if (slot==null || slot.category()!=Category.DAILY || slot.revision()!=1 || !slot.subject().equals(a.day())
+                    || (slot.change()!=null && !slot.change().fields().equals(List.of(a.questionId(),a.poolDigest())))
+                    || dailyAssignments.put(a.day(),a)!=null)
+                throw new IOException("Daily model inconsistent");
+        }
+        cycleStart=readString(in);
+        if (dailyAssignments.isEmpty() ? !cycleStart.isEmpty() : !dailyAssignments.containsKey(cycleStart))
+            throw new IOException("Question cycle start");
+        n=in.readInt();
+        if (n<0 || n>MAX_CYCLE_USED) throw new IOException("Question cycle count");
+        Set<String> expected=new HashSet<>();
+        if (!cycleStart.isEmpty()) for (DailyAssignment a:dailyAssignments.tailMap(cycleStart,true).values()) {
+            if (!expected.add(a.questionId())) throw new IOException("Question repeated in cycle");
+        }
+        for (int i=0;i<n;i++) {
+            String id=readString(in); questionId(id);
+            if (!cycleUsed.add(id)) throw new IOException("Invalid question cycle");
+        }
+        if (!expected.equals(cycleUsed)) throw new IOException("Question cycle inconsistent");
+    }
+
     private static void readReveals(DataInputStream in, Map<String, Version> target) throws IOException {
         int n=in.readInt();
         if (n < 0 || n > MAX_REVEALS) throw new IOException("Reveal count");

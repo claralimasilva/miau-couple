@@ -2,14 +2,14 @@ import 'dart:math';
 
 import 'shared_model.dart';
 
-/// Candidate coordinator-side schedule. Persist the entire immutable decision
-/// before enqueueing the DAILY event. Never generate on the non-coordinator.
-/// The digest must be the canonical digest of the eligible pool, computed
-/// and verified by the future local catalog adapter (not by a peer claim).
+/// Candidate local-only schedule model. Shared schedules are now assigned and
+/// persisted by SharedJournal inside the native encrypted outbox transaction.
+/// Do not use this Dart object to choose or enqueue a shared assignment.
+/// A future unpaired-only UI may persist its separate local schedule.
 class DailySchedule {
   DailySchedule({Map<String,SharedDailyPayload> assigned=const {},Set<String> cycleUsed=const {}})
       : assigned=Map.unmodifiable(assigned),cycleUsed=Set.unmodifiable(cycleUsed) {
-    if(assigned.length>3650||cycleUsed.length>512) {
+    if(assigned.length>3650||cycleUsed.length>4096) {
       throw const FormatException('Limite do histórico de perguntas');
     }
     for(final entry in assigned.entries) {
@@ -61,7 +61,7 @@ class DailySchedule {
   factory DailySchedule.fromJson(Object? raw) {
     final m=sharedExact(raw,{'assigned','used'});
     final values=m['assigned'],used=m['used'];
-    if(values is! List||values.length>3650||used is! List||used.length>512) {
+    if(values is! List||values.length>3650||used is! List||used.length>4096) {
       throw const FormatException('Histórico de perguntas inválido');
     }
     final assignments=<String,SharedDailyPayload>{};

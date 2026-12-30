@@ -21,9 +21,9 @@ final class SharedBridge {
         void forgetShared(String epoch,String peer) throws Exception;
         void allowSharedCategories(String epoch,String peer,Map<SharedJournal.Category,Boolean> selection) throws Exception;
         void allowSharedAnswer(String epoch,String peer,String authorScope,String stableId,String displayedPrompt,boolean enabled) throws Exception;
-        void queueShared(String epoch,String peer,String id,SharedJournal.Category category,String subject,boolean deleted,List<String> fields) throws Exception;
-        void queueSharedAnswer(String epoch,String peer,String id,String authorScope,String stableId,String displayedPrompt,
-                               String response,String when,boolean deleted) throws Exception;
+        SharedJournal.SourceBinding reserveSharedSource(String epoch,String peer,SharedJournal.Category category,String source,String subject) throws Exception;
+        void shareSharedSource(String epoch,String peer,String id,SharedJournal.Category category,String source,String subject,boolean deleted,List<String> fields,SharedJournal.Fence expected) throws Exception;
+        SharedJournal.DailyAssignment assignSharedDaily(String epoch,String peer,String day,List<String> eligible,String digest) throws Exception;
     }
     static Object dispatch(boolean enabled,String method,Object arguments,Session session) throws Exception {
         if(method.equals("capabilities")) {
@@ -59,37 +59,61 @@ final class SharedBridge {
                 session.allowSharedAnswer(scope.epoch(),scope.peer(),text(m,"authorScope",64),
                         text(m,"questionId",160),text(m,"prompt",1600),bool(m,"enabled")); return null;
             }
+            case "reserveRecord" -> {
+                var m=exact(arguments,"epoch","peer","source","category"); var scope=bound(session,m);
+                var c=category(text(m,"category",16));
+                if(c==SharedJournal.Category.ANSWER || c==SharedJournal.Category.DAILY) throw invalid("Use explicit answer/daily");
+                var b=session.reserveSharedSource(scope.epoch(),scope.peer(),c,text(m,"source",160),"");
+                return Map.of("id",b.id(),"category",b.category().name(),"source",b.source());
+            }
+            case "reserveAnswer" -> {
+                var m=exact(arguments,"epoch","peer","source","authorScope","questionId","prompt"); var scope=bound(session,m);
+                String subject=SharedJournal.answerSubject(text(m,"authorScope",64),text(m,"questionId",160),text(m,"prompt",1600));
+                var b=session.reserveSharedSource(scope.epoch(),scope.peer(),SharedJournal.Category.ANSWER,text(m,"source",160),subject);
+                return Map.of("id",b.id(),"category",b.category().name(),"source",b.source());
+            }
+            case "recordProof" -> {
+                var m=exact(arguments,"epoch","peer","category"); var scope=bound(session,m);
+                var c=category(text(m,"category",16));
+                if(c==SharedJournal.Category.ANSWER || c==SharedJournal.Category.DAILY) throw invalid("Use explicit answer/daily");
+                return proofMap(scope.journal().currentProof(c,""));
+            }
+            case "answerProof" -> {
+                var m=exact(arguments,"epoch","peer","authorScope","questionId","prompt"); var scope=bound(session,m);
+                String subject=SharedJournal.answerSubject(text(m,"authorScope",64),text(m,"questionId",160),text(m,"prompt",1600));
+                return proofMap(scope.journal().currentProof(SharedJournal.Category.ANSWER,subject));
+            }
             case "queueRecord" -> {
-                var m=exact(arguments,"epoch","peer","id","category","deleted","payload"); var scope=bound(session,m);
+                var m=exact(arguments,"epoch","peer","source","id","category","deleted","payload","proof"); var scope=bound(session,m);
                 String id=uuid(text(m,"id",36)); var c=category(text(m,"category",16)); boolean removed=bool(m,"deleted");
                 if(c==SharedJournal.Category.ANSWER || c==SharedJournal.Category.DAILY) throw invalid("Use explicit answer/daily");
                 List<String> fields;
                 if(removed) { exact(m.get("payload")); fields=List.of(); }
                 else fields=typedFields(c,m.get("payload"));
-                session.queueShared(scope.epoch(),scope.peer(),id,c,"",removed,fields); return null;
+                session.shareSharedSource(scope.epoch(),scope.peer(),id,c,text(m,"source",160),"",removed,fields,proof(m.get("proof"),removed)); return null;
             }
             case "queueAnswer" -> {
-                var m=exact(arguments,"epoch","peer","id","authorScope","questionId","prompt","response","when","deleted");
+                var m=exact(arguments,"epoch","peer","source","id","authorScope","questionId","prompt","response","when","deleted","proof");
                 var scope=bound(session,m); boolean removed=bool(m,"deleted");
-                String response=text(m,"response",6000),when=text(m,"when",40);
+                String response=text(m,"response",6000),when=text(m,"when",40),prompt=text(m,"prompt",1600);
                 if(removed && (!response.isEmpty() || !when.isEmpty())) throw invalid("Delete contains response");
-                session.queueSharedAnswer(scope.epoch(),scope.peer(),uuid(text(m,"id",36)),text(m,"authorScope",64),
-                        text(m,"questionId",160),text(m,"prompt",1600),response,when,removed); return null;
+                String subject=SharedJournal.answerSubject(text(m,"authorScope",64),text(m,"questionId",160),prompt);
+                session.shareSharedSource(scope.epoch(),scope.peer(),uuid(text(m,"id",36)),SharedJournal.Category.ANSWER,
+                        text(m,"source",160),subject,removed,removed?List.of():List.of(prompt,response,when),proof(m.get("proof"),removed));
+                return null;
             }
             case "dailyPool" -> {
                 var m=exact(arguments,"epoch","peer","pool"); var scope=bound(session,m);
                 Pool pool=pool(scope.journal(),m.get("pool"));
                 return Map.of("digest",pool.digest(),"ids",pool.ids());
             }
-            case "queueDaily" -> {
-                var m=exact(arguments,"epoch","peer","day","questionId","poolDigest","pool"); var scope=bound(session,m);
-                String day=text(m,"day",10), question=text(m,"questionId",160);
+            case "assignDaily" -> {
+                var m=exact(arguments,"epoch","peer","day","poolDigest","pool"); var scope=bound(session,m);
+                String day=text(m,"day",10);
                 Pool pool=pool(scope.journal(),m.get("pool"));
-                if(!pool.digest().equals(text(m,"poolDigest",64))||!pool.ids().contains(question))
-                    throw invalid("Question pool changed");
-                session.queueShared(scope.epoch(),scope.peer(),SharedJournal.dailyId(scope.epoch(),day),
-                        SharedJournal.Category.DAILY,day,false,List.of(question,pool.digest()));
-                return null;
+                if(!pool.digest().equals(text(m,"poolDigest",64))) throw invalid("Question pool changed");
+                var a=session.assignSharedDaily(scope.epoch(),scope.peer(),day,pool.ids(),pool.digest());
+                return Map.of("day",a.day(),"questionId",a.questionId(),"poolDigest",a.poolDigest());
             }
             case "records" -> {
                 var m=exact(arguments,"epoch","peer","category","offset","limit","token"); var scope=bound(session,m);
@@ -98,6 +122,21 @@ final class SharedBridge {
             }
             default -> throw invalid("Unknown shared method");
         }
+    }
+    private static Map<String,Object> proofMap(SharedJournal.Fence f) {
+        return Map.of("localConsent",f.senderConsent(),"peerConsent",f.receiverConsent(),
+                "localReveal",f.senderReveal(),"peerReveal",f.receiverReveal());
+    }
+    private static long revision(Map<String,Object> m,String key) {
+        Object x=m.get(key);
+        if (!(x instanceof Integer || x instanceof Long)) throw invalid("Proof revision");
+        return ((Number)x).longValue();
+    }
+    private static SharedJournal.Fence proof(Object raw,boolean removed) {
+        if (removed && raw instanceof Map<?,?> m && m.isEmpty()) return null;
+        var m=exact(raw,"localConsent","peerConsent","localReveal","peerReveal");
+        return new SharedJournal.Fence(revision(m,"localConsent"),revision(m,"peerConsent"),
+                revision(m,"localReveal"),revision(m,"peerReveal"));
     }
     private record Scope(String epoch,String peer,SharedJournal journal) {}
     private static Scope bound(Session session,Map<String,Object> m) throws Exception {

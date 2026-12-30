@@ -233,3 +233,88 @@ Confirmação inclui gate OFF sem acessar sessão, schema exato, scope obsoleto,
 paginação/revogação, reveal por prompt, digest canônico independente de ordem
 e rejeição de ID/pool divergente. O CI futuro usa o script nativo existente.
 Não houve compilação Android, execução Dart/Flutter ou teste físico.
+
+## Etapa candidata de modelo durável (gate OFF)
+
+A autoridade de compartilhamento continua no diário autenticado e cifrado
+AtomicFile do VaultStorage; a extensão local MCL1 é parte do mesmo commit.
+Diários v2 anteriores sem extensão continuam decodificáveis byte a byte.
+O novo codec valida contagens, identidades, tombstones, autoria, slots,
+atribuições e ciclo; extensão desconhecida, bytes finais ou estado incoerente
+bloqueiam leitura. A extensão nunca entra em frames, backup de CoupleData ou
+projeção de registros recebidos. Nenhum novo arquivo/servidor/permite rede.
+
+- `reserveRecord` e `reserveAnswer` persistem identidade UUID por origem local,
+  categoria e, para resposta, assunto q2 exato, no vínculo autenticado. Uma
+  reserva não cria evento nem libera dados. A mesma origem ativa reserva a
+  mesma identidade no reinício; exclusão/recriação usa UUID novo. O registro
+  local não viaja na rede. O canal exige origem+UUID reservados para
+  `queueRecord`/`queueAnswer`; não aceita UUID livre ou snapshot. O grant
+  bilateral e reveal são verificados no momento da ação e do envio.
+  A tela deve capturar a prova de revisão de ambos consentimentos (e ambos
+  reveals q2, quando resposta) **antes de exibir** a confirmação. A fila
+  recebe essa prova exata e rejeita revogar/reconceder entre exibição e
+  ação; não troca silenciosamente por autorização nova. Tombstone de item
+  publicado atual também exige prova vigente; aposentadoria sem envio
+  após revoke não requer nova autorização para dados que já não existem.
+  Uma ação repetida com mesmo conteúdo/fence conserva a revisão e o recibo.
+  Aposentar um item retira o texto, enfileira tombstone apenas se houver
+  publicação autorizada atual; reserva nunca enviada ou já revogada não
+  transmite outro conteúdo. Grant/regrant não importa histórico. Limite
+  explícito de até 4096 reservas (inclusive aposentadas) e 1024 IDs de
+  transporte, sem descartar registros silenciosamente.
+- `assignDaily` substitui o antigo `queueDaily`: o cliente não escolhe o ID.
+  Native verifica digest exato e pool, sorteia pelo SecureRandom entre IDs
+  ainda não usados, guarda dia/ID/digest/ciclo e evento de revisão 1 em um
+  commit. Não-coordenador ou categoria revogada não sorteiam. Reabrir o
+  mesmo dia não rerrola nem retransmite; remover/reincluir opções entre dias
+  conserva usados até o conjunto elegível se esgotar. Há limite de 4096 IDs
+  no ciclo, sem truncar os usados. O codec confirma que ciclo e histórico
+  desde a data de reinício correspondem e estão vinculados a slots reais.
+- Flutter `shared_resource_adapter.dart` seleciona, de **um item salvo**,
+  humor, evento de calendário, registro de intimidade, memória, plano,
+  lista, presente, datas, nome ou resposta. Revalida conteúdo local
+  exatamente após a reserva e antes da chamada de fila, e o native
+  revalida vínculo e consentimentos. Não lê perfil completo para compartilhar
+  nome, não envia gênero/orientação/pronomes, não seleciona automaticamente
+  histórico. A projeção mantém autor e categoria, pagina com cursor e checa
+  novamente o token e grant; não importa dados do peer para CoupleData.
+  A UI deve limpar a projeção no lock, mudança de vínculo ou revoke.
+- CoupleData preserva snapshots v1 antigos. ID opcional estável de resposta
+  nova, e `assignAnswerIds` atribui IDs às antigas sem mudar conteúdo/data
+  ou ordem, **deve ser salvo explicitamente antes de oferecer compartilhamento**.
+  Evento de calendário local com ID/data/título/nota é modelo opcional;
+  não existe ainda editor ativo. As únicas mudanças em tela preexistente
+  são atribuir ID local na criação de uma resposta, sem alterar UX.
+- O pool de questões inclui built-ins elegíveis pelo modo e somente
+  custom locais explicitamente escolhidas. O dispositivo receptor precisa
+  conhecer exatamente o catálogo; a projeção da pergunta diária verifica
+  digest e ID contra lista local via native, se não bate retorna
+  indisponível sem inventar prompt/resposta. Compartilhar/aceitar textos
+  de perguntas personalizadas do peer exige fluxo próprio de consentimento
+  e catálogo, ainda não implementado.
+- `SharedResourceAdapter` não está ligado ao Welcome ou telas ativas.
+  Falta UI explícita para reservar antes de salvar uma edição compartilhável,
+  vincular exclusões/restauração/incarnação à ação já conhecida, recuperar
+  reserva para item compartilhado ao reabrir, apresentar pendência e
+  resolver divergências, salvar a migração de IDs legados, editar eventos
+  locais, mostrar projeção por autoria, reconectar e aplicar/revogar grants.
+  Uma falha entre salvar somente no cofre pessoal e ação explícita de
+  compartilhamento não deve ser anunciada como entrega; a UI deve mostrar
+  local/pendente e permitir confirmação manual, nunca inferir autorização
+  de um registro salvo. O modelo Dart DailySchedule é local/candidato,
+  não autoridade compartilhada; falta sorteio solo persistente e UI.
+  Não ligar o flag até integrar esses fluxos e validar em dois aparelhos.
+
+Rodada local inicial Java source17/target17 em JRE21: 823 verificações.
+Uma correção focal e rodada adicional permitida para bloquear confirmações
+obsoletas de categoria/reveal após revoke/regrant: **831 verificações PASS**
+(340 marker/crash, 143 TLS v1, 129 journal, 57 TLS v2, 51 bridge,
+111 modelo durável), sem acesso a dados/Keystore/rede externa reais.
+Fixture nova: cada recurso, reserva sem envio, ausência de consent,
+grant sem histórico, mesma origem/categoria, mudança de conteúdo,
+replay local após recibo, extensão/reinício, tombstone e nova identidade,
+resposta q2, ciclo com retirada/reinserção de opções, autoridade e revoke.
+Os testes Dart de modelos, adapter, seleção, identidade e projeção estão
+incluídos, **não executados** por ausência do Flutter/Dart SDK. Nenhum CI,
+APK ou publicação. O app atual continua compartilhando somente humor v1.

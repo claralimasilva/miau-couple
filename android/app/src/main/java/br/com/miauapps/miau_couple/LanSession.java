@@ -449,24 +449,31 @@ final class LanSession implements SharedBridge.Session {
         vault.saveShared(next, before.own());
     }
 
-    // No generic snapshot or bulk history API. Exactly one explicitly selected
-    // local item; the future UI has to verify the record/owner and prompt itself.
-    @Override public synchronized void queueShared(String epoch, String peer, String id, SharedJournal.Category category,
-                                  String subject, boolean deleted, java.util.List<String> fields) throws Exception {
-        if (category == SharedJournal.Category.ANSWER) throw new IOException("Use exact answer method");
-        SharedJournal before = localShared(epoch, peer);
-        vault.saveShared(before.queue(id, category, subject, deleted, fields), before.own());
+    // The stable source reservation, local sharing intent, daily assignment and
+    // outbox are encrypted by the same journal commit. No second queue or
+    // CoupleData snapshot is passed to this native API.
+    @Override public synchronized SharedJournal.SourceBinding reserveSharedSource(String epoch,String peer,
+            SharedJournal.Category category,String source,String subject) throws Exception {
+        SharedJournal before=localShared(epoch,peer);
+        var reserved=before.reserveSource(category,source,subject);
+        if (reserved.next()!=before) vault.saveShared(reserved.next(),before.own());
+        return reserved.binding();
     }
 
-    @Override public synchronized void queueSharedAnswer(String epoch, String peer, String id, String authorScope,
-                                        String stableId, String displayedPrompt, String response,
-                                        String when, boolean deleted) throws Exception {
-        SharedJournal before = localShared(epoch, peer);
-        String reference = SharedJournal.answerSubject(authorScope, stableId, displayedPrompt);
-        java.util.List<String> fields = deleted ? java.util.List.of()
-            : java.util.List.of(displayedPrompt, response, when);
-        vault.saveShared(before.queue(id, SharedJournal.Category.ANSWER, reference, deleted, fields),
-            before.own());
+    @Override public synchronized void shareSharedSource(String epoch,String peer,String id,
+            SharedJournal.Category category,String source,String subject,boolean deleted,java.util.List<String> fields,SharedJournal.Fence expected) throws Exception {
+        SharedJournal before=localShared(epoch,peer);
+        SharedJournal next=deleted?before.retireSource(id,category,source,subject,expected)
+            :before.shareSource(id,category,source,subject,fields,expected);
+        if (next!=before) vault.saveShared(next,before.own());
+    }
+
+    @Override public synchronized SharedJournal.DailyAssignment assignSharedDaily(String epoch,String peer,
+            String day,java.util.List<String> eligible,String digest) throws Exception {
+        SharedJournal before=localShared(epoch,peer);
+        var result=before.assignDaily(day,eligible,digest);
+        if (result.next()!=before) vault.saveShared(result.next(),before.own());
+        return result.assignment();
     }
 
     private static LanTls.Identity identity() throws Exception {

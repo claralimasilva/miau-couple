@@ -1347,7 +1347,7 @@ class _CoupleShellState extends State<CoupleShell> {
       action: 'Salvar resposta',
       commit: (text, _, _) => widget.save(
         (d) => d.answers.add(
-          Answer(q.id, q.text, text, now.toUtc().toIso8601String()),
+          Answer(q.id, q.text, text, now.toUtc().toIso8601String(), localId: d.newId()),
         ),
         inlineError: true,
       ),

@@ -10,6 +10,8 @@ const secondId='9f6b8679-10ce-44fd-9dd8-e603b965e4db';
 const own='1111111111111111111111111111111111111111111111111111111111111111';
 const peer='2222222222222222222222222222222222222222222222222222222222222222';
 const digest='3333333333333333333333333333333333333333333333333333333333333333';
+const recordProof={'localConsent':1,'peerConsent':1,'localReveal':0,'peerReveal':0};
+const answerProof={'localConsent':1,'peerConsent':1,'localReveal':1,'peerReveal':1};
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -25,8 +27,8 @@ void main() {
       if(call.method!='capabilities') throw StateError('Unexpected shared operation');
       return {'version':2,'enabled':false,'resources':<String>[]};
     });
-    await expectLater(link.queueRecord(SharedScope(epoch,peer),recordId,
-      const SharedNamePayload('Pessoa')),throwsA(isA<PlatformException>()));
+    await expectLater(link.queueRecord(SharedIdentityBinding(SharedScope(epoch,peer),SharedCategory.name,'display-name',recordId),
+      const SharedNamePayload('Pessoa'),proof:SharedShareProof.decode(recordProof,SharedScope(epoch,peer),SharedCategory.name)),throwsA(isA<PlatformException>()));
     await expectLater(link.connection(),throwsA(isA<PlatformException>()));
     expect(calls,['capabilities','capabilities']);
   });
@@ -38,14 +40,22 @@ void main() {
         'version':2,'enabled':true,'resources':[for(final c in SharedCategory.values)c.wire],
       };
       calls.add(call);
+      if(call.method=='reserveRecord') return {'id':recordId,'category':'NAME','source':'display-name'};
+      if(call.method=='recordProof') return recordProof;
+      if(call.method=='answerProof') return answerProof;
+      if(call.method=='reserveAnswer') return {'id':secondId,'category':'ANSWER','source':'answer:local-1'};
       return null;
     });
     final scope=SharedScope(epoch,peer);
-    await link.queueRecord(scope,recordId,const SharedNamePayload('Pessoa'));
-    expect(calls.single.method,'queueRecord');
-    expect(calls.single.arguments,{
-      'epoch':epoch,'peer':peer,'id':recordId,'category':'NAME','deleted':false,
-      'payload':{'displayName':'Pessoa'},
+    final binding=await link.reserveRecord(scope,SharedCategory.name,'display-name');
+    expect(calls.single.method,'reserveRecord');
+    expect(calls.single.arguments,{'epoch':epoch,'peer':peer,'category':'NAME','source':'display-name'});
+    final proof=await link.recordProof(scope,SharedCategory.name);
+    await link.queueRecord(binding,const SharedNamePayload('Pessoa'),proof:proof);
+    expect(calls.last.method,'queueRecord');
+    expect(calls.last.arguments,{
+      'epoch':epoch,'peer':peer,'source':'display-name','id':recordId,'category':'NAME','deleted':false,
+      'payload':{'displayName':'Pessoa'},'proof':recordProof,
     });
     final question=SharedQuestion('builtin','q1','Pergunta exata');
     await link.allowAnswer(scope,question,true);
@@ -53,10 +63,12 @@ void main() {
       'epoch':epoch,'peer':peer,'authorScope':'builtin','questionId':'q1',
       'prompt':'Pergunta exata','enabled':true,
     });
-    await link.removeAnswer(scope,recordId,question);
+    final answerBinding=await link.reserveAnswer(scope,'answer:local-1',question);
+    final revealProof=await link.answerProof(scope,question);
+    await link.removeAnswer(answerBinding,question,proof:revealProof);
     expect(calls.last.arguments,{
-      'epoch':epoch,'peer':peer,'id':recordId,'authorScope':'builtin','questionId':'q1',
-      'prompt':'Pergunta exata','response':'','when':'','deleted':true,
+      'epoch':epoch,'peer':peer,'source':'answer:local-1','id':secondId,'authorScope':'builtin','questionId':'q1',
+      'prompt':'Pergunta exata','response':'','when':'','deleted':true,'proof':answerProof,
     });
   });
 
