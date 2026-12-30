@@ -225,6 +225,7 @@ class _CoupleShellState extends State<CoupleShell> {
       }
       if (!mounted) return;
       await refreshLan(afterAction: true);
+      if (!mounted) return;
       // Closing an unfinished invitation revokes it. Retain only a connection
       // that the native bridge actually reports as mutually confirmed.
       final connected = lanStatus.value.phase == 'connected';

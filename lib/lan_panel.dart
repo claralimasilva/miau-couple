@@ -123,6 +123,7 @@ class _LanPairPanelState extends State<LanPairPanel> {
   }
 
   Future<void> cancel() async {
+    if (busy) return;
     await run('cancel');
     if (mounted && widget.onboarding && error == null) {
       Navigator.pop(context);
