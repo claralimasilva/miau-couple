@@ -709,4 +709,4 @@ Mocks JVM do canal nativo verificam seleção, CAS, gate, elegibilidade,
 waiting e saveAutomatic; fixture Dart verifica diff e preflight real
 de WAIT, política revogada/legado, sem proof inventado. Android AtomicFile,
 Keystore, MainActivity e execução Flutter ainda não testados neste
-ambiente; a rodada Java desta etapa será indicada separadamente. 
+ambiente. A primeira materialização excedeu o limite de argumentos do processo antes de compilar; dividida por arquivo e removida somente a nova quebra de linha do heredoc. **18/18 blobs Java idênticos ao Git** foram verificados antes da única rodada. Resultado: **1.006 verificações sintéticas Java PASS** (340 + 143 + 134 + 125 + 74 + 111 + 47 + 17 + 15). São 38 novas verificações de canal e adapter/recuperação/prova. Gate OFF, sem CI/APK/publicação. 
