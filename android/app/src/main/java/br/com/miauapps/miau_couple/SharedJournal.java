@@ -92,7 +92,7 @@ final class SharedJournal {
             Objects.requireNonNull(category);
             if (revision <= 0) throw invalid("Invalid revision");
             Objects.requireNonNull(fence);
-            fields = List.copyOf(fields);
+            fields = immutable(fields);
             validatePayload(category, subject, deleted, fields);
             if ((category == Category.ANSWER) != (fence.senderReveal() > 0))
                 throw invalid("Answer reveal fence");
@@ -177,16 +177,23 @@ final class SharedJournal {
     private Version remoteReveal(String question) {
         return remoteReveals.getOrDefault(question, Version.OFF);
     }
+    // Complete current remote reveal snapshot used only by the v2 handshake.
+    // Missing previously observed version is a rollback, not consent.
+    Map<String, Version> remoteRevealVersions() {
+        return Collections.unmodifiableMap(new TreeMap<>(remoteReveals));
+    }
 
     List<Consent> consentFrames() {
-        return Arrays.stream(Category.values()).map(c ->
-                new Consent(epoch, own, c, localConsent(c))).toList();
+        List<Consent> frames = new ArrayList<>();
+        for (Category c : Category.values()) frames.add(new Consent(epoch, own, c, localConsent(c)));
+        return immutable(frames);
     }
     List<Reveal> revealFrames() {
         if (!mutuallyAllowed(Category.ANSWER)) return List.of();
-        return localReveals.entrySet().stream().map(e ->
-                new Reveal(epoch, own, e.getKey(), localConsent(Category.ANSWER).number(),
-                        remoteConsent(Category.ANSWER).number(), e.getValue())).toList();
+        List<Reveal> frames = new ArrayList<>();
+        for (var e : localReveals.entrySet()) frames.add(new Reveal(epoch, own, e.getKey(),
+                localConsent(Category.ANSWER).number(), remoteConsent(Category.ANSWER).number(), e.getValue()));
+        return immutable(frames);
     }
 
     SharedJournal allow(Category category, boolean value) {
@@ -306,7 +313,7 @@ final class SharedJournal {
             if (slot.pending() && isCurrent(slot.change()))
                 result.add(slot.change());
         }
-        return List.copyOf(result);
+        return immutable(result);
     }
 
     List<Change> peerProjection() {
@@ -316,7 +323,7 @@ final class SharedJournal {
             if (c != null && !c.deleted() && isCurrent(c))
                 result.add(c);
         }
-        return List.copyOf(result);
+        return immutable(result);
     }
 
     private boolean isCurrent(Change c) {
@@ -387,6 +394,12 @@ final class SharedJournal {
         // Enforce budget before returning candidate. No partial state escapes on failure.
         encode();
         return this;
+    }
+
+    private static <T> List<T> immutable(List<T> values) {
+        ArrayList<T> copy = new ArrayList<>(values.size());
+        for (T value : values) copy.add(Objects.requireNonNull(value));
+        return Collections.unmodifiableList(copy);
     }
 
     private static IllegalArgumentException invalid(String s) {
@@ -561,8 +574,8 @@ final class SharedJournal {
     private static String readString(DataInputStream in) throws IOException {
         int n = in.readInt();
         if (n < 0 || n > MAX_FRAME_BYTES) throw new IOException("Field size");
-        byte[] b = in.readNBytes(n);
-        if (b.length != n) throw new EOFException();
+        byte[] b = new byte[n];
+        in.readFully(b);
         return StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -676,8 +689,8 @@ final class SharedJournal {
     static Message readMessage(DataInputStream in) throws IOException {
         int n = in.readInt();
         if (n < 5 || n > MAX_FRAME_BYTES) throw new IOException("Frame size");
-        byte[] b = in.readNBytes(n);
-        if (b.length != n) throw new EOFException();
+        byte[] b = new byte[n];
+        in.readFully(b);
         return decodeMessage(b);
     }
 
@@ -775,8 +788,8 @@ final class SharedJournal {
             if (length < 0 || length > MAX_FRAME_BYTES) throw new IOException("Record length");
             Change change=null;
             if(length > 0) {
-                byte[] payload=in.readNBytes(length);
-                if(payload.length!=length) throw new EOFException();
+                byte[] payload=new byte[length];
+                in.readFully(payload);
                 Message message=decodeMessage(payload);
                 if(!(message instanceof Change record) || !id.equals(record.id())
                         || !epoch.equals(record.epoch()) || !(outgoing ? own : peer).equals(record.sender())

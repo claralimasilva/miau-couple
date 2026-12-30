@@ -27,7 +27,9 @@ final class VaultStorage {
     private static final byte[] WRAP_CONTEXT = "miau-couple/wrapped-key/v1".getBytes(StandardCharsets.UTF_8);
     private static final byte[] DATA_CONTEXT = "miau-couple/snapshot/v1".getBytes(StandardCharsets.UTF_8);
     private static final byte[] LAN_CONTEXT = "miau-couple/lan-state/v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] SHARED_CONTEXT = "miau-couple/shared-journal/v2".getBytes(StandardCharsets.UTF_8);
     private final AtomicFile lan;
+    private final AtomicFile shared;
     private final AtomicFile wrapped;
     private final AtomicFile snapshot;
     private byte[] sessionKey;
@@ -35,6 +37,7 @@ final class VaultStorage {
     VaultStorage(File directory) {
         wrapped = new AtomicFile(new File(directory, "wrapped-key.v1"));
         lan = new AtomicFile(new File(directory, "lan-state.v1"));
+        shared = new AtomicFile(new File(directory, "shared-journal.v2"));
         snapshot = new AtomicFile(new File(directory, "snapshot.v1"));
     }
 
@@ -42,7 +45,7 @@ final class VaultStorage {
         boolean existing = wrapped.getBaseFile().exists();
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if ((existing && !store.containsAlias(KEY_ALIAS)) || (!existing && snapshot.getBaseFile().exists())) {
+        if ((existing && !store.containsAlias(KEY_ALIAS)) || (!existing && (snapshot.getBaseFile().exists() || lan.getBaseFile().exists() || shared.getBaseFile().exists()))) {
             throw new IllegalStateException("Missing vault key");
         }
         if (!store.containsAlias(KEY_ALIAS)) {
@@ -158,6 +161,83 @@ final class VaultStorage {
         } finally {
             Arrays.fill(plain, (byte) 0);
         }
+    }
+
+    private LanState requirePair(String epoch, String peer) throws Exception {
+        LanState state = readLan();
+        if (!state.paired() || !state.epoch().equals(epoch) || !state.pin().equals(peer))
+            throw new IOException("Shared journal has no active peer");
+        return state;
+    }
+
+    /**
+     * Initializing a v2 pairing is two ordered durable writes: journal, then
+     * state marker. No message or projection can escape before both succeed.
+     * If the marker exists but the journal is missing/corrupt, never recreate
+     * it under the same epoch. If process dies between writes, authenticate the
+     * existing exact journal before completing its marker on next open.
+     */
+    synchronized SharedJournal openShared(String epoch, String own, String peer) throws Exception {
+        LanState state = requirePair(epoch, peer);
+        SecretKey key = dataKey();
+        SharedJournal journal;
+        byte[] sealed;
+        try {
+            sealed = readSharedSealed();
+        } catch (java.io.FileNotFoundException absent) {
+            if (shared.getBaseFile().exists() || state.sharedRequired()) throw absent;
+            journal = new SharedJournal(epoch, own, peer);
+            saveSharedBytes(key, journal);
+            saveLan(state.requireShared());
+            return journal;
+        }
+        Cipher cipher = newCipher(key, sealed);
+        cipher.updateAAD(SHARED_CONTEXT);
+        byte[] plain = cipher.doFinal(sealed, NONCE_BYTES, sealed.length - NONCE_BYTES);
+        try {
+            journal = SharedJournal.decode(plain, epoch, own, peer);
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+        }
+        if (!state.sharedRequired()) saveLan(state.requireShared());
+        return journal;
+    }
+
+    synchronized void saveShared(SharedJournal candidate, String own) throws Exception {
+        LanState state = requirePair(candidate.epoch(), candidate.peer());
+        if (!state.sharedRequired() || !candidate.own().equals(own))
+            throw new IOException("Wrong shared journal identity");
+        saveSharedBytes(dataKey(), candidate);
+    }
+
+    private void saveSharedBytes(SecretKey key, SharedJournal journal) throws Exception {
+        byte[] plain = journal.encode();
+        try {
+            if (plain.length > SharedJournal.MAX_STATE_BYTES) throw new IOException("Shared journal limit");
+            atomicWrite(shared, encrypt(newCipher(key, null), SHARED_CONTEXT, plain));
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+        }
+    }
+
+    private byte[] readSharedSealed() throws Exception {
+        try (java.io.FileInputStream in = shared.openRead()) {
+            long length = in.getChannel().size();
+            if (length < NONCE_BYTES + TAG_BITS / 8 ||
+                    length > SharedJournal.MAX_STATE_BYTES + NONCE_BYTES + TAG_BITS / 8)
+                throw new IOException("Shared journal container size");
+            byte[] sealed = new byte[(int) length];
+            new java.io.DataInputStream(in).readFully(sealed);
+            if (in.read() != -1) throw new IOException("Shared journal changed during read");
+            return sealed;
+        }
+    }
+
+    /** Only after the old pairing is durably revoked, never on ordinary lock. */
+    synchronized void discardSharedAfterForget() throws Exception {
+        if (readLan().paired()) throw new IOException("Pair still active");
+        shared.delete();
+        if (shared.getBaseFile().exists()) throw new IOException("Shared journal removal failed");
     }
 
     private static Cipher newCipher(SecretKey key, byte[] sealed) throws Exception {

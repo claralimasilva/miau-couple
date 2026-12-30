@@ -9,16 +9,20 @@ import java.security.SecureRandom;
 import java.util.Set;
 import java.util.UUID;
 
-/** The only data contract for the LAN transport. Never accepts a CoupleData snapshot. */
+/** Legacy mood wire contract and durable pairing marker. Never accepts CoupleData. */
 record LanState(String pin, String epoch, long issued, long pending, String mood,
-                long received, String peerMood, long receivedAt) {
+                long received, String peerMood, long receivedAt, boolean sharedRequired) {
+    LanState(String pin, String epoch, long issued, long pending, String mood,
+             long received, String peerMood, long receivedAt) {
+        this(pin, epoch, issued, pending, mood, received, peerMood, receivedAt, false);
+    }
     static final Set<String> MOODS = Set.of("happy", "love", "sad", "angry", "scared", "shocked");
     static final LanState EMPTY = new LanState("", "", 0, 0, "", 0, "", 0);
 
     LanState {
         if (pin.isEmpty()) {
             if (!epoch.isEmpty() || issued != 0 || pending != 0 || !mood.isEmpty() ||
-                received != 0 || !peerMood.isEmpty() || receivedAt != 0)
+                received != 0 || !peerMood.isEmpty() || receivedAt != 0 || sharedRequired)
                 throw new IllegalArgumentException("Invalid empty state");
         } else if (!validPin(pin) || !validId(epoch) || issued < 0 || pending < 0 ||
             pending > issued || received < 0 || receivedAt < 0 ||
@@ -30,6 +34,12 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
     }
 
     boolean paired() { return !pin.isEmpty(); }
+
+    LanState requireShared() {
+        if (!paired()) throw new IllegalStateException("No peer");
+        if (sharedRequired) return this;
+        return new LanState(pin, epoch, issued, pending, mood, received, peerMood, receivedAt, true);
+    }
 
     static boolean validPin(String value) { return value.matches("[0-9a-f]{64}"); }
 
@@ -51,7 +61,7 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
         if (!paired() || !MOODS.contains(value) || issued == Long.MAX_VALUE)
             throw new IllegalArgumentException("Invalid mood");
         long next = issued + 1;
-        return new LanState(pin, epoch, next, next, value, received, peerMood, receivedAt);
+        return new LanState(pin, epoch, next, next, value, received, peerMood, receivedAt, sharedRequired);
     }
 
     record Frame(String epoch, long sequence, String mood, long ack) {
@@ -88,11 +98,11 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
             throw new IllegalArgumentException("Conflicting duplicate");
         }
         return new LanState(pin, epoch, issued, nextPending, nextMood,
-            nextReceived, nextPeerMood, nextAt);
+            nextReceived, nextPeerMood, nextAt, sharedRequired);
     }
 
     String encode() {
-        return String.join("\n", "miau-lan-state-v1", pin, epoch,
+        return String.join("\n", sharedRequired ? "miau-lan-state-v2" : "miau-lan-state-v1", pin, epoch,
             Long.toString(issued), Long.toString(pending), mood,
             Long.toString(received), peerMood, Long.toString(receivedAt));
     }
@@ -101,11 +111,12 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
         if (raw == null) return EMPTY;
         if (raw.length() > 512) throw new IllegalArgumentException("Invalid state length");
         String[] parts = raw.split("\n", -1);
-        if (parts.length != 9 || !parts[0].equals("miau-lan-state-v1"))
+        if (parts.length != 9 || (!parts[0].equals("miau-lan-state-v1") &&
+                !parts[0].equals("miau-lan-state-v2")))
             throw new IllegalArgumentException("Invalid version");
         return new LanState(parts[1], parts[2], Long.parseLong(parts[3]),
             Long.parseLong(parts[4]), parts[5], Long.parseLong(parts[6]), parts[7],
-            Long.parseLong(parts[8]));
+            Long.parseLong(parts[8]), parts[0].equals("miau-lan-state-v2"));
     }
 
     static String hex(byte[] bytes, int count) {
@@ -137,6 +148,18 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
         // 40 bits of the transcript digest, grouped for physical comparison.
         String hex = hex(digest, 5).toUpperCase(java.util.Locale.ROOT);
         return hex.substring(0, 5) + " " + hex.substring(5);
+    }
+
+    static String sharedConfirmationCode(String serverPin, String clientPin, String invite,
+                                         String epoch, String serverNonce, String clientNonce) throws Exception {
+        if (!validPin(serverPin) || !validPin(clientPin) || !validId(invite) || !validId(epoch) ||
+            !validNonce(serverNonce) || !validNonce(clientNonce) || serverPin.equals(clientPin))
+            throw new IllegalArgumentException("Invalid shared confirmation");
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(String.join("\n",
+            "miau-couple/lan-confirmation/v2", "miau-couple-lan-v2", serverPin, clientPin,
+            invite, epoch, serverNonce, clientNonce).getBytes(StandardCharsets.US_ASCII));
+        String code = hex(digest, 5).toUpperCase(java.util.Locale.ROOT);
+        return code.substring(0, 5) + " " + code.substring(5);
     }
 
     static void writeField(DataOutputStream out, String value) throws IOException {

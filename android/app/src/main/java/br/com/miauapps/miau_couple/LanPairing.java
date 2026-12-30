@@ -13,6 +13,17 @@ import java.util.function.LongSupplier;
  */
 final class LanPairing {
     static final String VERSION = "miau-couple-lan-v1";
+    static final String SHARED_VERSION = "miau-couple-lan-v2";
+
+    enum Protocol {
+        LEGACY(VERSION), SHARED(SHARED_VERSION);
+        final String wire;
+        Protocol(String wire) { this.wire = wire; }
+        static Protocol parse(String wire) throws IOException {
+            for (Protocol p : values()) if (p.wire.equals(wire)) return p;
+            throw new IOException("Unsupported protocol");
+        }
+    }
 
     record Display(String token, String code) {
         String proof() { return token + ":" + code; }
@@ -112,18 +123,28 @@ final class LanPairing {
      */
     static void server(DataInputStream in, DataOutputStream out, Invitation invitation,
                        LanState initial, String own, String peer, Hooks hooks) throws Exception {
+        server(in, out, invitation, initial, own, peer, Protocol.LEGACY, hooks);
+    }
+
+    static void server(DataInputStream in, DataOutputStream out, Invitation invitation,
+                       LanState initial, String own, String peer, Protocol protocol,
+                       Hooks hooks) throws Exception {
         checkIdentity(initial, own, peer);
+        if (initial.sharedRequired() && protocol != Protocol.SHARED)
+            throw new IOException("Shared pairing cannot fall back to legacy");
         long end = invitation.deadline();
         deadline(hooks, end);
-        if (!LanState.readField(in).equals(VERSION)) throw new IOException("Wrong protocol");
+        if (!LanState.readField(in).equals(protocol.wire)) throw new IOException("Wrong protocol");
         invitation.verify(LanState.readField(in), hooks.now());
         String remoteEpoch = LanState.readField(in), clientNonce = LanState.readField(in);
         if (!remoteEpoch.equals(initial.epoch())) throw new IOException("Old pairing");
         String epoch = initial.paired() ? initial.epoch() : invitation.id();
         String serverNonce = LanState.nonce();
-        String code = LanState.confirmationCode(own, peer, invitation.id(), serverNonce, clientNonce);
+        String code = protocol == Protocol.SHARED
+            ? LanState.sharedConfirmationCode(own, peer, invitation.id(), epoch, serverNonce, clientNonce)
+            : LanState.confirmationCode(own, peer, invitation.id(), serverNonce, clientNonce);
         deadline(hooks, end);
-        LanState.writeField(out, VERSION);
+        LanState.writeField(out, protocol.wire);
         LanState.writeField(out, epoch);
         LanState.writeField(out, serverNonce);
         out.flush();
@@ -145,20 +166,30 @@ final class LanPairing {
     /** Client counterpart; return only after server's durable commit ACK. */
     static void client(DataInputStream in, DataOutputStream out, String inviteId, long end,
                        LanState initial, String own, String peer, Hooks hooks) throws Exception {
+        client(in, out, inviteId, end, initial, own, peer, Protocol.LEGACY, hooks);
+    }
+
+    static void client(DataInputStream in, DataOutputStream out, String inviteId, long end,
+                       LanState initial, String own, String peer, Protocol protocol,
+                       Hooks hooks) throws Exception {
         checkIdentity(initial, own, peer);
+        if (initial.sharedRequired() && protocol != Protocol.SHARED)
+            throw new IOException("Shared pairing cannot fall back to legacy");
         if (!LanState.validId(inviteId)) throw new IOException("Invalid invitation");
         String clientNonce = LanState.nonce();
         deadline(hooks, end);
-        LanState.writeField(out, VERSION);
+        LanState.writeField(out, protocol.wire);
         LanState.writeField(out, inviteId);
         LanState.writeField(out, initial.epoch());
         LanState.writeField(out, clientNonce);
         out.flush();
-        if (!LanState.readField(in).equals(VERSION)) throw new IOException("Wrong protocol");
+        if (!LanState.readField(in).equals(protocol.wire)) throw new IOException("Wrong protocol");
         String epoch = LanState.readField(in), serverNonce = LanState.readField(in);
         if (!epoch.equals(initial.paired() ? initial.epoch() : inviteId))
             throw new IOException("Wrong epoch");
-        String code = LanState.confirmationCode(peer, own, inviteId, serverNonce, clientNonce);
+        String code = protocol == Protocol.SHARED
+            ? LanState.sharedConfirmationCode(peer, own, inviteId, epoch, serverNonce, clientNonce)
+            : LanState.confirmationCode(peer, own, inviteId, serverNonce, clientNonce);
 
         hooks.confirmHuman(code, end);
         deadline(hooks, end);

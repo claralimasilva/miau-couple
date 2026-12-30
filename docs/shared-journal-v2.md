@@ -1,15 +1,18 @@
 # Miau Couple · compartilhamento P2P v2 (núcleo candidato)
 
-**Status:** núcleo local independente, **sem bridge de produção**. O APK atual continua
-compartilhando apenas humor pelo protocolo v1. Não promete sincronização dos outros
+**Status:** núcleo e adaptador Android nativo candidato, **sem bridge de produção para v2**. O APK atual continua compartilhando apenas humor pelo protocolo v1. O adaptador
+possui chamadas internas explícitas v2; o MethodChannel e UI permanecem v1. Não promete sincronização dos outros
 recursos, acesso pela internet, notificações remotas ou restauração de backups. Nenhuma
 transmissão real, permissão, chave, servidor, banco ou configuração de rede foi alterada.
 
 Base: `d9cf383b05c17c80bf50fdf6e7b96ba1df1af7d7`. A primeira rodada Java 21
 compilou o núcleo e passou 107 verificações em dois peers. A revisão de segurança
 vinculou o reveal a prompt e autor, validou autoridade persistente DAILY e a rodada
-revisada Java 21 passou 129 verificações sintéticas. Nenhum Flutter ou
-Android físico foi executado; o código abaixo ainda precisa de integração e revisão.
+revisada Java 21 passou 129 verificações sintéticas. Adaptador posterior: 129
+journal + 143 legacy TLS + 52 TLS v2, total 324 checks, compilação com source/target17
+no JRE21 (a opção --release17 indisponível nesse ambiente); sem Gradle/SDK/Flutter
+ou Android físico. Os testes de armazenamento v2 são adaptador sintético AES-GCM,
+não execução do AtomicFile/AndroidKeyStore real. A integração de UI espera revisão.
 
 ## Divisão do aplicativo
 
@@ -51,7 +54,7 @@ Android físico foi executado; o código abaixo ainda precisa de integração e 
    confirmação, validade ou consentimento. Pareamento existente v1 pode ser mantido
    se ambos comprovarem mesmas chaves/pairing epoch durante a renegociação.
 5. **Persistência**: `SharedJournal` é puro Java, sem I/O ou criptografia própria.
-   Adaptador futuro deve cifrar `encode()` com AES/GCM e AAD novo
+   Adaptador nativo candidato cifra `encode()` com AES/GCM e AAD novo
    (`miau-couple/shared-journal/v2`), chave de sessão do cofre existente,
    `AtomicFile` em `getNoBackupFilesDir()`. Não incluir projeção/diário no ZIP
    exportado; backup continua apenas cofre pessoal no escopo atual. Validar epoch,
@@ -61,11 +64,18 @@ Android físico foi executado; o código abaixo ainda precisa de integração e 
    o diário compartilhado antigo depois de revogação durável, preservar cofre local.
    Nenhuma migração apaga o arquivo v1 se v2 estiver ausente/corrompido. Bloquear
    transmissão v2 em caso de falha do diário, nunca recriar um vazio sob o mesmo epoch
-   após detectar corrupção, e nunca reativar vínculo aposentado.
+   após detectar corrupção, e nunca reativar vínculo aposentado. O marcador
+   persistente em LanState é introduzido APÓS gravar o diário e antes de qualquer
+   controle/projeção. A falta/corrupção do diário marcado bloqueia toda a sessão;
+   um aplicativo v1 não interpreta esse marcador e não se tenta downgrade.
 6. **Envios**: cada conexão autenticada primeiro troca controles de consentimento
    (versões monotônicas próprias e remotas), depois reveal por pergunta, um registro
    pendente de cada vez, confirmações da revisão exata. Antes de cada frame, checar
-   geração, presença, consentimentos vigentes e epoch. Um disconnect antes de ACK
+   geração, presença, consentimentos vigentes e epoch. O batch de controles é
+   completo por rodada; categoria/reveal com versão anterior ou omissão de reveal
+   conhecido fecha a sessão antes de enviar dados, inclusive após restauração de
+   estado antigo. A alteração local de grants encerra o socket antes de gravar a
+   nova versão; uma entrega anterior não pode ser recolhida. Um disconnect antes de ACK
    conserva o envelope. Revisões locais offline podem coalescer só do mesmo owner/ID,
    nada de mesclar registros diferentes ou descartar histórico local. Tombstones e
    watermarks persistem após excluir/revogar, não transmitem o conteúdo retirado.
@@ -121,12 +131,15 @@ todas as categorias, grant/reveal, owner collision, UTF-8, perda ACK depois de
 commit, restart, tombstone, stale/duplicate/conflict, revoke/regrant, limites de
 schema/frame/state, nomes pessoais (sem campos extras), datas, atribuição diária
 autorizada. Não usa AndroidKeyStore, LAN, rede, dados ou segredos reais. Teste de
-falha de commit é do contrato imutável, não Android AtomicFile real.
+falha de commit é do contrato imutável, não Android AtomicFile real. O script
+existente `scripts/test-native-lan.sh` acrescenta estes testes e a fixture de TLS
+1.3 v2 com dois peers e armazenamento AES-GCM sintético, sem novo workflow.
 
-Próximos gates ANTES de publicar: revisão do núcleo/contrato; implementação do
-adaptador cifrado, negociação v1/v2 e encerramento/cancelamento no LanSession;
-fixture loopback TLS v2 que prova zero transmissão sem autorização e nenhum
-receipt antes do commit; projeção UI e consentimento explícito por recurso
+Próximos gates ANTES de publicar: revisão do adaptador nativo/contrato e prova
+Android real de AtomicFile, Keystore, marcador ausente, falha de escrita e ciclo
+de bloqueio; o fixture loopback TLS v2 comprova zero envio de dados antes de
+autorização e nenhum receipt antes do commit sintético, inclusive rollback de
+controle/reveal; implementar projeção UI, bridge e consentimento explícito por recurso
 com testes 320dp, text scale 2x e duas contas sintéticas; persistência com lock,
 process restart, revogação/offline, orçamento de armazenamento; sorteio real
 coordenado, histórico e divergência de pool; prova física em dois aparelhos
