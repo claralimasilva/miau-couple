@@ -11,18 +11,22 @@ import java.util.UUID;
 
 /** Legacy mood wire contract and durable pairing marker. Never accepts CoupleData. */
 record LanState(String pin, String epoch, long issued, long pending, String mood,
-                long received, String peerMood, long receivedAt, boolean sharedRequired) {
+                long received, String peerMood, long receivedAt, SharedPhase sharedPhase, String sharedOwn) {
+    enum SharedPhase { NONE, PENDING, READY, RETIRING }
     LanState(String pin, String epoch, long issued, long pending, String mood,
              long received, String peerMood, long receivedAt) {
-        this(pin, epoch, issued, pending, mood, received, peerMood, receivedAt, false);
+        this(pin, epoch, issued, pending, mood, received, peerMood, receivedAt, SharedPhase.NONE, "");
     }
     static final Set<String> MOODS = Set.of("happy", "love", "sad", "angry", "scared", "shocked");
     static final LanState EMPTY = new LanState("", "", 0, 0, "", 0, "", 0);
 
     LanState {
+        if (sharedPhase == null || sharedOwn == null ||
+            (sharedPhase == SharedPhase.NONE ? !sharedOwn.isEmpty() : !validPin(sharedOwn) || sharedOwn.equals(pin)))
+            throw new IllegalArgumentException("Invalid shared identity marker");
         if (pin.isEmpty()) {
             if (!epoch.isEmpty() || issued != 0 || pending != 0 || !mood.isEmpty() ||
-                received != 0 || !peerMood.isEmpty() || receivedAt != 0 || sharedRequired)
+                received != 0 || !peerMood.isEmpty() || receivedAt != 0 || sharedPhase != SharedPhase.NONE)
                 throw new IllegalArgumentException("Invalid empty state");
         } else if (!validPin(pin) || !validId(epoch) || issued < 0 || pending < 0 ||
             pending > issued || received < 0 || receivedAt < 0 ||
@@ -31,14 +35,36 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
                 (!MOODS.contains(peerMood) || receivedAt == 0))) {
             throw new IllegalArgumentException("Invalid peer state");
         }
+        if (sharedPhase == SharedPhase.RETIRING &&
+            (issued != 0 || pending != 0 || !mood.isEmpty() || received != 0 || !peerMood.isEmpty() || receivedAt != 0))
+            throw new IllegalArgumentException("Retired pairing cannot retain current mood");
     }
 
-    boolean paired() { return !pin.isEmpty(); }
+    boolean paired() { return !pin.isEmpty() && sharedPhase != SharedPhase.RETIRING; }
+    boolean sharedRequired() { return sharedPhase != SharedPhase.NONE; }
+    boolean sharedPending() { return sharedPhase == SharedPhase.PENDING; }
+    boolean sharedReady() { return sharedPhase == SharedPhase.READY; }
+    boolean retiring() { return sharedPhase == SharedPhase.RETIRING; }
 
-    LanState requireShared() {
-        if (!paired()) throw new IllegalStateException("No peer");
-        if (sharedRequired) return this;
-        return new LanState(pin, epoch, issued, pending, mood, received, peerMood, receivedAt, true);
+    LanState markSharedPending(String own) {
+        if (!paired() || sharedRequired()) throw new IllegalStateException("Shared marker already set");
+        return new LanState(pin, epoch, issued, pending, mood, received, peerMood, receivedAt,
+                SharedPhase.PENDING, own);
+    }
+
+    LanState markSharedReady() {
+        if (!sharedPending()) throw new IllegalStateException("No pending shared pair");
+        return new LanState(pin, epoch, issued, pending, mood, received, peerMood, receivedAt,
+                SharedPhase.READY, sharedOwn);
+    }
+
+    LanState markRetiring() {
+        if (!paired() || !sharedRequired()) throw new IllegalStateException("No shared pair to retire");
+        return new LanState(pin, epoch, 0, 0, "", 0, "", 0, SharedPhase.RETIRING, sharedOwn);
+    }
+
+    void requireLegacy() {
+        if (sharedRequired()) throw new IllegalStateException("Shared pairing cannot use legacy mood");
     }
 
     static boolean validPin(String value) { return value.matches("[0-9a-f]{64}"); }
@@ -49,6 +75,7 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
     }
 
     LanState pair(String peer, String newEpoch) {
+        if (retiring()) throw new IllegalStateException("Retired pairing cleanup required");
         if (paired()) {
             if (!pin.equals(peer) || !epoch.equals(newEpoch))
                 throw new IllegalStateException("Old or different peer");
@@ -58,10 +85,11 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
     }
 
     LanState queue(String value) {
+        requireLegacy();
         if (!paired() || !MOODS.contains(value) || issued == Long.MAX_VALUE)
             throw new IllegalArgumentException("Invalid mood");
         long next = issued + 1;
-        return new LanState(pin, epoch, next, next, value, received, peerMood, receivedAt, sharedRequired);
+        return new LanState(pin, epoch, next, next, value, received, peerMood, receivedAt);
     }
 
     record Frame(String epoch, long sequence, String mood, long ack) {
@@ -73,11 +101,13 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
     }
 
     Frame frame() {
+        requireLegacy();
         if (!paired()) throw new IllegalStateException("No peer");
         return new Frame(epoch, pending, mood, received);
     }
 
     LanState receive(Frame frame, long now) {
+        requireLegacy();
         if (!paired() || !epoch.equals(frame.epoch()) || frame.ack() > issued)
             throw new IllegalArgumentException("Wrong epoch or acknowledgement");
         long nextPending = pending;
@@ -98,25 +128,38 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
             throw new IllegalArgumentException("Conflicting duplicate");
         }
         return new LanState(pin, epoch, issued, nextPending, nextMood,
-            nextReceived, nextPeerMood, nextAt, sharedRequired);
+            nextReceived, nextPeerMood, nextAt);
     }
 
     String encode() {
-        return String.join("\n", sharedRequired ? "miau-lan-state-v2" : "miau-lan-state-v1", pin, epoch,
+        String version = switch (sharedPhase) {
+            case NONE -> "miau-lan-state-v1";
+            case PENDING -> "miau-lan-state-v2-pending";
+            case READY -> "miau-lan-state-v2";
+            case RETIRING -> "miau-lan-state-v2-retiring";
+        };
+        String common = String.join("\n", version, pin, epoch,
             Long.toString(issued), Long.toString(pending), mood,
             Long.toString(received), peerMood, Long.toString(receivedAt));
+        return sharedRequired() ? common + "\n" + sharedOwn : common;
     }
 
     static LanState decode(String raw) {
         if (raw == null) return EMPTY;
         if (raw.length() > 512) throw new IllegalArgumentException("Invalid state length");
         String[] parts = raw.split("\n", -1);
-        if (parts.length != 9 || (!parts[0].equals("miau-lan-state-v1") &&
-                !parts[0].equals("miau-lan-state-v2")))
-            throw new IllegalArgumentException("Invalid version");
+        SharedPhase phase = switch (parts[0]) {
+            case "miau-lan-state-v1" -> SharedPhase.NONE;
+            case "miau-lan-state-v2-pending" -> SharedPhase.PENDING;
+            case "miau-lan-state-v2" -> SharedPhase.READY;
+            case "miau-lan-state-v2-retiring" -> SharedPhase.RETIRING;
+            default -> throw new IllegalArgumentException("Invalid version");
+        };
+        if (parts.length != (phase == SharedPhase.NONE ? 9 : 10))
+            throw new IllegalArgumentException("Invalid marker format");
         return new LanState(parts[1], parts[2], Long.parseLong(parts[3]),
             Long.parseLong(parts[4]), parts[5], Long.parseLong(parts[6]), parts[7],
-            Long.parseLong(parts[8]), parts[0].equals("miau-lan-state-v2"));
+            Long.parseLong(parts[8]), phase, phase == SharedPhase.NONE ? "" : parts[9]);
     }
 
     static String hex(byte[] bytes, int count) {

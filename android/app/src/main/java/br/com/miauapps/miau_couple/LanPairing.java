@@ -111,6 +111,7 @@ final class LanPairing {
 
     private static void checkIdentity(LanState initial, String own, String peer) throws IOException {
         if (!LanState.validPin(own) || !LanState.validPin(peer) || own.equals(peer) ||
+            initial.retiring() || (initial.sharedRequired() && !initial.sharedOwn().equals(own)) ||
             (initial.paired() && !initial.pin().equals(peer)))
             throw new IOException("Wrong peer identity");
     }

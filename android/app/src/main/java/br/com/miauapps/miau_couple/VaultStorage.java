@@ -45,7 +45,7 @@ final class VaultStorage {
         boolean existing = wrapped.getBaseFile().exists();
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if ((existing && !store.containsAlias(KEY_ALIAS)) || (!existing && (snapshot.getBaseFile().exists() || lan.getBaseFile().exists() || shared.getBaseFile().exists()))) {
+        if ((existing && !store.containsAlias(KEY_ALIAS)) || (!existing && (hasAtomicArtifact(snapshot) || hasAtomicArtifact(lan) || hasAtomicArtifact(shared)))) {
             throw new IllegalStateException("Missing vault key");
         }
         if (!store.containsAlias(KEY_ALIAS)) {
@@ -163,51 +163,70 @@ final class VaultStorage {
         }
     }
 
-    private LanState requirePair(String epoch, String peer) throws Exception {
+    private static boolean hasAtomicArtifact(AtomicFile file) {
+        File base=file.getBaseFile();
+        return base.exists() || new File(base.getPath()+".bak").exists()
+                || new File(base.getPath()+".new").exists();
+    }
+
+    synchronized boolean hasSharedArtifact() {
+        if (!isUnlocked()) throw new IllegalStateException("Vault locked");
+        return hasAtomicArtifact(shared);
+    }
+
+    private SharedPairPersistence.Disk sharedDisk() {
+        // All operations are called from a synchronized, unlocked vault
+        // transaction. The pure persistence state machine gates each boundary.
+        return new SharedPairPersistence.Disk() {
+            public LanState readPair() throws Exception { return readLan(); }
+            public void writePair(LanState state) throws Exception { saveLan(state); }
+            public boolean hasJournalArtifact() { return hasSharedArtifact(); }
+            public SharedJournal readJournal(String epoch, String own, String peer) throws Exception {
+                return readSharedJournal(epoch, own, peer);
+            }
+            public void writeJournal(SharedJournal journal) throws Exception {
+                saveSharedBytes(dataKey(), journal);
+            }
+            public void deleteJournal() { shared.delete(); }
+        };
+    }
+
+    synchronized LanState pairForProtocol(LanPairing.Protocol protocol) throws Exception {
+        if (protocol == LanPairing.Protocol.LEGACY) return SharedPairPersistence.legacy(sharedDisk());
         LanState state = readLan();
-        if (!state.paired() || !state.epoch().equals(epoch) || !state.pin().equals(peer))
-            throw new IOException("Shared journal has no active peer");
+        if (state.retiring() || (!state.paired() && hasSharedArtifact()))
+            throw new IOException("Old shared journal must remain blocked");
         return state;
     }
 
-    /**
-     * Initializing a v2 pairing is two ordered durable writes: journal, then
-     * state marker. No message or projection can escape before both succeed.
-     * If the marker exists but the journal is missing/corrupt, never recreate
-     * it under the same epoch. If process dies between writes, authenticate the
-     * existing exact journal before completing its marker on next open.
-     */
+    /** Actual mutual confirmation hook; no protocol ACK before this returns. */
+    synchronized LanState confirmPair(LanPairing.Protocol protocol, String own, String peer,
+                                     String epoch) throws Exception {
+        return protocol == LanPairing.Protocol.SHARED
+                ? SharedPairPersistence.confirmShared(sharedDisk(), own, peer, epoch)
+                : SharedPairPersistence.confirmLegacy(sharedDisk(), own, peer, epoch);
+    }
+
     synchronized SharedJournal openShared(String epoch, String own, String peer) throws Exception {
-        LanState state = requirePair(epoch, peer);
-        SecretKey key = dataKey();
-        SharedJournal journal;
-        byte[] sealed;
-        try {
-            sealed = readSharedSealed();
-        } catch (java.io.FileNotFoundException absent) {
-            if (shared.getBaseFile().exists() || state.sharedRequired()) throw absent;
-            journal = new SharedJournal(epoch, own, peer);
-            saveSharedBytes(key, journal);
-            saveLan(state.requireShared());
-            return journal;
-        }
-        Cipher cipher = newCipher(key, sealed);
-        cipher.updateAAD(SHARED_CONTEXT);
-        byte[] plain = cipher.doFinal(sealed, NONCE_BYTES, sealed.length - NONCE_BYTES);
-        try {
-            journal = SharedJournal.decode(plain, epoch, own, peer);
-        } finally {
-            Arrays.fill(plain, (byte) 0);
-        }
-        if (!state.sharedRequired()) saveLan(state.requireShared());
-        return journal;
+        return SharedPairPersistence.openReady(sharedDisk(), epoch, own, peer);
     }
 
     synchronized void saveShared(SharedJournal candidate, String own) throws Exception {
-        LanState state = requirePair(candidate.epoch(), candidate.peer());
-        if (!state.sharedRequired() || !candidate.own().equals(own))
-            throw new IOException("Wrong shared journal identity");
-        saveSharedBytes(dataKey(), candidate);
+        SharedPairPersistence.saveReady(sharedDisk(), candidate, own);
+    }
+
+    synchronized void forgetPair(String own) throws Exception {
+        SharedPairPersistence.forget(sharedDisk(), own);
+    }
+
+    private SharedJournal readSharedJournal(String epoch, String own, String peer) throws Exception {
+        SecretKey key=dataKey();
+        byte[] sealed=readSharedSealed();
+        Cipher cipher=newCipher(key,sealed);
+        cipher.updateAAD(SHARED_CONTEXT);
+        byte[] plain=cipher.doFinal(sealed,NONCE_BYTES,sealed.length-NONCE_BYTES);
+        try { return SharedJournal.decode(plain,epoch,own,peer); }
+        finally { Arrays.fill(plain,(byte)0); }
     }
 
     private void saveSharedBytes(SecretKey key, SharedJournal journal) throws Exception {
@@ -231,13 +250,6 @@ final class VaultStorage {
             if (in.read() != -1) throw new IOException("Shared journal changed during read");
             return sealed;
         }
-    }
-
-    /** Only after the old pairing is durably revoked, never on ordinary lock. */
-    synchronized void discardSharedAfterForget() throws Exception {
-        if (readLan().paired()) throw new IOException("Pair still active");
-        shared.delete();
-        if (shared.getBaseFile().exists()) throw new IOException("Shared journal removal failed");
     }
 
     private static Cipher newCipher(SecretKey key, byte[] sealed) throws Exception {

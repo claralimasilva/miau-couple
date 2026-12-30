@@ -97,25 +97,29 @@ final class LanSession {
             throw new IOException("Session closed");
     }
 
-    private synchronized LanState state(long generation) throws Exception {
+    private synchronized LanState state(long generation, LanPairing.Protocol protocol) throws Exception {
         current(generation);
-        return vault.readLan();
+        if (activeProtocol != protocol) throw new IOException("Changed connection protocol");
+        return vault.pairForProtocol(protocol);
     }
 
-    private synchronized void persistPair(long generation, String peer, String epoch) throws Exception {
+    private synchronized void persistPair(long generation, String own, String peer, String epoch,
+                                          LanPairing.Protocol protocol) throws Exception {
         current(generation);
-        LanState state = vault.readLan();
-        LanState next = state.pair(peer, epoch);
-        if (!next.equals(state)) vault.saveLan(next);
+        if (activeProtocol != protocol) throw new IOException("Changed connection protocol");
+        // The v2 hook durably writes PENDING + exact encrypted journal + READY
+        // before LanPairing can acknowledge. Legacy has a separate fail-closed gate.
+        vault.confirmPair(protocol, own, peer, epoch);
+        current(generation);
     }
 
     private synchronized LanState.Frame frame(long generation) throws Exception {
-        return state(generation).frame();
+        return state(generation, LanPairing.Protocol.LEGACY).frame();
     }
 
     private synchronized void receive(long generation, LanState.Frame frame) throws Exception {
         current(generation);
-        LanState previous = vault.readLan();
+        LanState previous = state(generation, LanPairing.Protocol.LEGACY);
         LanState next = previous.receive(frame, System.currentTimeMillis());
         if (!next.equals(previous)) vault.saveLan(next);
         // Only expose a newly received mood after its durable authenticated write.
@@ -126,35 +130,44 @@ final class LanSession {
         requireAccess();
         LanState state = vault.readLan();
         Map<String, Object> result = new HashMap<>();
+        boolean artifact = vault.hasSharedArtifact();
+        boolean sharedTransport = activeProtocol == LanPairing.Protocol.SHARED;
+        boolean legacyBlocked = state.sharedRequired() || artifact || sharedTransport;
+        SharedPairPersistence.LegacyMood legacyMood = SharedPairPersistence.legacyMood(state, artifact, sharedTransport);
         result.put("phase", phase);
-        result.put("message", message);
+        result.put("message", legacyBlocked && message.isEmpty()
+                ? "Vínculo compartilhado: o humor antigo não será sincronizado." : message);
         result.put("qr", qr);
         result.put("matrix", matrix);
         result.put("code", code);
         result.put("confirmationToken", confirmation == null ? "" : confirmation.display().token());
         result.put("paired", state.paired());
-        result.put("pending", state.pending() != 0);
-        result.put("peerMood", state.peerMood());
-        result.put("receivedAt", state.receivedAt());
-        result.put("receivedSequence", state.received());
+        // Legacy UI never treats pre-upgrade mood/ACK as current shared data.
+        // The typed v2 projection is separate, currently not exposed to Flutter.
+        result.put("pending", legacyMood.pending());
+        result.put("peerMood", legacyMood.peerMood());
+        result.put("receivedAt", legacyMood.receivedAt());
+        result.put("receivedSequence", legacyMood.receivedSequence());
         return result;
     }
 
     synchronized void queueMood(String value) throws Exception {
         requireAccess();
-        if (vault.readLan().sharedRequired() || activeProtocol == LanPairing.Protocol.SHARED)
-            throw new IOException("Use shared mood consent");
-        vault.saveLan(vault.readLan().queue(value));
+        if (activeProtocol == LanPairing.Protocol.SHARED) throw new IOException("Use shared mood consent");
+        vault.saveLan(vault.pairForProtocol(LanPairing.Protocol.LEGACY).queue(value));
         message = "Humor salvo para envio.";
     }
 
     synchronized void forget() throws Exception {
         requireAccess();
         stop();
-        // Durable revocation. The retired epoch cannot be reused; the other
-        // device must explicitly forget the old pairing before a fresh one.
-        vault.saveLan(LanState.EMPTY);
-        vault.discardSharedAfterForget();
+        // For v2, a durable RETIRING marker clears the active pair before
+        // authenticating/deleting its exact old journal. A crash cannot leave
+        // an unidentified journal accessible to v1 or a fresh pairing.
+        LanState previous = vault.readLan();
+        String own = previous.sharedRequired() || vault.hasSharedArtifact()
+                ? LanTls.fingerprint(identity().certificate()) : "";
+        vault.forgetPair(own);
         message = "Vínculo e dados recebidos removidos neste aparelho.";
     }
 
@@ -180,9 +193,7 @@ final class LanSession {
 
     private void invite(LanPairing.Protocol protocol) throws Exception {
         requireAccess();
-        LanState state = vault.readLan(); // Fail closed if encrypted state cannot be opened.
-        if (state.sharedRequired() && protocol != LanPairing.Protocol.SHARED)
-            throw new IOException("Shared pairing requires v2");
+        vault.pairForProtocol(protocol); // Orphan/retired journal also blocks legacy.
         stop();
         activeProtocol = protocol;
         long generation = serial;
@@ -203,9 +214,7 @@ final class LanSession {
         Invitation invitation = Invitation.parse(value);
         if (invitation.protocol() != expected)
             throw new IOException("Update both apps; wrong invitation version");
-        LanState state = vault.readLan();
-        if (state.sharedRequired() && expected != LanPairing.Protocol.SHARED)
-            throw new IOException("Shared pairing requires v2");
+        LanState state = vault.pairForProtocol(expected);
         if (state.paired() && !state.pin().equals(invitation.pin()))
             throw new IllegalArgumentException("Different paired device");
         stop();
@@ -284,7 +293,7 @@ final class LanSession {
         return confirmation;
     }
 
-    private LanPairing.Hooks hooks(long generation) {
+    private LanPairing.Hooks hooks(long generation, String own, LanPairing.Protocol protocol) {
         return new LanPairing.Hooks() {
             @Override public long now() { return SystemClock.elapsedRealtime(); }
             @Override public void current() throws Exception { LanSession.this.current(generation); }
@@ -295,7 +304,7 @@ final class LanSession {
                 LanSession.this.current(generation);
             }
             @Override public void persist(String peer, String epoch) throws Exception {
-                persistPair(generation, peer, epoch);
+                persistPair(generation, own, peer, epoch, protocol);
             }
         };
     }
@@ -316,11 +325,12 @@ final class LanSession {
     private synchronized SharedExchange.Store sharedStore(long generation, String own, String peer) throws Exception {
         current(generation);
         LanState initial = vault.readLan();
-        if (!initial.paired() || !initial.pin().equals(peer) || activeProtocol != LanPairing.Protocol.SHARED)
+        if (!initial.paired() || !initial.sharedReady() || !initial.sharedOwn().equals(own)
+                || !initial.pin().equals(peer) || activeProtocol != LanPairing.Protocol.SHARED)
             throw new IOException("Shared transport not confirmed");
         String epoch = initial.epoch();
-        // Initialize and persist the marker before returning a store capable of
-        // sending controls, let alone data. Any storage failure closes the session.
+        // Marker and exact journal already durable at the pairing ACK.
+        // Read it again; missing/corrupt READY state never gets recreated.
         vault.openShared(epoch, own, peer);
         return new SharedExchange.Store() {
             @Override public void current() throws Exception {
@@ -351,7 +361,7 @@ final class LanSession {
     private void checkShared(long generation, String epoch, String peer) throws Exception {
         current(generation);
         LanState state = vault.readLan();
-        if (activeProtocol != LanPairing.Protocol.SHARED || !state.sharedRequired()
+        if (activeProtocol != LanPairing.Protocol.SHARED || !state.sharedReady()
                 || !state.paired() || !state.pin().equals(peer) || !state.epoch().equals(epoch))
             throw new IOException("Shared session retired");
     }
@@ -359,7 +369,7 @@ final class LanSession {
     private SharedJournal localShared() throws Exception {
         requireAccess();
         LanState state = vault.readLan();
-        if (!state.paired() || !state.sharedRequired())
+        if (!state.paired() || !state.sharedReady())
             throw new IOException("Shared pairing not initialized");
         return vault.openShared(state.epoch(), LanTls.fingerprint(identity().certificate()), state.pin());
     }
@@ -519,7 +529,7 @@ final class LanSession {
         Wifi wifi = wifi();
         LanTls.Identity identity = identity();
         String ownPin = LanTls.fingerprint(identity.certificate());
-        LanState initial = state(generation);
+        LanState initial = state(generation, protocol);
         try (ServerSocket listener = new ServerSocket()) {
             register(generation, listener);
             listener.bind(new InetSocketAddress(wifi.address(), 0), 1);
@@ -544,7 +554,7 @@ final class LanSession {
                     DataInputStream in = new DataInputStream(tls.getInputStream());
                     DataOutputStream out = new DataOutputStream(tls.getOutputStream());
                     String peer = LanTls.peerPin(tls);
-                    LanPairing.server(in, out, gate, initial, ownPin, peer, protocol, hooks(generation));
+                    LanPairing.server(in, out, gate, initial, ownPin, peer, protocol, hooks(generation, ownPin, protocol));
                     SharedExchange.Store store = protocol == LanPairing.Protocol.SHARED
                         ? sharedStore(generation, ownPin, peer) : null;
                     connected(generation);
@@ -566,7 +576,7 @@ final class LanSession {
         current(generation);
         Wifi wifi = wifi();
         if (!wifi.contains(target.address())) throw new IOException("Wrong Wi-Fi subnet");
-        LanState initial = state(generation);
+        LanState initial = state(generation, target.protocol());
         if (initial.paired() && !initial.pin().equals(target.pin()))
             throw new IOException("Different paired device");
         LanTls.Identity identity = identity();
@@ -580,7 +590,7 @@ final class LanSession {
                 DataOutputStream out = new DataOutputStream(tls.getOutputStream());
                 String peer = LanTls.peerPin(tls);
                 LanPairing.client(in, out, target.id(), SystemClock.elapsedRealtime() + INVITE_MS,
-                    initial, ownPin, peer, target.protocol(), hooks(generation));
+                    initial, ownPin, peer, target.protocol(), hooks(generation, ownPin, target.protocol()));
                 SharedExchange.Store store = target.protocol() == LanPairing.Protocol.SHARED
                     ? sharedStore(generation, ownPin, peer) : null;
                 connected(generation);

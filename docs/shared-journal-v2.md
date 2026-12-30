@@ -12,7 +12,9 @@ revisada Java 21 passou 129 verificações sintéticas. Adaptador posterior: 129
 journal + 143 legacy TLS + 52 TLS v2, total 324 checks, compilação com source/target17
 no JRE21 (a opção --release17 indisponível nesse ambiente); sem Gradle/SDK/Flutter
 ou Android físico. Os testes de armazenamento v2 são adaptador sintético AES-GCM,
-não execução do AtomicFile/AndroidKeyStore real. A integração de UI espera revisão.
+não execução do AtomicFile/AndroidKeyStore real. A revisão de persistência posterior
+passou 340 checks de crash-boundary/marker + 129 journal + 143 v1 TLS + 57 v2 TLS
+= 669 verificações sintéticas. A integração de UI espera revisão.
 
 ## Divisão do aplicativo
 
@@ -52,7 +54,9 @@ não execução do AtomicFile/AndroidKeyStore real. A integração de UI espera 
    Um convite v2 desconhecido deve ser rejeitado com orientação de atualizar ambos.
    Não habilitar protocolo legado quando uma falha v2 for de autenticação,
    confirmação, validade ou consentimento. Pareamento existente v1 pode ser mantido
-   se ambos comprovarem mesmas chaves/pairing epoch durante a renegociação.
+   se ambos comprovarem mesmas chaves/pairing epoch durante a renegociação. Depois
+   de qualquer marcador compartilhado durável, nenhuma chamada legacy invite,
+   connect, persist, frame, receive, queue ou status pode readmitir dados v1.
 5. **Persistência**: `SharedJournal` é puro Java, sem I/O ou criptografia própria.
    Adaptador nativo candidato cifra `encode()` com AES/GCM e AAD novo
    (`miau-couple/shared-journal/v2`), chave de sessão do cofre existente,
@@ -64,10 +68,22 @@ não execução do AtomicFile/AndroidKeyStore real. A integração de UI espera 
    o diário compartilhado antigo depois de revogação durável, preservar cofre local.
    Nenhuma migração apaga o arquivo v1 se v2 estiver ausente/corrompido. Bloquear
    transmissão v2 em caso de falha do diário, nunca recriar um vazio sob o mesmo epoch
-   após detectar corrupção, e nunca reativar vínculo aposentado. O marcador
-   persistente em LanState é introduzido APÓS gravar o diário e antes de qualquer
-   controle/projeção. A falta/corrupção do diário marcado bloqueia toda a sessão;
-   um aplicativo v1 não interpreta esse marcador e não se tenta downgrade.
+   após detectar corrupção, e nunca reativar vínculo aposentado. O hook de persistência
+   do pareamento v2 escreve PRIMEIRO o marcador PENDING com owner/peer/epoch exatos,
+   depois o diário autenticado e seu readback, por último READY. Nenhum ACK de
+   confirmação, controle ou projeção antes do READY durável. Um reinício durante
+   PENDING só prossegue em uma nova confirmação mútua com os mesmos fingerprints
+   e epoch; nenhuma projeção/ACK antes disso. Se a outra pessoa nunca persistiu o
+   mesmo vínculo, o protocolo rejeita a divergência e exige esquecer explicitamente.
+   Em READY, diário ausente/corrompido nunca é recriado. V1 bloqueado em PENDING,
+   READY, RETIRING, ou mesmo qualquer artefato de diário sem marcador (base/.bak/.new).
+   O status legado não mostra humor antigo ou ACK desses vínculos; seu histórico
+   continua no arquivo local até esquecer. Para apagar, escrever RETIRING primeiro,
+   vínculo inativo e identidade velha preservada para autenticar o diário antes de
+   removê-lo; somente após a prova de remoção escrever EMPTY. Reinício retoma essa
+   limpeza apenas ao esquecer explicitamente. Artefato sem identidade verificável ou
+   corrompido fica preservado e bloqueado, nunca apagado por dedução. Um aplicativo
+   v1 não interpreta o marcador e nenhuma falha provoca downgrade automático.
 6. **Envios**: cada conexão autenticada primeiro troca controles de consentimento
    (versões monotônicas próprias e remotas), depois reveal por pergunta, um registro
    pendente de cada vez, confirmações da revisão exata. Antes de cada frame, checar
@@ -132,8 +148,11 @@ commit, restart, tombstone, stale/duplicate/conflict, revoke/regrant, limites de
 schema/frame/state, nomes pessoais (sem campos extras), datas, atribuição diária
 autorizada. Não usa AndroidKeyStore, LAN, rede, dados ou segredos reais. Teste de
 falha de commit é do contrato imutável, não Android AtomicFile real. O script
-existente `scripts/test-native-lan.sh` acrescenta estes testes e a fixture de TLS
-1.3 v2 com dois peers e armazenamento AES-GCM sintético, sem novo workflow.
+existente `scripts/test-native-lan.sh` inclui também a fixture de TLS 1.3 v2 com
+armazenamento AES-GCM sintético e o teste do mesmo SharedPairPersistence usado
+pelo VaultStorage. Há crashes antes/depois de cada fronteira de gravação real
+modelada; o fixture TLS usa o hook de persistência v2, inclusive falha do diário
+antes do ACK de pareamento. Sem novo workflow.
 
 Próximos gates ANTES de publicar: revisão do adaptador nativo/contrato e prova
 Android real de AtomicFile, Keystore, marcador ausente, falha de escrita e ciclo

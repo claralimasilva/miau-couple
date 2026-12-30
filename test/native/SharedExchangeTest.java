@@ -53,16 +53,17 @@ final class SharedExchangeTest {
      * boundary. Restart reuses encrypted bytes/key, not an in-memory journal.
      * This proves the Exchange contract, not Android AtomicFile/biometric IO.
      */
-    private static final class FixtureStore implements SharedExchange.Store {
+    private static final class FixtureStore implements SharedExchange.Store, SharedPairPersistence.Disk {
         final String own, peer;
         final SecretKey key;
         byte[] sealed;
-        boolean active, failDataCommit, disconnectAfterDataCommit, rejectLocalCommit;
+        String pairing=LanState.EMPTY.encode();
+        boolean active, failDataCommit, disconnectAfterDataCommit, rejectLocalCommit, failPairJournal;
         int readCount, commitCount, dataCommits;
         FixtureStore(String own,String peer) throws Exception {
             this.own=own; this.peer=peer;
             KeyGenerator kg=KeyGenerator.getInstance("AES"); kg.init(256); key=kg.generateKey();
-            sealed=seal(new SharedJournal(EPOCH,own,peer));
+            // No shared journal is created before the real pairing persistence hook.
         }
         private byte[] seal(SharedJournal journal) throws Exception {
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
@@ -76,6 +77,7 @@ final class SharedExchangeTest {
             } finally { Arrays.fill(plain,(byte)0); }
         }
         synchronized SharedJournal disk() throws Exception {
+            if (sealed==null) throw new FileNotFoundException("Synthetic journal absent");
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,sealed,0,12));
             cipher.updateAAD("synthetic-shared-journal".getBytes(StandardCharsets.US_ASCII));
@@ -83,21 +85,38 @@ final class SharedExchangeTest {
             try { return SharedJournal.decode(plain,EPOCH,own,peer); }
             finally { Arrays.fill(plain,(byte)0); }
         }
+        @Override public synchronized LanState readPair() { return LanState.decode(pairing); }
+        @Override public synchronized void writePair(LanState state) { pairing=state.encode(); }
+        @Override public synchronized boolean hasJournalArtifact() { return sealed!=null; }
+        @Override public synchronized SharedJournal readJournal(String epoch,String own,String peer) throws Exception {
+            SharedJournal result=disk();
+            if (!result.epoch().equals(epoch) || !result.own().equals(own) || !result.peer().equals(peer))
+                throw new IOException("Wrong synthetic journal binding");
+            return result;
+        }
+        @Override public synchronized void writeJournal(SharedJournal journal) throws Exception {
+            if(failPairJournal) { failPairJournal=false; throw new IOException("Synthetic initial journal write failure"); }
+            sealed=seal(journal);
+        }
+        @Override public synchronized void deleteJournal() { sealed=null; }
         synchronized void user(java.util.function.UnaryOperator<SharedJournal> update) throws Exception {
             // Explicit local mutation while connected or offline. Real consent
             // edits stop the socket before writing; modeled by deactivate here.
             active=false;
-            sealed=seal(update.apply(disk()));
+            SharedPairPersistence.saveReady(this,update.apply(disk()),own);
         }
         synchronized byte[] checkpointCiphertext() { return sealed.clone(); }
         synchronized void restoreSynthetic(byte[] checkpoint) { active=false; sealed=checkpoint.clone(); }
-        synchronized void activate() { active=true; }
+        synchronized void activate() throws Exception {
+            SharedPairPersistence.openReady(this,EPOCH,own,peer);
+            active=true;
+        }
         synchronized void deactivate() { active=false; }
         @Override public synchronized void current() throws Exception {
-            if(!active) throw new IOException("Locked/stale synthetic session");
+            if(!active || !readPair().sharedReady()) throw new IOException("Locked/stale synthetic session");
         }
         @Override public synchronized SharedJournal read() throws Exception {
-            current(); readCount++; return disk();
+            current(); readCount++; return SharedPairPersistence.openReady(this,EPOCH,own,peer);
         }
         @Override public synchronized <T> T edit(SharedExchange.Edit<T> transition) throws Exception {
             current();
@@ -110,9 +129,9 @@ final class SharedExchangeTest {
                     throw new IOException("Synthetic disk write refusal");
                 }
                 if(rejectLocalCommit) throw new IOException("Synthetic journal write refusal");
-                byte[] encrypted=seal(candidate.next());
                 current();
-                sealed=encrypted; commitCount++;
+                SharedPairPersistence.saveReady(this,candidate.next(),own);
+                commitCount++;
                 if(data) {
                     dataCommits++;
                     if(disconnectAfterDataCommit) {
@@ -130,11 +149,14 @@ final class SharedExchangeTest {
         final String[] displayed;
         final int side;
         final boolean refuse;
+        final FixtureStore disk;
+        final LanPairing.Protocol protocol;
         LanState state;
         int commits;
-        HumanGate(CyclicBarrier compare,String[] displayed,int side, boolean refuse,LanState initial) {
+        HumanGate(CyclicBarrier compare,String[] displayed,int side, boolean refuse,LanState initial,
+                  FixtureStore disk,LanPairing.Protocol protocol) {
             this.compare=compare; this.displayed=displayed; this.side=side;
-            this.refuse=refuse; this.state=initial;
+            this.refuse=refuse; this.state=initial; this.disk=disk; this.protocol=protocol;
         }
         public long now() { return SharedExchangeTest.now(); }
         public void current() {}
@@ -147,8 +169,11 @@ final class SharedExchangeTest {
             gate.confirm(gate.display().proof(),now());
             gate.await(this::now);
         }
-        public void persist(String peer,String epoch) {
-            state=state.pair(peer,epoch); commits++;
+        public void persist(String peer,String epoch) throws Exception {
+            state=protocol==LanPairing.Protocol.SHARED
+                ? SharedPairPersistence.confirmShared(disk,disk.own,peer,epoch)
+                : SharedPairPersistence.confirmLegacy(disk,disk.own,peer,epoch);
+            commits++;
         }
     }
 
@@ -162,10 +187,10 @@ final class SharedExchangeTest {
         serverStore.deactivate(); clientStore.deactivate();
         var compare=new CyclicBarrier(2);
         String[] displayed={"",""};
-        LanState serverPair=pairNew?LanState.EMPTY:LanState.EMPTY.pair(clientPin,EPOCH);
-        LanState clientPair=pairNew?LanState.EMPTY:LanState.EMPTY.pair(serverPin,EPOCH);
-        HumanGate a=new HumanGate(compare,displayed,0,false,serverPair);
-        HumanGate b=new HumanGate(compare,displayed,1,refuseClient,clientPair);
+        LanState serverPair=serverStore.readPair();
+        LanState clientPair=clientStore.readPair();
+        HumanGate a=new HumanGate(compare,displayed,0,false,serverPair,serverStore,serverProtocol);
+        HumanGate b=new HumanGate(compare,displayed,1,refuseClient,clientPair,clientStore,clientProtocol);
         String i=pairNew?EPOCH:INVITE;
         var invite=new LanPairing.Invitation(i,now()+12_000);
         var worker=Executors.newSingleThreadExecutor();
@@ -180,7 +205,7 @@ final class SharedExchangeTest {
                         DataOutputStream out=new DataOutputStream(tls.getOutputStream());
                         LanPairing.server(in,out,invite,a.state,serverPin,LanTls.peerPin(tls),serverProtocol,a);
                         if(serverProtocol!=LanPairing.Protocol.SHARED) throw new IOException("Fixture only v2 exchange");
-                        if(!a.state.epoch().equals(EPOCH)) throw new IOException("Pair not committed");
+                        if(!a.state.epoch().equals(EPOCH) || !a.state.sharedReady()) throw new IOException("Pair not committed");
                         serverStore.activate();
                         for(int round=0;round<rounds;round++) SharedExchange.serverRound(in,out,serverStore);
                         return true;
@@ -196,7 +221,7 @@ final class SharedExchangeTest {
                 DataOutputStream out=new DataOutputStream(tls.getOutputStream());
                 LanPairing.client(in,out,i,invite.deadline(),b.state,clientPin,LanTls.peerPin(tls),clientProtocol,b);
                 if(clientProtocol!=LanPairing.Protocol.SHARED) throw new IOException("Fixture only v2 exchange");
-                if(!b.state.epoch().equals(EPOCH)) throw new IOException("Pair not committed");
+                if(!b.state.epoch().equals(EPOCH) || !b.state.sharedReady()) throw new IOException("Pair not committed");
                 clientStore.activate();
                 for(int round=0;round<rounds;round++) SharedExchange.clientRound(in,out,clientStore);
                 rc=true;
@@ -213,7 +238,8 @@ final class SharedExchangeTest {
         return exchange(ai,bi,a,b,LanPairing.Protocol.SHARED,LanPairing.Protocol.SHARED,false,pairNew,1);
     }
     private static void success(Outcome o) {
-        check(o.server && o.client && o.a.commits==1 && o.b.commits==1,"two confirmed peers completed");
+        check(o.server && o.client && o.a.commits==1 && o.b.commits==1
+                && o.a.state.sharedReady() && o.b.state.sharedReady(),"two confirmed peers completed durable READY");
     }
     private static List<String> memory(String note) {
         return List.of("Memória de teste",note,"2026-12-30","0","general");
@@ -226,15 +252,16 @@ final class SharedExchangeTest {
         // Old format preserved exactly unless v2 marker was durably installed.
         LanState old=LanState.EMPTY.pair(bPin,EPOCH).queue("love");
         check(old.encode().startsWith("miau-lan-state-v1\n"),"legacy state");
-        LanState marked=old.requireShared();
+        LanState pending=old.markSharedPending(aPin);
+        LanState marked=pending.markSharedReady();
         check(marked.encode().startsWith("miau-lan-state-v2\n")
                 && LanState.decode(marked.encode()).equals(marked),"marker persisted");
-        check(marked.queue("sad").sharedRequired(),"legacy mood queue keeps marker");
-        check(marked.receive(new LanState.Frame(EPOCH,1,"happy",1),10).sharedRequired(),
-                "legacy receive keeps marker");
-        rejects(()->LanState.EMPTY.requireShared(),"empty cannot mark");
+        rejects(()->marked.queue("sad"),"legacy mood queue denied after marker");
+        rejects(()->marked.receive(new LanState.Frame(EPOCH,1,"happy",1),10),"legacy receive denied after marker");
+        rejects(()->marked.frame(),"legacy frame denied after marker");
+        rejects(()->LanState.EMPTY.markSharedPending(aPin),"empty cannot mark");
         var output=new ByteArrayOutputStream();
-        var noNetworkGate=new HumanGate(new CyclicBarrier(2),new String[]{"",""},0,false,marked);
+        var noNetworkGate=new HumanGate(new CyclicBarrier(2),new String[]{"",""},0,false,marked,a,LanPairing.Protocol.LEGACY);
         rejects(()->LanPairing.client(new DataInputStream(new ByteArrayInputStream(new byte[0])),
                 new DataOutputStream(output),INVITE,now()+5000,marked,aPin,bPin,noNetworkGate),
                 "v2-marked pair cannot silently downgrade");
@@ -246,12 +273,26 @@ final class SharedExchangeTest {
 
         Outcome reject=exchange(ai,bi,a,b,LanPairing.Protocol.SHARED,LanPairing.Protocol.SHARED,true,true,1);
         check(!reject.server && !reject.client,"one person rejects pair");
-        check(a.readCount==0 && b.readCount==0 && a.commitCount==0 && b.commitCount==0,
-                "zero journal data/control before mutual human confirmation");
+        check(a.readCount==0 && b.readCount==0 && a.commitCount==0 && b.commitCount==0
+                && !a.hasJournalArtifact() && !b.hasJournalArtifact()
+                && a.readPair().equals(LanState.EMPTY) && b.readPair().equals(LanState.EMPTY),
+                "zero journal writes/marker/control before mutual human confirmation");
         Outcome mismatch=exchange(ai,bi,a,b,LanPairing.Protocol.SHARED,LanPairing.Protocol.LEGACY,false,true,1);
         check(!mismatch.server && !mismatch.client,"version mismatch closes without downgrade");
-        check(mismatch.a.commits==0 && mismatch.b.commits==0 && a.readCount==0 && b.readCount==0,
+        check(mismatch.a.commits==0 && mismatch.b.commits==0 && a.readCount==0 && b.readCount==0
+                && !a.hasJournalArtifact() && !b.hasJournalArtifact(),
                 "no pair or journal before exact capability");
+        FixtureStore partialA=new FixtureStore(aPin,bPin),partialB=new FixtureStore(bPin,aPin);
+        partialB.failPairJournal=true;
+        Outcome partial=run(ai,bi,partialA,partialB,true);
+        check(!partial.server && !partial.client && partialA.readPair().equals(LanState.EMPTY)
+                && partialB.readPair().sharedPending() && !partialB.hasJournalArtifact(),
+                "actual TLS confirmation cannot ACK failed durable v2 journal");
+        check(partial.a.commits==0 && partial.b.commits==0 && partialA.readCount==0 && partialB.readCount==0,
+                "no data phase after partial pairing");
+        rejects(()->SharedPairPersistence.legacy(partialB),"partial pairing blocks v1 after restart");
+        SharedPairPersistence.forget(partialB,bPin);
+        check(partialB.readPair().equals(LanState.EMPTY),"explicit forget resolves unfinished exact pair");
         success(run(ai,bi,a,b,true));
         check(a.disk().peerProjection().isEmpty() && b.disk().peerProjection().isEmpty(),"all default OFF");
 
