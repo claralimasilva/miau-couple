@@ -37,6 +37,7 @@ class SharedPairPanel extends StatefulWidget {
     required this.current,
     this.launch,
     this.onboarding = false,
+    this.currentProfile,
   });
 
   final SharedLink link;
@@ -44,6 +45,8 @@ class SharedPairPanel extends StatefulWidget {
   final bool Function() current;
   final LanPanelLaunch? launch;
   final bool onboarding;
+  // Typed local singleton values only, never a CoupleData/profile object.
+  final Map<SharedCategory,SharedPayload> Function()? currentProfile;
 
   @override
   State<SharedPairPanel> createState() => _SharedPairPanelState();
@@ -53,6 +56,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   final input = TextEditingController();
   SharedConnection? state;
   SharedAutoAnswerState? autoAnswers;
+  SharedProfileSeedState? profileSeed;
   Timer? poll;
   bool busy = false;
   bool reading = false;
@@ -94,19 +98,26 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     try {
       final next = await widget.link.connection();
       SharedAutoAnswerState? choice;
+      SharedProfileSeedState? seedState;
       final scope=next.scope;
+      if(next.ready&&scope!=null&&widget.currentProfile!=null&&
+          const [SharedCategory.name,SharedCategory.dates].any((c)=>next.grants[c]?.mutual==true)) {
+        try {seedState=await widget.link.profileSeedStatus(scope);}
+        catch (_) {seedState=null;}
+      }
       if(next.ready&&scope!=null&&next.grants[SharedCategory.answer]?.mutual==true) {
         try {
           final value=await widget.link.autoAnswerState(scope);
           if(value.matches(next))choice=value;
         } catch (_) { choice=null; }
       }
-      if (current && token == revision) setState(() {state=next;autoAnswers=choice;});
+      if (current && token == revision) setState(() {state=next;autoAnswers=choice;profileSeed=seedState;});
     } catch (_) {
       if (current && token == revision) {
         setState(() {
           state = null;
           autoAnswers=null;
+          profileSeed=null;
           error = 'Conexão indisponível. Confira se o cofre está aberto.';
         });
       }
@@ -266,6 +277,74 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     if(yes==true&&current) await run(()=>widget.link.forget(scope,stillCurrent:()=>current));
   }
 
+  String profileSeedTitle(Iterable<SharedCategory> categories) {
+    final hasName=categories.contains(SharedCategory.name),hasDates=categories.contains(SharedCategory.dates);
+    return hasName&&hasDates?'Compartilhar nome e datas atuais':
+        hasName?'Compartilhar nome atual':'Compartilhar datas atuais';
+  }
+  String profileSeedDetail(SharedPayload value,BuildContext context) {
+    if(value is SharedNamePayload)return value.displayName;
+    if(value is SharedDatesPayload) {
+      final locale=MaterialLocalizations.of(context);
+      final mode=switch(value.mode){'marriage'=>'Casamento','dating'=>'Namoro',_=>'Juntos'};
+      final start=locale.formatCompactDate(DateTime.parse(value.start));
+      final wedding=value.wedding.isEmpty?'': '\nCasamento: ${locale.formatCompactDate(DateTime.parse(value.wedding))}';
+      return '$mode · juntos desde $start$wedding';
+    }
+    return '';
+  }
+  bool sameProfileValue(SharedPayload displayed,SharedPayload? latest) =>
+      latest!=null&&latest.category==displayed.category&&latest.fields.length==displayed.fields.length&&
+      displayed.fields.entries.every((entry)=>latest.fields[entry.key]==entry.value);
+
+  Future<void> chooseProfileSeed(SharedConnection displayed,Map<SharedCategory,SharedPayload> available) async {
+    if(!current||busy||available.isEmpty)return;
+    final selected=available.keys.toSet();
+    final yes=await showDialog<bool>(context:context,builder:(context)=>StatefulBuilder(
+      builder:(context,dialogSet)=>AlertDialog(
+        scrollable:true,title:Text(profileSeedTitle(available.keys)),
+        content:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+          const Text('Escolha o que enviar agora. Seu par já autorizou essas categorias. Apenas os valores atuais escolhidos serão enviados; suas próximas alterações serão sincronizadas automaticamente. Dados pessoais opcionais e registros anteriores continuam privados.'),
+          for(final e in available.entries)
+            CheckboxListTile(contentPadding:EdgeInsets.zero,value:selected.contains(e.key),
+              onChanged:(value)=>dialogSet((){if(value==true)selected.add(e.key);else selected.remove(e.key);}),
+              title:Text(sharedCategoryLabels[e.key]!),
+              subtitle:Text(profileSeedDetail(e.value,context))),
+        ]),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancelar')),
+          FilledButton(onPressed:selected.isEmpty?null:()=>Navigator.pop(context,true),child:const Text('Compartilhar escolhidos')),
+        ],
+      ),
+    ));
+    if(yes!=true||!current||selected.isEmpty)return;
+    final latest=widget.currentProfile?.call()??const <SharedCategory,SharedPayload>{};
+    if(selected.any((c)=>!sameProfileValue(available[c]!,latest[c]))) {
+      if(current)setState(()=>error='O nome ou as datas mudaram. Confira os valores e confirme novamente.');
+      return;
+    }
+    await run(()=>widget.link.seedCurrentProfile(displayed,{for(final c in selected)c:available[c]!},
+        stillCurrent:()=>current));
+  }
+  Widget profileSeedControl(SharedConnection displayed) {
+    final values=widget.currentProfile?.call()??const <SharedCategory,SharedPayload>{};
+    final eligible={
+      for(final e in values.entries)
+        if(const {SharedCategory.name,SharedCategory.dates}.contains(e.key)&&e.value.category==e.key&&
+            displayed.grants[e.key]?.mutual==true)e.key:e.value,
+    };
+    if(eligible.isEmpty)return const SizedBox.shrink();
+    final status=profileSeed;
+    if(status==null||eligible.keys.any((c)=>status.seeded(displayed,c)==null))
+      return const Padding(padding:EdgeInsets.symmetric(vertical:6),child:Text('Atualizando o compartilhamento de nome e datas…'));
+    final available={for(final e in eligible.entries)if(status.seeded(displayed,e.key)==false)e.key:e.value};
+    if(available.isEmpty)return Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(
+        eligible.length==2?'Nome e datas atuais já compartilhados.':
+          eligible.containsKey(SharedCategory.name)?'Nome atual já compartilhado.':'Datas atuais já compartilhadas.'));
+    return FilledButton.tonalIcon(onPressed:busy?null:()=>chooseProfileSeed(displayed,available),
+      icon:const Icon(Icons.person_outline),label:Text(profileSeedTitle(available.keys)));
+  }
+
   Widget autoAnswerControl(SharedConnection displayed) {
     final choice=autoAnswers;
     if(choice==null||!choice.matches(displayed))
@@ -289,6 +368,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
           icon:const Icon(Icons.checklist),label:const Text('Compartilhar todas')),
       if(displayed.grants.values.any((g)=>g.localAllowed))
         TextButton(onPressed:busy?null:()=>chooseAll(displayed,false),child:const Text('Deixar tudo privado')),
+      profileSeedControl(displayed),
       for (final category in SharedCategory.values)
         if (displayed.grants[category] case final SharedGrant grant)
           SwitchListTile(

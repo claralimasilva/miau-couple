@@ -291,6 +291,54 @@ void main() {
       automaticDiff(before,created,state,DateTime.utc(2026,12,30)),current:()=>true),throwsFormatException);
   });
 
+  test('explicit current profile seed sends only selected name and dates under exact grants', () async {
+    final data=CoupleData()
+      ..profile=const LocalProfile(name:'Pessoa',pronouns:'privado',gender:'privado',orientation:'privado')
+      ..mode=RelationshipMode.marriage
+      ..start='2020-01-01'
+      ..wedding='2022-03-04'
+      ..intimateDays.add(day);
+    final original=data.encode();
+    final displayed=SharedConnection.decode(connection());
+    var seeded=false;
+    Map? request;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      if(call.method=='profileSeedStatus')return {
+        'NAME':{'seeded':seeded,'localConsent':1,'peerConsent':1},
+        'DATES':{'seeded':seeded,'localConsent':1,'peerConsent':1},
+      };
+      if(call.method=='seedCurrentProfile'){
+        request=call.arguments as Map;seeded=true;return null;
+      }
+      throw StateError('No history or profile object may be sent');
+    });
+    final before=await link.profileSeedStatus(scope);
+    expect(before.seeded(displayed,SharedCategory.name),isFalse);
+    expect(before.seeded(displayed,SharedCategory.dates),isFalse);
+    await link.seedCurrentProfile(displayed,{
+      SharedCategory.name:LocalShareSelection.name(data).payload,
+      SharedCategory.dates:LocalShareSelection.dates(data,DateTime.utc(2026,12,30)).payload,
+    },stillCurrent:()=>true);
+    expect(request!.keys.toSet(),{'epoch','peer','selection'});
+    final selection=request!['selection'] as Map;
+    expect(selection.keys.toSet(),{'NAME','DATES'});
+    expect(selection['NAME'],{'payload':{'displayName':'Pessoa'},
+      'proof':{'localConsent':1,'peerConsent':1,'localReveal':0,'peerReveal':0}});
+    expect(selection['DATES'],{'payload':{'mode':'marriage','start':'2020-01-01','wedding':'2022-03-04'},
+      'proof':{'localConsent':1,'peerConsent':1,'localReveal':0,'peerReveal':0}});
+    expect(request.toString(),isNot(contains('privado')));
+    expect(data.encode(),original);
+    final after=await link.profileSeedStatus(scope);
+    expect(after.seeded(displayed,SharedCategory.name),isTrue);
+    expect(after.seeded(displayed,SharedCategory.dates),isTrue);
+    final revoked=SharedConnection.decode(connection(allowed:false));
+    expect(after.seeded(revoked,SharedCategory.name),isNull);
+    await expectLater(link.seedCurrentProfile(displayed,{
+      SharedCategory.intimacy:LocalShareSelection.intimacy(data,day).payload,
+    }),throwsFormatException);
+  });
+
   test('one bulk consent sends every exact displayed category revision, no item data', () async {
     final displayed=SharedConnection.decode(connection());
     Map? request;

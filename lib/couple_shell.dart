@@ -135,6 +135,7 @@ class _CoupleShellState extends State<CoupleShell> {
   bool probingShared = false;
   SharedConnection? sharedConnection;
   SharedMoodPayload? peerSharedMood;
+  String? peerDisplayName;
   SharedCalendarProjection? peerCalendar;
   DateTime? calendarReadAt;
   SharedAutoAnswerState? autoAnswerChoice;
@@ -215,6 +216,23 @@ class _CoupleShellState extends State<CoupleShell> {
       }
       if(autoAnswerChoice!=null&&!autoAnswerChoice!.matches(next))
         setState(()=>autoAnswerChoice=null);
+      final oldNameGrant=sharedConnection?.grants[SharedCategory.name];
+      final newNameGrant=next.grants[SharedCategory.name];
+      final oldScope=sharedConnection?.scope;
+      if(peerDisplayName!=null&&(newNameGrant?.mutual!=true||newNameGrant?.received==0||
+          oldNameGrant?.localRevision!=newNameGrant?.localRevision||
+          oldNameGrant?.peerRevision!=newNameGrant?.peerRevision||
+          oldScope==null||next.scope?.same(oldScope)!=true))setState(()=>peerDisplayName=null);
+      String? peerName;
+      if(next.ready&&next.grants[SharedCategory.name]?.mutual==true&&
+          (next.grants[SharedCategory.name]?.received??0)>0) {
+        try {
+          final view=await SharedPeerView.load(link,next,SharedCategory.name,
+              stillUnlocked:()=>sharedCurrent&&revision==lanRevision);
+          final names=view.records.map((row)=>row.payload).whereType<SharedNamePayload>().toList();
+          if(names.length==1)peerName=names.single.displayName;
+        } catch (_) {peerName=null;}
+      }
       SharedAutoAnswerState? answerChoice;
       final answerScope=next.scope;
       if(next.ready&&answerScope!=null&&next.grants[SharedCategory.answer]?.mutual==true) {
@@ -269,7 +287,7 @@ class _CoupleShellState extends State<CoupleShell> {
       } else { calendar=null;calendarReadAt=null; }
       if(!sharedCurrent||revision!=lanRevision) return;
       setState(() {
-        sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;
+        sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;peerDisplayName=peerName;
         sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified;
         autoAnswerChoice=answerChoice;
         peerCalendar=tab==1&&!lanPanelOpen?calendar:null;
@@ -280,7 +298,7 @@ class _CoupleShellState extends State<CoupleShell> {
       unawaited(refreshDaily());
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
-        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;});
+        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;peerDisplayName=null;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;});
         lanStatus.value=unavailableLanStatus;
       }
     } finally { if(mounted&&revision==lanRevision) lanReading=false; }
@@ -340,11 +358,11 @@ class _CoupleShellState extends State<CoupleShell> {
     final onboarding=data.welcomeStep==WelcomeStep.connect;
     ++lanRevision;
     lanReading=false;
-    setState((){lanPanelOpen=true;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;});
+    setState((){lanPanelOpen=true;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;peerDisplayName=null;});
     try {
       final skip=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>SharedPairPanel(
         link:link,camera:camera,current:()=>sharedCurrent&&lanPanelOpen,
-        onboarding:onboarding,launch:launch,
+        onboarding:onboarding,launch:launch,currentProfile:currentProfileSeed,
       )));
       if(!sharedCurrent) return;
       var latest=await link.connection();
@@ -713,6 +731,15 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
+  Map<SharedCategory,SharedPayload> currentProfileSeed() {
+    final values=<SharedCategory,SharedPayload>{};
+    try {values[SharedCategory.name]=LocalShareSelection.name(data).payload;}
+    catch (_) {}
+    try {values[SharedCategory.dates]=LocalShareSelection.dates(data,now).payload;}
+    catch (_) {}
+    return Map.unmodifiable(values);
+  }
+
   Widget sharedMoodPair(Mood? local) {
     final state=sharedConnection;
     final received=peerSharedMood;
@@ -723,7 +750,8 @@ class _CoupleShellState extends State<CoupleShell> {
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       responsivePair(
         moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:localMutationBlocked?null:selectMood,local:true),
-        moodCard('Meu par',received==null?null:Mood.values.byName(received.mood.name),detail,action:showLanPanel),
+        moodCard(peerDisplayName??'Meu par',received==null?null:Mood.values.byName(received.mood.name),
+          peerDisplayName==null?detail:'Meu par · $detail',action:showLanPanel),
       ),
       Wrap(spacing:8,runSpacing:4,children:[
         TextButton.icon(onPressed:lanBusy?null:showLanPanel,icon:const Icon(Icons.qr_code_2),

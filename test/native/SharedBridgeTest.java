@@ -42,6 +42,11 @@ final class SharedBridgeTest {
         public void allowSharedCategories(String epoch,String remote,Map<SharedJournal.Category,SharedJournal.GrantSelection> values) throws Exception {
             bound(epoch,remote);own=own.allowSelection(values);mutations++;
         }
+        public void seedCurrentProfile(String epoch,String remote,List<SharedJournal.ProfileSeed> seeds)throws Exception {
+            bound(epoch,remote);
+            AutoSnapshot.verifyProfileSeed(seeds,new AutoSnapshot.CurrentProfile("Pessoa","marriage","2020-01-01","2022-03-04"));
+            own=own.seedCurrentProfile(seeds);mutations++;
+        }
         public void selectAutoAnswers(String epoch,String remote,SharedJournal.Version expected,long ownConsent,long peerConsent,boolean enabled)throws Exception {
             bound(epoch,remote);own=own.selectAutoAnswers(expected,ownConsent,peerConsent,enabled);mutations++;
         }
@@ -256,8 +261,39 @@ final class SharedBridgeTest {
         check(f.own.waitingAnswerCount()==0&&!f.own.autoAnswerPolicy().allowed(),"typed pause retires wait");
         check(Boolean.FALSE.equals(map(call(f,"waitingAnswerSource",qArgs)).get("waiting")),"paused query contains no waiting payload");
     }
+    static void profileSeedRoute()throws Exception {
+        var f=new Fixture();
+        var name=SharedJournal.Category.NAME;var dates=SharedJournal.Category.DATES;
+        f.mutually(name);f.mutually(dates);
+        var status=map(call(f,"profileSeedStatus",args()));
+        check(Boolean.FALSE.equals(map(status.get("NAME")).get("seeded"))&&
+                Boolean.FALSE.equals(map(status.get("DATES")).get("seeded")),"initial grant has no singleton seed");
+        var proof=Map.of("localConsent",1,"peerConsent",1,"localReveal",0,"peerReveal",0);
+        var nameItem=Map.of("payload",Map.of("displayName","Pessoa"),"proof",proof);
+        var datesItem=Map.of("payload",Map.of("mode","marriage","start","2020-01-01","wedding","2022-03-04"),"proof",proof);
+        var both=Map.of("NAME",nameItem,"DATES",datesItem);
+        reject(()->call(f,"seedCurrentProfile",args("selection",Map.of("NAME",Map.of("payload",Map.of("displayName","Pessoa","pronouns","privado"),"proof",proof)))),"extra private profile field denied");
+        reject(()->call(f,"seedCurrentProfile",args("selection",Map.of("CALENDAR",Map.of("payload",Map.of("day","2026-12-30","title","Histórico","note","privado"),"proof",proof)))),"history category denied");
+        reject(()->call(f,"seedCurrentProfile",args("selection",Map.of("NAME",Map.of("payload",Map.of("displayName","Nome alterado"),"proof",proof)))),"snapshot mismatch refused");
+        var wrong=args("selection",both);wrong.put("peer","f".repeat(64));
+        reject(()->call(f,"seedCurrentProfile",wrong),"wrong peer scope");
+        reject(()->SharedBridge.dispatch(false,"seedCurrentProfile",args("selection",both),f),"native gate");
+        check(f.own.pending().isEmpty(),"refused seed leaves no profile records");
+        call(f,"seedCurrentProfile",args("selection",both));
+        var done=map(call(f,"profileSeedStatus",args()));
+        check(Boolean.TRUE.equals(map(done.get("NAME")).get("seeded"))&&
+                Boolean.TRUE.equals(map(done.get("DATES")).get("seeded"))&&f.own.pending().size()==2,
+                "exact typed whole seed and status");
+        call(f,"seedCurrentProfile",args("selection",both));
+        check(f.own.pending().size()==2,"typed retry idempotent");
+        f.own=f.own.allow(name,false).allow(name,true);
+        reject(()->call(f,"seedCurrentProfile",args("selection",both)),"old category proof refused");
+        var after=map(call(f,"profileSeedStatus",args()));
+        check(Boolean.FALSE.equals(map(after.get("NAME")).get("seeded"))&&
+                Boolean.TRUE.equals(map(after.get("DATES")).get("seeded")),"revoked singleton status isolated");
+    }
     public static void main(String[] args) throws Exception {
-        gate();recordsAndScope();answersAndDaily();waitingPolicyRoute();
+        gate();recordsAndScope();answersAndDaily();waitingPolicyRoute();profileSeedRoute();
         System.out.println("Typed shared bridge synthetic checks: "+checks+" passed");
     }
 }

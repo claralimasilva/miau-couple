@@ -16,6 +16,9 @@ final class SharedBridge {
         default Map<String,Object> saveAutomatic(String expected,String personal,SharedJournal.AutoBatch batch) throws Exception {throw new IOException("Automatic save unavailable");}
         default void selectAutoAnswers(String epoch,String peer,SharedJournal.Version expected,
                 long ownConsent,long peerConsent,boolean enabled)throws Exception {throw new IOException("Automatic answer preference unavailable");}
+        default void seedCurrentProfile(String epoch,String peer,List<SharedJournal.ProfileSeed> seeds)throws Exception {
+            throw new IOException("Current profile seed unavailable");
+        }
         Connection sharedConnection() throws Exception;
         SharedJournal sharedProjection() throws Exception;
         void inviteShared() throws Exception;
@@ -104,6 +107,31 @@ final class SharedBridge {
                             revision(value,"localRevision"),revision(value,"peerRevision")));
                 }
                 session.allowSharedCategories(scope.epoch(),scope.peer(),selection); return null;
+            }
+            case "profileSeedStatus" -> {
+                var scope=bound(session,exact(arguments,"epoch","peer"));var j=scope.journal();
+                Map<String,Object> out=new HashMap<>();
+                for(var category:List.of(SharedJournal.Category.NAME,SharedJournal.Category.DATES)) {
+                    out.put(category.name(),Map.of("seeded",j.profileSeeded(category),
+                            "localConsent",j.localConsent(category).number(),
+                            "peerConsent",j.remoteConsent(category).number()));
+                }
+                return out;
+            }
+            case "seedCurrentProfile" -> {
+                var m=exact(arguments,"epoch","peer","selection");var scope=bound(session,m);
+                if(!(m.get("selection") instanceof Map<?,?> values)||values.isEmpty()||values.size()>2)
+                    throw invalid("Current profile selection");
+                List<SharedJournal.ProfileSeed> seeds=new ArrayList<>();
+                for(var e:values.entrySet()) {
+                    if(!(e.getKey() instanceof String key))throw invalid("Current profile category");
+                    var c=category(key);
+                    if(c!=SharedJournal.Category.NAME&&c!=SharedJournal.Category.DATES)
+                        throw invalid("Only current name and dates");
+                    var item=exact(e.getValue(),"payload","proof");
+                    seeds.add(new SharedJournal.ProfileSeed(c,typedFields(c,item.get("payload")),proof(item.get("proof"),false)));
+                }
+                session.seedCurrentProfile(scope.epoch(),scope.peer(),seeds);return null;
             }
             case "autoAnswerState" -> {
                 var scope=bound(session,exact(arguments,"epoch","peer"));

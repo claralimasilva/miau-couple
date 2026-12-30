@@ -546,6 +546,51 @@ final class SharedJournal {
         SharedJournal next=new SharedJournal(this);next.reconnectPaused=paused;return next.checked();
     }
 
+    /** Explicit seed of the two current singleton values. No arbitrary
+     * source, history category or profile object can enter this route. */
+    record ProfileSeed(Category category,List<String> fields,Fence proof) {
+        ProfileSeed {
+            profileSource(category);fields=immutable(fields);
+            validatePayload(category,"",false,fields);
+            if(category==Category.NAME&&fields.get(0).trim().isEmpty())
+                throw invalid("Display name required");
+            if(category==Category.DATES&&fields.get(1).isEmpty())
+                throw invalid("Relationship start required");
+            Objects.requireNonNull(proof);
+            if(proof.senderReveal()!=0||proof.receiverReveal()!=0)
+                throw invalid("Profile seed category proof");
+        }
+    }
+    private static String profileSource(Category category) {
+        return switch(category) {
+            case NAME -> "display-name";
+            case DATES -> "relationship";
+            default -> throw invalid("Only current name and dates may be seeded");
+        };
+    }
+    boolean profileSeeded(Category category) {
+        var b=sourceBinding(category,profileSource(category));
+        Slot slot=b==null?null:sent.get(b.id());
+        return slot!=null&&slot.change()!=null&&!slot.change().deleted()&&isCurrent(slot.change());
+    }
+    SharedJournal seedCurrentProfile(List<ProfileSeed> seeds) {
+        if(seeds.isEmpty()||seeds.size()>2)throw invalid("Profile seed selection");
+        Set<Category> seen=EnumSet.noneOf(Category.class);
+        // Validate the whole selection against the exact displayed grants
+        // before reserving either singleton identity.
+        for(ProfileSeed seed:seeds) {
+            if(!seen.add(seed.category())||!fence(seed.category(),"").equals(seed.proof()))
+                throw invalid("Profile seed authorization changed");
+        }
+        SharedJournal next=this;
+        for(ProfileSeed seed:seeds) {
+            String source=profileSource(seed.category());
+            Reservation reserved=next.reserveSource(seed.category(),source,"");
+            next=reserved.next().shareSource(reserved.binding().id(),seed.category(),source,"",seed.fields(),seed.proof());
+        }
+        return next.checked();
+    }
+
     /** Local durable opt-in: category consent is separate. A new answer
      * explicitly saved after this opt-in can signal its exact q2 reveal,
      * but its text stays in the encrypted journal until the peer also grants

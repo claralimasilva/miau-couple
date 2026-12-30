@@ -60,6 +60,25 @@ final class AutoSnapshot {
         return new Recovery(next,false,next!=journal&&changesAnswerFence(batch));
     }
 
+    /** Minimal current singleton evidence, parsed from the authenticated
+     * personal snapshot by Android. Never serialize the profile object. */
+    record CurrentProfile(String displayName,String mode,String start,String wedding) {
+        CurrentProfile {
+            Objects.requireNonNull(displayName);Objects.requireNonNull(mode);
+            Objects.requireNonNull(start);Objects.requireNonNull(wedding);
+        }
+    }
+    static void verifyProfileSeed(List<SharedJournal.ProfileSeed> seeds,CurrentProfile actual) {
+        for(var seed:seeds) {
+            List<String> expected=switch(seed.category()) {
+                case NAME -> List.of(actual.displayName());
+                case DATES -> List.of(actual.mode(),actual.start(),actual.wedding());
+                default -> throw new IllegalArgumentException("Unexpected current profile seed");
+            };
+            if(!expected.equals(seed.fields()))throw new IllegalArgumentException("Current profile changed after confirmation");
+        }
+    }
+
     /** Answer-only local snapshot evidence. Android parses its already
      * authenticated JSON into these rows; no profile/history goes to LAN.
      * IDs from unselected/unrecognized answers are still historical. */

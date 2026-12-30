@@ -151,6 +151,35 @@ class SharedShareProof {
   }
 }
 
+class SharedProfileSeedGrant {
+  const SharedProfileSeedGrant(this.seeded,this.localConsent,this.peerConsent);
+  final bool seeded;
+  final int localConsent,peerConsent;
+  factory SharedProfileSeedGrant.decode(Object? raw) {
+    final m=sharedExact(raw,{'seeded','localConsent','peerConsent'});
+    return SharedProfileSeedGrant(sharedBool(m,'seeded'),sharedInt(m,'localConsent',0,0x7fffffffffffffff),
+      sharedInt(m,'peerConsent',0,0x7fffffffffffffff));
+  }
+}
+class SharedProfileSeedState {
+  SharedProfileSeedState(this.scope,this.grants);
+  final SharedScope scope;
+  final Map<SharedCategory,SharedProfileSeedGrant> grants;
+  factory SharedProfileSeedState.decode(Object? raw,SharedScope scope) {
+    final m=sharedExact(raw,{'NAME','DATES'});
+    return SharedProfileSeedState(scope,Map.unmodifiable({
+      SharedCategory.name:SharedProfileSeedGrant.decode(m['NAME']),
+      SharedCategory.dates:SharedProfileSeedGrant.decode(m['DATES']),
+    }));
+  }
+  bool? seeded(SharedConnection displayed,SharedCategory category) {
+    final native=grants[category],visible=displayed.grants[category];
+    if(!displayed.ready||displayed.scope?.same(scope)!=true||native==null||visible==null||
+        !visible.mutual||native.localConsent!=visible.localRevision||native.peerConsent!=visible.peerRevision)return null;
+    return native.seeded;
+  }
+}
+
 class SharedWaitingProof {
   const SharedWaitingProof(this.binding,this.localReveal,this.peerReveal);
   final String binding;
@@ -267,6 +296,24 @@ class SharedLink {
         'allowed':e.value,
         'localRevision':displayed.grants[e.key]!.localRevision,
         'peerRevision':displayed.grants[e.key]!.peerRevision,
+      },
+    }},stillCurrent);
+  }
+  Future<SharedProfileSeedState> profileSeedStatus(SharedScope scope) async =>
+      SharedProfileSeedState.decode(await _enabled('profileSeedStatus',scope.fields),scope);
+  Future<void> seedCurrentProfile(SharedConnection displayed,Map<SharedCategory,SharedPayload> selected,
+      {bool Function()? stillCurrent}) async {
+    final scope=displayed.scope;
+    if(!displayed.ready||scope==null||selected.isEmpty||selected.length>2||
+        selected.entries.any((e)=>!const {SharedCategory.name,SharedCategory.dates}.contains(e.key)||
+            e.value.category!=e.key||displayed.grants[e.key]?.mutual!=true))
+      throw const FormatException('Escolha nome e datas no vínculo atual');
+    await _enabled('seedCurrentProfile',{...scope.fields,'selection':{
+      for(final e in selected.entries)e.key.wire:{
+        'payload':e.value.fields,'proof':{
+          'localConsent':displayed.grants[e.key]!.localRevision,
+          'peerConsent':displayed.grants[e.key]!.peerRevision,'localReveal':0,'peerReveal':0,
+        },
       },
     }},stillCurrent);
   }

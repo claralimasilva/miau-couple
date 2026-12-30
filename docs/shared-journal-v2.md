@@ -732,3 +732,37 @@ mesmo UUID com reveal local idêntico mas segunda publicação após revoke
 remoto, WAIT_CREATE anterior a revoke/regrant, promoção legítima com
 UPDATE/DELETE e recibo exato. Nenhuma autorização nova é inferida de
 estado atual para um WAIT antigo. Gate permanece OFF. 18/18 blobs Java verificados byte a byte antes da rodada única. **1.013 verificações sintéticas Java PASS** (340 + 143 + 134 + 125 + 74 + 111 + 54 + 17 + 15), sete novas verificações de fence/recriação e promoção legítima. Flutter/Android runtime não executados, SDK ausente, gate OFF e nenhuma CI.
+
+
+## Etapa candidata: escolha explícita dos valores atuais do casal
+
+Autorizar as categorias NAME/DATES por si só não envia dados existentes.
+Quando os dois autorizam a categoria, a tela de conexão oferece
+"Compartilhar nome e datas atuais" (ou somente a categoria disponível).
+O resumo mostra apenas o nome exibido, modalidade e as datas reais
+existentes; a pessoa escolhe quais valores enviar e confirma uma vez.
+A interface verifica se os valores locais exibidos ainda coincidem;
+o Android também lê somente as chaves selecionadas do snapshot pessoal
+cifrado atual e compara exatamente, antes do commit. Não passa o perfil
+inteiro nem consulta/transmite campos de gênero, pronomes, orientação,
+respostas, calendário, memórias ou outro histórico.
+
+O journal aceita somente NAME/DATES, fontes singleton fixas
+display-name e relationship, revisões de consentimento exatas e valores
+tipados. Valida ambas as categorias antes de qualquer reserva e persiste
+a seleção num único journal cifrado. Repetir a confirmação após commit
+perdido é idempotente. O status tipado por categoria/revisão faz o botão
+sumir quando os valores já foram compartilhados; revoke/regrant exige
+nova escolha explícita. Alterações posteriores normais usam o mesmo ID
+e outbox automático existente. O nome recebido único aparece na tela de
+humores; dados recebidos não alteram perfil ou datas pessoais. Datas do
+par continuam proposta de leitura em sua gaveta, sem sobrescrever
+conflitos. Se não houver valor confirmado, não se inventa nome/data.
+
+Não há opção automática de importar registros anteriores. Uma eventual
+opção futura de incluir histórico exigirá seleção e consentimento
+explícitos separados. Gate permanece OFF. Fixture JVM valida seleção
+atômica, seed idempotente após restart, alteração posterior automática
+com o mesmo ID, mismatch do snapshot, outra categoria/campo privado,
+revoke e CAS. Canal tipado e fixture Dart adicional verificam payloads
+exatos. Sem Android/Flutter SDK, execução real e 320dp ainda pendentes.

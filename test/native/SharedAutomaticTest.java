@@ -187,7 +187,55 @@ final class SharedAutomaticTest {
         check(firstPromotionDeleted.waitingAnswerCount()==0&&firstPromotionDeleted.pending().stream().noneMatch(x->!x.deleted()),
                 "legitimate first promotion DELETE operates on exact reserved identity");
     }
+    static void currentProfileSeed()throws Exception {
+        var name=SharedJournal.Category.NAME;var dates=SharedJournal.Category.DATES;
+        var base=allowed(name).allow(dates,true)
+                .accept(new SharedJournal.Consent(EPOCH,PEER,dates,new SharedJournal.Version(1,true)));
+        var a=new SharedJournal.ProfileSeed(name,List.of("Pessoa"),base.currentProof(name,""));
+        var b=new SharedJournal.ProfileSeed(dates,List.of("marriage","2020-01-01","2022-03-04"),base.currentProof(dates,""));
+        List<SharedJournal.ProfileSeed> chosen=List.of(a,b);
+        var actual=new AutoSnapshot.CurrentProfile("Pessoa","marriage","2020-01-01","2022-03-04");
+        check(base.pending().isEmpty()&&!base.profileSeeded(name)&&!base.profileSeeded(dates),
+                "category consent alone never seeds existing profile");
+        AutoSnapshot.verifyProfileSeed(chosen,actual);checks++;
+        var seeded=base.seedCurrentProfile(chosen);
+        check(seeded.pending().size()==2&&seeded.profileSeeded(name)&&seeded.profileSeeded(dates),
+                "single explicit whole current profile seed");
+        var nameBinding=seeded.lookupSource(name,"display-name","");
+        var datesBinding=seeded.lookupSource(dates,"relationship","");
+        check(nameBinding!=null&&datesBinding!=null&&!nameBinding.id().equals(datesBinding.id()),
+                "fixed distinct singleton identities");
+        check(seeded.pending().stream().anyMatch(r->r.category()==name&&r.fields().equals(List.of("Pessoa")))&&
+                seeded.pending().stream().anyMatch(r->r.category()==dates&&r.fields().equals(List.of("marriage","2020-01-01","2022-03-04"))),
+                "typed current display name and two dates only");
+        var restarted=reopen(seeded);
+        check(restarted.seedCurrentProfile(chosen)==restarted&&restarted.pending().size()==2,
+                "explicit seed retry after commit is idempotent");
+        var editedName=batch(restarted,SharedJournal.AutoKind.UPDATE,name,"display-name","",List.of("Nome editado"));
+        var editedDates=batch(restarted,SharedJournal.AutoKind.UPDATE,dates,"relationship","",List.of("marriage","2020-01-01","2022-06-07"));
+        var changed=restarted.applyAutomatic(editedName).next().applyAutomatic(editedDates).next();
+        check(changed.pending().stream().anyMatch(r->r.id().equals(nameBinding.id())&&r.revision()==2&&r.fields().equals(List.of("Nome editado")))&&
+                changed.pending().stream().anyMatch(r->r.id().equals(datesBinding.id())&&r.revision()==2&&r.fields().get(2).equals("2022-06-07")),
+                "later auto edits keep exact seeded singleton identities");
+        reject(()->AutoSnapshot.verifyProfileSeed(chosen,new AutoSnapshot.CurrentProfile("Outro nome","marriage","2020-01-01","2022-03-04")),
+                "changed current display name refuses stale confirmation");
+        reject(()->AutoSnapshot.verifyProfileSeed(chosen,new AutoSnapshot.CurrentProfile("Pessoa","marriage","2020-01-01","")),
+                "missing current wedding cannot invent a date");
+        var stale=base.allow(dates,false).allow(dates,true);
+        reject(()->stale.seedCurrentProfile(chosen),"stale second category blocks entire seed atomically");
+        check(stale.pending().isEmpty()&&!stale.profileSeeded(name),"no partial name publication");
+        reject(()->base.seedCurrentProfile(List.of(a,a)),"duplicate seed category");
+        reject(()->new SharedJournal.ProfileSeed(SharedJournal.Category.MEMORY,List.of("Histórico","Privado","","0","general"),a.proof()),
+                "history category cannot use current profile seed");
+        reject(()->new SharedJournal.ProfileSeed(name,List.of("Pessoa","gênero privado"),a.proof()),
+                "extra profile fields unsupported");
+        var revoked=changed.allow(name,false).allow(name,true);
+        check(!revoked.profileSeeded(name)&&revoked.profileSeeded(dates),"regrant needs explicit seed of name only");
+        reject(()->revoked.seedCurrentProfile(List.of(a)),"old name proof cannot seed after revoke");
+        var again=new SharedJournal.ProfileSeed(name,List.of("Nome editado"),revoked.currentProof(name,""));
+        check(revoked.seedCurrentProfile(List.of(again)).profileSeeded(name),"fresh exact explicit re-seed");
+    }
     public static void main(String[] args)throws Exception{
-        crashBoundaries();privacy();waitingAtomic();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
+        crashBoundaries();privacy();waitingAtomic();currentProfileSeed();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
     }
 }

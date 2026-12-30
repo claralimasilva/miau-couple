@@ -545,6 +545,34 @@ final class LanSession implements SharedBridge.Session {
         autoBatches=0;autoRetryAfter=0;maybeAutoReconnect();
     }
 
+    @Override public synchronized void seedCurrentProfile(String epoch,String peer,
+            java.util.List<SharedJournal.ProfileSeed> seeds)throws Exception {
+        SharedJournal before=localShared(epoch,peer);
+        AutoSnapshot.State saved=vault.pendingSnapshot();
+        if(saved==null||saved.pending()!=null)throw new IOException("Current personal snapshot unavailable");
+        var personal=new org.json.JSONObject(saved.personal());
+        if(personal.getInt("version")!=1)throw new IOException("Unexpected personal snapshot version");
+        String name="",mode="",start="",wedding="";
+        // Read only the selected singleton values, never pronouns/gender/
+        // orientation or any answer/calendar/memory history.
+        if(seeds.stream().anyMatch(seed->seed.category()==SharedJournal.Category.NAME)) {
+            var profile=personal.optJSONObject("profile");
+            if(profile==null)throw new IOException("Current display name unavailable");
+            name=answerString(profile,"name",false);
+        }
+        if(seeds.stream().anyMatch(seed->seed.category()==SharedJournal.Category.DATES)) {
+            mode=answerString(personal,"mode",false);
+            start=answerString(personal,"start",false);
+            wedding=answerString(personal,"wedding",true);
+        }
+        AutoSnapshot.verifyProfileSeed(seeds,new AutoSnapshot.CurrentProfile(name,mode,start,wedding));
+        SharedJournal next=before.seedCurrentProfile(seeds);
+        if(next!=before) {
+            vault.saveShared(next,before.own());
+            maybeAutoReconnect();
+        }
+    }
+
     @Override public synchronized void selectAutoAnswers(String epoch,String peer,SharedJournal.Version expected,
             long ownConsent,long peerConsent,boolean enabled)throws Exception {
         SharedJournal before=localShared(epoch,peer);
