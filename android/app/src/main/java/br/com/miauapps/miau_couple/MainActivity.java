@@ -1,0 +1,213 @@
+package br.com.miauapps.miau_couple;
+
+import android.app.KeyguardManager;
+import android.content.Intent;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.provider.DocumentsContract;
+import android.view.WindowManager;
+import io.flutter.embedding.android.FlutterActivity;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.plugin.common.MethodChannel;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.Arrays;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+
+public class MainActivity extends FlutterActivity {
+    private static final int CREATE_BACKUP = 5821;
+    private static final int AUTHENTICATORS =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG |
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+    private final ExecutorService disk = Executors.newSingleThreadExecutor();
+    private VaultStorage vault;
+    private boolean authenticating;
+    private boolean visible;
+    private CancellationSignal authentication;
+    private String generatedCode;
+    private Export export;
+
+    private record Export(byte[] archive, MethodChannel.Result result) {}
+
+    @Override
+    protected void onCreate(Bundle state) {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        vault = new VaultStorage(getNoBackupFilesDir());
+        super.onCreate(state);
+    }
+
+    @Override
+    public void configureFlutterEngine(FlutterEngine engine) {
+        super.configureFlutterEngine(engine);
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
+            "br.com.miauapps.miau_couple/vault").setMethodCallHandler((call, result) -> {
+            try {
+                switch (call.method) {
+                    case "unlock" -> unlock(result);
+                    case "lock" -> {
+                        lock();
+                        result.success(null);
+                    }
+                    case "save" -> {
+                        vault.save(call.arguments());
+                        result.success(null);
+                    }
+                    case "recoveryCode" -> {
+                        if (!vault.isUnlocked()) throw new IllegalStateException("Locked");
+                        generatedCode = BackupArchive.recoveryCode();
+                        result.success(generatedCode);
+                    }
+                    case "export" -> startExport(call.arguments(), result);
+                    default -> result.notImplemented();
+                }
+            } catch (Exception failure) {
+                result.error("VAULT", "Não foi possível concluir a operação no aparelho.", null);
+            }
+        });
+    }
+
+    private void unlock(MethodChannel.Result result) throws Exception {
+        if (authenticating || vault.isUnlocked()) {
+            result.error("BUSY", "O cofre já está aberto ou sendo desbloqueado.", null);
+            return;
+        }
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure() ||
+            getSystemService(BiometricManager.class).canAuthenticate(AUTHENTICATORS)
+                != BiometricManager.BIOMETRIC_SUCCESS) {
+            result.error("DEVICE_LOCK", "Configure um PIN, padrão ou senha no Android e tente novamente.", null);
+            return;
+        }
+        VaultStorage.UnlockOperation operation = vault.prepareUnlock();
+        BiometricPrompt prompt = new BiometricPrompt.Builder(this)
+            .setTitle("Desbloquear Miau Couple")
+            .setAllowedAuthenticators(AUTHENTICATORS)
+            .setConfirmationRequired(true)
+            .build();
+        authentication = new CancellationSignal();
+        authenticating = true;
+        try {
+            prompt.authenticate(new BiometricPrompt.CryptoObject(operation.cipher()),
+                authentication, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult auth) {
+                        authenticating = false;
+                        authentication = null;
+                        try {
+                            if (!visible || isFinishing() || isDestroyed() ||
+                                auth.getCryptoObject() == null || auth.getCryptoObject().getCipher() == null) {
+                                throw new IllegalStateException("Authentication unavailable");
+                            }
+                            result.success(vault.completeUnlock(operation, auth.getCryptoObject().getCipher()));
+                        } catch (Exception failure) {
+                            lock();
+                            result.error("UNREADABLE", "Não foi possível abrir os dados. O arquivo local foi preservado.", null);
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence error) {
+                        authenticating = false;
+                        authentication = null;
+                        result.error("AUTH", "Desbloqueio interrompido. Toque para tentar novamente.", null);
+                    }
+                });
+        } catch (RuntimeException failure) {
+            authenticating = false;
+            authentication = null;
+            throw failure;
+        }
+    }
+
+    private void startExport(String code, MethodChannel.Result result) throws Exception {
+        if (export != null || !vault.isUnlocked() || generatedCode == null || !generatedCode.equals(code)) {
+            result.error("EXPORT", "Gere um novo código para exportar.", null);
+            return;
+        }
+        generatedCode = null;
+        String snapshot;
+        try {
+            snapshot = vault.read();
+        } catch (java.io.FileNotFoundException empty) {
+            result.error("EMPTY", "Salve um registro antes de criar uma cópia.", null);
+            return;
+        }
+        export = new Export(BackupArchive.encrypt(snapshot, code), result);
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/zip")
+            .putExtra(Intent.EXTRA_TITLE, "Miau-Couple-backup.zip");
+        try {
+            startActivityForResult(picker, CREATE_BACKUP);
+        } catch (RuntimeException failure) {
+            Arrays.fill(export.archive(), (byte) 0);
+            export = null;
+            throw failure;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int status, Intent data) {
+        super.onActivityResult(request, status, data);
+        if (request != CREATE_BACKUP || export == null) return;
+        Export pending = export;
+        export = null;
+        if (status != RESULT_OK || data == null || data.getData() == null) {
+            Arrays.fill(pending.archive(), (byte) 0);
+            pending.result().success(false);
+            return;
+        }
+        var destination = data.getData();
+        disk.execute(() -> {
+            try {
+                try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                    if (output == null) throw new IOException("No output");
+                    output.write(pending.archive());
+                    output.flush();
+                }
+                runOnUiThread(() -> pending.result().success(true));
+            } catch (Exception failure) {
+                try {
+                    DocumentsContract.deleteDocument(getContentResolver(), destination);
+                } catch (Exception ignored) {
+                    // The destination may not support deletion. The attempted output is encrypted.
+                }
+                runOnUiThread(() -> pending.result().error("EXPORT", "A cópia não foi concluída.", null));
+            } finally {
+                Arrays.fill(pending.archive(), (byte) 0);
+            }
+        });
+    }
+
+    private void lock() {
+        vault.lock();
+        generatedCode = null;
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        lock();
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (authentication != null) authentication.cancel();
+        lock();
+        if (export != null) {
+            Arrays.fill(export.archive(), (byte) 0);
+            export = null;
+        }
+        disk.shutdown();
+        super.onDestroy();
+    }
+}

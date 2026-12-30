@@ -1,19 +1,16 @@
-# Miau Couple 💕
+# Miau Couple para Android
 
-Aplicativo inclusivo para casais, com dados privados no próprio dispositivo.
+MVP individual em português, baseado na prévia aprovada. A instalação de teste usa `br.com.miauapps.miau_couple.teste` e Android 11 ou posterior. Configure no Android um PIN, padrão ou senha de tela antes de abrir o cofre. A biometria forte pode ser usada quando disponível.
 
-## Referência visual
+## Como abrir uma cópia exportada
 
-[Protótipo aprovado](https://miau-couple-preview.frolickinggranola32.chatgpt.site) — demonstração com dados fictícios, sem sincronização real.
+Em **Nós → Seus dados**, gere uma cópia e guarde o código exibido separado do arquivo. Escolha o destino no seletor do Android. O ZIP usa AES-256 via Zip4j e contém o arquivo `miau-couple.json`. Use o código com um leitor de ZIP compatível com AES. Esta versão permite exportar e consultar a cópia fora do app. A restauração dentro do app fica para uma etapa posterior.
 
-## Primeira etapa
+## Código e verificações
 
-- Flutter para Android, identidade Miau, seguindo a skill UX de uso real.
-- Calendário privado, emoções, perguntas diárias e personalizadas (100 perguntas iniciais), respostas e listas individuais de presentes.
-- Suporte a namoro e casamento, sem pressupor gênero ou orientação.
-- Armazenamento local criptografado, bloqueio do aplicativo e backup explícito e criptografado. Sem Conta Miau, banco remoto, analytics ou backup automático do Android.
-- Pareamento por QR, comunicação direta criptografada e avisos entre aparelhos em etapa posterior, somente após validação. Não simular sincronização real.
+- Flutter 3.50.2, JDK 21 e Android SDK 36. Use `flutter pub get`, `flutter test` e `flutter build apk --release` a partir desta pasta. O APK usa uma assinatura local de teste.
+- O Android abre o cofre após a autenticação do sistema. Uma chave de envelopamento protegida pelo Keystore abre a chave de dados da sessão. Os arquivos locais são cifrados com AES-GCM e gravados atomicamente no diretório excluído de backup. Ao ir para segundo plano, a interface fecha o cofre.
+- A base de perguntas é embarcada. A navegação, os registros e a exportação funcionam sem conexão. As interfaces de pareamento, sinalização, consentimento e entrega futura ficam em `lib/partner_contract.dart`.
+- Os mascotes foram fornecidos em `Miau-Couple.zip`. As emoções, Quicksand e Nunito vieram do Miauboxd. As licenças das fontes acompanham os assets.
 
-Desenvolvimento inicial. Nenhum APK oficial ou serviço de produção foi publicado.
-
-Desenvolvido por: Clara Cavalcante
+Desenvolvido por Clara Cavalcante.

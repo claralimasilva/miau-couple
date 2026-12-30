@@ -1,0 +1,269 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+import 'model.dart';
+import 'couple_shell.dart';
+import 'vault.dart';
+
+void main() => runApp(const MiauCouple());
+
+ThemeData miauTheme(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  final ink = Color(dark ? 0xfff5e8f1 : 0xff4d3148);
+  final pink = Color(dark ? 0xfff5afd0 : 0xffa93e74);
+  final bg = Color(dark ? 0xff251d28 : 0xfffff8fb);
+  final card = Color(dark ? 0xff322633 : 0xffffffff);
+  final line = Color(dark ? 0xff72536b : 0xffecdce5);
+  final soft = Color(dark ? 0xff592a45 : 0xfffce1ec);
+  final lavender = Color(dark ? 0xff463651 : 0xffeee3f7);
+  final scheme = ColorScheme.fromSeed(seedColor: pink, brightness: brightness)
+      .copyWith(
+        primary: pink,
+        onPrimary: Color(dark ? 0xff461630 : 0xffffffff),
+        onSurface: ink,
+        onSurfaceVariant: Color(dark ? 0xffd9bfd2 : 0xff775e72),
+        surface: card,
+        outlineVariant: line,
+        primaryContainer: soft,
+        onPrimaryContainer: ink,
+        secondaryContainer: lavender,
+        onSecondaryContainer: ink,
+      );
+  final base = ThemeData(colorScheme: scheme, fontFamily: 'Nunito');
+  return base.copyWith(
+    scaffoldBackgroundColor: bg,
+    appBarTheme: AppBarTheme(
+      backgroundColor: bg,
+      foregroundColor: ink,
+      scrolledUnderElevation: 0,
+      titleTextStyle: TextStyle(
+        fontFamily: 'Quicksand',
+        fontSize: 25,
+        fontWeight: FontWeight.w700,
+        color: ink,
+      ),
+    ),
+    textTheme: base.textTheme.copyWith(
+      titleLarge: TextStyle(
+        fontFamily: 'Quicksand',
+        color: ink,
+        fontSize: 23,
+        fontWeight: FontWeight.w700,
+      ),
+      titleMedium: TextStyle(
+        fontFamily: 'Quicksand',
+        color: ink,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+    inputDecorationTheme: const InputDecorationTheme(
+      border: OutlineInputBorder(),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+  );
+}
+
+class MiauCouple extends StatefulWidget {
+  const MiauCouple({super.key, this.vault = constVault, this.clock});
+  static const constVault = AndroidVault();
+  final Vault vault;
+  final DateTime Function()? clock;
+
+  @override
+  State<MiauCouple> createState() => _MiauCoupleState();
+}
+
+class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
+  CoupleData? data;
+  bool busy = false;
+  bool saving = false;
+  bool dark = false;
+  String? lockMessage;
+  int generation = 0;
+  var messenger = GlobalKey<ScaffoldMessengerState>();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden) &&
+        data != null) {
+      lock();
+    }
+  }
+
+  Future<void> lock() async {
+    setState(() {
+      generation++;
+      messenger = GlobalKey<ScaffoldMessengerState>();
+      data = null;
+      saving = false;
+      lockMessage = null;
+    });
+    try {
+      await widget.vault.lock();
+    } on PlatformException {
+      if (mounted)
+        setState(
+          () => lockMessage = 'Feche o aplicativo para encerrar a sessão.',
+        );
+    }
+  }
+
+  Future<void> unlock() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      lockMessage = null;
+    });
+    try {
+      final raw = await widget.vault.unlock();
+      final opened = raw == null ? CoupleData() : CoupleData.decode(raw);
+      if (!mounted) return;
+      setState(() {
+        generation++;
+        messenger = GlobalKey<ScaffoldMessengerState>();
+        data = opened;
+        dark = opened.dark;
+      });
+    } on PlatformException catch (error) {
+      if (mounted)
+        setState(
+          () => lockMessage = error.message ?? 'Tente desbloquear novamente.',
+        );
+    } catch (_) {
+      await widget.vault.lock();
+      if (mounted)
+        setState(
+          () => lockMessage =
+              'Não foi possível abrir o cofre. Os dados foram preservados.',
+        );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<bool> save(void Function(CoupleData) update) async {
+    final current = data;
+    if (current == null || saving) return false;
+    final revision = generation;
+    final candidate = CoupleData.decode(current.encode());
+    update(candidate);
+    setState(() => saving = true);
+    try {
+      await widget.vault.save(candidate.encode());
+      if (!mounted || revision != generation) return false;
+      setState(() {
+        data = candidate;
+        dark = candidate.dark;
+      });
+      return true;
+    } catch (_) {
+      if (mounted && revision == generation) {
+        notify(
+          'Não foi possível salvar. Os últimos dados salvos foram preservados.',
+        );
+      }
+      return false;
+    } finally {
+      if (mounted && revision == generation) setState(() => saving = false);
+    }
+  }
+
+  void notify(String message) {
+    if (!mounted) return;
+    if (data == null) {
+      setState(() => lockMessage = message);
+    } else {
+      messenger.currentState?.showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = data;
+    return MaterialApp(
+      key: ValueKey(generation),
+      scaffoldMessengerKey: messenger,
+      debugShowCheckedModeBanner: false,
+      title: 'Miau Couple',
+      theme: miauTheme(Brightness.light),
+      darkTheme: miauTheme(Brightness.dark),
+      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+      locale: const Locale('pt', 'BR'),
+      supportedLocales: const [Locale('pt', 'BR')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      home: current == null
+          ? Scaffold(
+              body: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Cats('rosa-lilas', width: 180),
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Miau Couple',
+                          style: TextStyle(
+                            fontFamily: 'Quicksand',
+                            fontSize: 30,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Abra seu cantinho com a biometria ou o bloqueio de tela do Android.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 18),
+                        FilledButton.icon(
+                          onPressed: busy ? null : unlock,
+                          icon: const Icon(Icons.lock_open_outlined),
+                          label: Text(busy ? 'Desbloqueando…' : 'Desbloquear'),
+                        ),
+                        if (lockMessage case final String message)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(message, textAlign: TextAlign.center),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : CoupleShell(
+              data: current,
+              saving: saving,
+              save: save,
+              lock: lock,
+              vault: widget.vault,
+              notify: notify,
+              clock: widget.clock ?? DateTime.now,
+            ),
+    );
+  }
+}
