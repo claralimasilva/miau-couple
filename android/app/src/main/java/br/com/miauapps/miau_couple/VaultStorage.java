@@ -257,13 +257,14 @@ final class VaultStorage {
         finally { Arrays.fill(plain,(byte)0); }
     }
 
+    final Object roundSignal=new Object();
     volatile long sharedVersion;
     private void saveSharedBytes(SecretKey key, SharedJournal journal) throws Exception {
         byte[] plain = journal.encode();
         try {
             if (plain.length > SharedJournal.MAX_STATE_BYTES) throw new IOException("Shared journal limit");
             atomicWrite(shared, encrypt(newCipher(key, null), SHARED_CONTEXT, plain));
-            sharedVersion++;
+            synchronized(roundSignal){sharedVersion++;roundSignal.notifyAll();}
         } finally {
             Arrays.fill(plain, (byte) 0);
         }

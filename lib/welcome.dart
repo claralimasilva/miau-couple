@@ -1,6 +1,7 @@
 // Keep Material UI on the pinned Flutter SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'page_help.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 
 import 'lan_link.dart';
@@ -494,10 +495,6 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
 
   List<Widget> profile() => [
     heading('Como devemos te chamar?'),
-    const SizedBox(height: 12),
-    const Text(
-      'Cada pessoa preenche o próprio perfil. Você pode editar depois.',
-    ),
     const SizedBox(height: 20),
     LocalProfileFields(draft: draft, enabled: !blocked),
   ];
@@ -566,8 +563,6 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
 
   List<Widget> relationship() => [
     heading('A história de vocês'),
-    const SizedBox(height: 12),
-    const Text('Escolham a forma que melhor representa o relacionamento.'),
     const SizedBox(height: 20),
     if (choosingMode) ...[
       modeCard(
@@ -603,7 +598,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
           ),
         ],
       ),
-      Text(mode.description),
+
     ],
     const SizedBox(height: 12),
     const Text('Juntos desde', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -783,6 +778,13 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
                 )
               : progress(),
           actions: [
+            switch(step){
+              WelcomeStep.intro=>const PageHelp('Boas-vindas',['Toque em Começar para criar seu perfil e escolher as datas do relacionamento.','Você pode conectar o celular do seu par agora ou depois, na aba Nós.']),
+              WelcomeStep.profile=>const PageHelp('Seu perfil',['Cada pessoa preenche o próprio perfil. Escolha como quer aparecer no app.','Você pode mudar essas informações em Nós, na opção Editar meu perfil.']),
+              WelcomeStep.relationship=>PageHelp('A história de vocês',['Escolha como vocês definem a relação. Use Alterar para mudar de opção.',mode.description,'Informe o início da relação para ver a contagem de dias. Em Casamento, você também pode indicar a data da cerimônia.']),
+              _=>const PageHelp('Conexão',['No mesmo Wi-Fi, mostre o QR em um aparelho e leia no outro.','Compare os códigos nos dois celulares e confirme apenas se forem iguais.']),
+            },
+            const SizedBox(width:8),
             IconButton(
               tooltip: 'Bloquear cantinho',
               onPressed: widget.lock,

@@ -129,7 +129,8 @@ class AgendaController {
         );
         if (id == null || disposed) return;
         await channel.invokeMethod('select', {'id': id});
-        if (!disposed) await load(month, force: true);
+        if (!disposed)
+          await load(DateTime.parse(key ?? dayKey(month)), force: true);
       });
   Future<void> disconnect() => action(() async {
     await channel.invokeMethod('disconnect');
@@ -153,6 +154,6 @@ class AgendaController {
               ? 'Evento salvo na agenda.'
               : 'Já existe um evento com esse título e data.',
         );
-        await load(month, force: true);
+        await load(DateTime.parse(key ?? dayKey(month)), force: true);
       });
 }

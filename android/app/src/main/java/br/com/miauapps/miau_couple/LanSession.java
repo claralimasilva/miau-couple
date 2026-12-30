@@ -922,6 +922,12 @@ final class LanSession implements SharedBridge.Session {
         }
     }
 
+    private void pauseRound(int quietRounds,long expected)throws InterruptedException{
+        synchronized(vault.roundSignal){
+            if(vault.sharedVersion==expected)vault.roundSignal.wait(quietRounds<6?1000:quietRounds<12?3000:6000);
+        }
+    }
+
     private void exchangeReconnect(long generation,String epoch,String own,String peer,
             LanTls.Identity identity,Socket raw,boolean server)throws Exception {
         reconnectCurrent(generation,epoch,own,peer);
@@ -937,8 +943,10 @@ final class LanSession implements SharedBridge.Session {
             gate.check();
             SharedExchange.Store store=sharedStore(generation,own,peer);
             connected(generation);tls.setSoTimeout(15000);
+            int quietRounds=0;
             while(true) {
                 gate.check();
+                long previous=vault.sharedVersion;
                 if(server)SharedExchange.serverRound(in,out,store);
                 else SharedExchange.clientRound(in,out,store);
                 synchronized(this) {
@@ -946,7 +954,10 @@ final class LanSession implements SharedBridge.Session {
                     reconnectRetry.completedRound(SystemClock.elapsedRealtime());
                     reconcileNeeded=false;
                 }
-                if(!server)Thread.sleep(1500);
+                if(!server){
+                    quietRounds=previous==vault.sharedVersion?quietRounds+1:0;
+                    pauseRound(quietRounds,vault.sharedVersion);
+                }
             }
         }
     }
@@ -1122,14 +1133,20 @@ final class LanSession implements SharedBridge.Session {
                 if(store!=null)bindInternet(generation,tls,in,out,identity);
                 connected(generation);
                 tls.setSoTimeout(15000);
+                int quietRounds=0;
                 while (true) {
                     current(generation);
+                    long previous=vault.sharedVersion;
                     if (store != null) SharedExchange.clientRound(in, out, store);
                     else {
                         LanState.writeFrame(out, frame(generation));
                         receive(generation, LanState.readFrame(in));
                     }
-                    Thread.sleep(1500);
+                    if(store==null)Thread.sleep(1500);
+                    else{
+                        quietRounds=previous==vault.sharedVersion?quietRounds+1:0;
+                        pauseRound(quietRounds,vault.sharedVersion);
+                    }
                 }
             }
         }

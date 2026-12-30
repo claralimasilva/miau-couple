@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 // Keep Material UI on the pinned Flutter SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'page_help.dart';
 
 import 'model.dart';
 import 'shared_link.dart';
@@ -31,6 +33,7 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
   String? error;
   Timer? poll;
   bool loading=false;
+  int? stamp;
   bool get current=>mounted&&widget.current();
 
   @override
@@ -52,6 +55,11 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
     if(loading)return;
     loading=true;
     try {
+      if(Platform.isAndroid){
+        final version=await widget.link.changeVersion();
+        if(!current||version!=null&&version==stamp&&rows!=null&&error==null)return;
+        stamp=version;
+      }
       final status=await widget.link.connection();
       if(!current)return;
       if(!status.ready||status.scope==null||!widget.scope.same(status.scope!)||
@@ -111,11 +119,12 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
   Widget build(BuildContext context){
     final values=current?rows:null;
     return Scaffold(
-      appBar:AppBar(title:Text(sharedCategoryLabels[widget.category]!,maxLines:1,overflow:TextOverflow.ellipsis)),
+      appBar:AppBar(title:Text(sharedCategoryLabels[widget.category]!,maxLines:1,overflow:TextOverflow.ellipsis),
+        actions:const [PageHelp('Registros do meu par',['Aqui aparecem os registros compartilhados pelo seu par. Para editar seus próprios registros, volte à página da categoria.','Em Nós, abra Conexão e privacidade para revisar o que cada pessoa autorizou.'])]),
       body:SafeArea(child:Center(child:ConstrainedBox(
         constraints:const BoxConstraints(maxWidth:540),
         child:ListView(padding:const EdgeInsets.all(14),children:[
-          Text(widget.recordId==null?'Compartilhados pelo meu par. Seus próprios registros ficam separados.':'Atualização do meu par'),
+          Text(widget.recordId==null?'Do meu par':'Atualização do meu par'),
           if(error!=null) Semantics(liveRegion:true,child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
           if(values==null&&error==null) const LinearProgressIndicator(),
           if(values!=null&&values.isEmpty) Padding(

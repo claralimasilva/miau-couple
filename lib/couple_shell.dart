@@ -5,6 +5,7 @@ import 'dart:math' as math;
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'page_help.dart';
 import 'package:flutter/services.dart';
 
 import 'model.dart';
@@ -276,7 +277,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(invalidResources.isNotEmpty)setState((){
         for(final c in invalidResources){peerResources.remove(c);peerReadAt.remove(c);}
       });
-      peerReadAt.removeWhere((c,_)=>next.grants[c]?.mutual!=true);
+      peerReadAt.removeWhere((c,_)=>next.grants[c]?.mutual!=true||peerResources[c]==null&&!shownCategories.contains(c));
       final oldNameGrant=sharedConnection?.grants[SharedCategory.name];
       final newNameGrant=next.grants[SharedCategory.name];
       final oldScope=sharedConnection?.scope;
@@ -837,7 +838,7 @@ class _CoupleShellState extends State<CoupleShell> {
 
   void warmTab(){
     if(sharedCurrent) WidgetsBinding.instance.addPostFrameCallback((_){
-      if(sharedCurrent && (tab==1&&peerCalendar==null || visibleResourceCategories.any((c)=>!peerResources.containsKey(c))))unawaited(refreshShared());
+      if(sharedCurrent && (tab==1&&calendarReadAt==null || visibleResourceCategories.any((c)=>!peerReadAt.containsKey(c))))unawaited(refreshShared());
     });
   }
 
@@ -845,14 +846,19 @@ class _CoupleShellState extends State<CoupleShell> {
   int quiet=0;
   bool checking=false;
   Future<void> pollChanges() async {
-    if(!Platform.isAndroid){await refreshLan();return;}
-    if(!sharedCurrent||lanPanelOpen||sharedConnection?.ready!=true){await refreshLan();return;}
+    if(lanPanelOpen&&sharedEnabled)return;
+    if(!Platform.isAndroid||widget.vault is! AndroidVault){await refreshLan();return;}
+    if(!sharedCurrent||sharedConnection?.ready!=true){await refreshLan();return;}
     if(checking||lanBusy||lanReading)return;
     checking=true;
     try{
-      final version=await const MethodChannel('br.com.miauapps.miau_couple/shared-v2').invokeMethod<int>('version');
+      final version=await widget.shared!.changeVersion();
       if(!sharedCurrent)return;
-      if(version!=null&&stamp==version&&++quiet<30)return;
+      if(version!=null&&stamp==version&&++quiet<30){
+        if(tab!=1||calendarReadAt!=null&&peerCalendar!=null){
+          if(!visibleResourceCategories.any((c)=>sharedConnection?.grants[c]?.mutual==true&&peerResources[c]==null))return;
+        }
+      }
       if(version!=stamp){peerReadAt.clear();calendarReadAt=null;}
       quiet=0;
       stamp=version;
@@ -863,7 +869,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   void go(int value) => setState(() {
-    if(value==1)unawaited(agenda.load(month));
+    if(value==1&&sharedEnabled)unawaited(agenda.load(month));
     warmTab();
     tab = value;
     if (value == 4) {
@@ -872,7 +878,7 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   });
 
-  void showHelp(){
+  Widget pageHelp(){
     final (title,steps)=switch(tab){
       0=>('Início',['Toque no seu humor para registrar como está hoje. Você pode mudar a escolha durante o dia.',
       'Use os atalhos para responder à pergunta do dia ou abrir seus planos.',
@@ -881,7 +887,7 @@ class _CoupleShellState extends State<CoupleShell> {
       'Registrar dia marca um dia de intimidade. Para criar um compromisso, use Adicionar evento.',
       if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Selecione um dia para importar um compromisso. Para copiar um evento seu para o Google, abra as opções dele.']),
       2=>('Perguntas',['Escolha uma opção ou escreva sua resposta. Depois, salve.',
-      'Abra a biblioteca para buscar perguntas por tema, criar uma pergunta ou rever suas respostas.',
+      'Em 100 perguntas, busque por tema. Para escrever a sua, toque em Criar pergunta. Veja as respostas em Meu histórico.',
       if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
       3=>('Memórias',['Toque em Adicionar memória, dê um título e escolha a data. Inclua os detalhes que quiser lembrar.',
       'Abra as opções da sua memória para editar ou remover. As lembranças recebidas ficam identificadas com “Do meu par”.']),
@@ -891,10 +897,7 @@ class _CoupleShellState extends State<CoupleShell> {
       'Em Planos e listas, organize o que querem fazer. Em Presentes desejados, anote ideias de presentes.',
       if(sharedEnabled)'Em Conexão e privacidade, um celular mostra o QR e o outro faz a leitura. Comparem o código antes de confirmar. Ali vocês podem revisar o compartilhamento e parar a sincronização.']),
     };
-    showDialog<void>(context:context,builder:(ctx)=>AlertDialog(scrollable:true,title:Text('Como usar · $title'),
-      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-        for(final (i,step) in steps.indexed)Padding(padding:const EdgeInsets.only(bottom:12),child:Text('${i+1}. $step')),
-      ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Entendi'))]));
+    return PageHelp(title,steps);
   }
 
   Widget page(List<Widget> children) => Center(
@@ -958,7 +961,7 @@ class _CoupleShellState extends State<CoupleShell> {
             ),
           ),
           actions: [
-            IconButton(tooltip:'Como usar esta página',onPressed:showHelp,icon:const Icon(Icons.help_outline)),
+            pageHelp(),
             const SizedBox(width:8),
             IconButton.outlined(
               tooltip: data.dark ? 'Ativar tema claro' : 'Ativar tema escuro',
@@ -1499,7 +1502,7 @@ class _CoupleShellState extends State<CoupleShell> {
       math.min(selectedDay.day, last),
     );
     selectedDay = proposed;
-    unawaited(agenda.load(month));
+    if(sharedEnabled)unawaited(agenda.load(month));
   });
 
   Widget calendar() {
@@ -1788,7 +1791,7 @@ class _CoupleShellState extends State<CoupleShell> {
       setState(() {
         selectedDay = choice;
         month = DateTime(choice.year, choice.month);
-        unawaited(agenda.load(month));
+        if(sharedEnabled)unawaited(agenda.load(month));
       });
   }
 

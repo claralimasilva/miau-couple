@@ -203,7 +203,10 @@ public final class BackgroundService extends JobService {
             try{
                 if(active!=null){
                     // Wake both local and internet workers for this scheduled window.
-                    while(job==params&&!visible&&permitted()&&active!=null)if(!delay(500))break;
+                    synchronized(window){
+                        while(job==params&&!visible&&permitted()&&active!=null)
+                            window.wait(Math.max(1,until-SystemClock.elapsedRealtime()));
+                    }
                 }else{
                     var s=JobCache.restore(this);
                     if(s!=null){
@@ -224,7 +227,7 @@ public final class BackgroundService extends JobService {
         return true;
     }
     @Override public boolean onStopJob(JobParameters params){
-        job=null;until=0;return false;
+        job=null;until=0;wake();return false;
     }
     private static boolean delay(long ms){
         try{Thread.sleep(ms);return true;}catch(InterruptedException stop){return false;}
@@ -245,7 +248,7 @@ public final class BackgroundService extends JobService {
                     if(more){empty=0;continue;}
                     synchronized(window){
                         if(active!=s)return;
-                        window.wait(visible?(++empty<=4?2000:empty<=10?6000:15000):10000);
+                        window.wait(visible?(++empty<=4?2000:empty<=10?6000:15000):21000);
                     }
                 }else{
                     try(ServerSocket listener=s.route.listen(DELIVERY)){

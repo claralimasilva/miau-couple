@@ -4,6 +4,7 @@ import 'dart:math' as math;
 // Keep Material UI on the pinned Flutter SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'page_help.dart';
 import 'package:flutter/services.dart';
 
 import 'lan_link.dart';
@@ -115,13 +116,13 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       Text('Sincronização em segundo plano',style:Theme.of(context).textTheme.titleMedium),
       Text(switch(transport){
         'network'=>'Não foi possível receber agora. O aplicativo tentará novamente.',
-        'internet'=>'Internet ativada. A sincronização volta ao desbloquear o app. Parar também desativa a retomada automática.',
+        'internet'=>'Internet ativada.',
         'localOnly'=>'Para usar a internet, refaçam o QR no mesmo Wi-Fi.',
         'offline'=>'Sem conexão. A fila está salva e o envio será tentado novamente.',
         'pending'=>'Fila salva no aparelho. Pare e reinicie a sessão para tentar o envio.',
         'import'||'onImport'=>'Há dados aguardando importação. Confira as permissões do casal e desbloqueie novamente.',
         'on'=>'Sessão ativa. Abra e desbloqueie o aplicativo para ler as novidades.',
-        _=>'Com o app aberto, as novidades chegam mais rápido. Com ele fechado, o Android agenda as verificações.',
+        _=>'Sincronização desativada.',
       }),
       if(transportError!=null)Text(transportError!,style:TextStyle(color:Theme.of(context).colorScheme.onSurface)),
       if(starting)const LinearProgressIndicator(),
@@ -496,13 +497,19 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     return PopScope(
       canPop:!busy,
       child:Scaffold(
-        appBar:AppBar(title:const Text('Conectar meu par',maxLines:1,overflow:TextOverflow.ellipsis)),
+        appBar:AppBar(title:const Text('Conectar meu par',maxLines:1,overflow:TextOverflow.ellipsis),
+          actions:const [PageHelp('Conexão e privacidade',[
+            'Desbloqueiem os celulares no mesmo Wi-Fi. Um mostra o QR e o outro faz a leitura. Confirmem se os códigos forem iguais.',
+            'Para usar redes diferentes, toquem em Ativar sincronização e escolham Usar internet nos dois aparelhos.',
+            'Com o app fechado, o Android agenda as verificações. Abra o app para conferir antes.',
+            'Use Parar sincronização para interromper o envio em segundo plano. Em O que compartilhar, revise cada categoria.',
+          ])]),
         body:SafeArea(child:Center(child:ConstrainedBox(
           constraints:const BoxConstraints(maxWidth:540),
           child:ListView(
             padding:EdgeInsets.fromLTRB(20,12,20,20+MediaQuery.viewInsetsOf(context).bottom),
             children:[
-              const Text('Para confirmar o QR, desbloqueiem os celulares no mesmo Wi-Fi. Depois, vocês podem ativar a sincronização pela internet.'),
+              if(displayed?.ready!=true)const Text('Usem a mesma rede Wi-Fi para confirmar o QR.'),
               if(displayed!=null&&displayed.message.isNotEmpty) Padding(
                 padding:const EdgeInsets.only(top:12),
                 child:Semantics(liveRegion:true,child:Text(displayed.message))),

@@ -292,6 +292,8 @@ class SharedLink {
     return sharedBool(m,'pendingIntent');
   }
 
+  Future<int?> changeVersion()=>_channel.invokeMethod<int>('version');
+
   Future<SharedConnection> connection() async =>
       SharedConnection.decode(await _enabled('connection'));
   Future<void> pauseReconnect(SharedConnection displayed,bool paused,{bool Function()? stillCurrent}) async {
