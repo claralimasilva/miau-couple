@@ -42,6 +42,7 @@ class _RecordEditorState extends State<RecordEditor> {
   late String date = widget.date;
   bool saving = false;
   bool failed = false;
+  final retryKey = GlobalKey();
 
   @override
   void dispose() {
@@ -62,6 +63,7 @@ class _RecordEditorState extends State<RecordEditor> {
 
   Future<void> submit() async {
     if (saving || text.text.trim().isEmpty) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       saving = true;
       failed = false;
@@ -75,6 +77,10 @@ class _RecordEditorState extends State<RecordEditor> {
         saving = false;
         failed = true;
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = retryKey.currentContext;
+        if (target != null) Scrollable.ensureVisible(target, alignment: 0.5);
+      });
     }
   }
 
@@ -83,14 +89,23 @@ class _RecordEditorState extends State<RecordEditor> {
     final locale = MaterialLocalizations.of(context);
     return PopScope(
       canPop: !saving,
-      child: AlertDialog(
-        title: Text(widget.heading),
-        content: SingleChildScrollView(
+      child: Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
           child: AutofillGroup(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    widget.heading,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                const SizedBox(height: 16),
                 if (widget.introduction case final String value) ...[
                   Text(value),
                   const SizedBox(height: 10),
@@ -145,24 +160,41 @@ class _RecordEditorState extends State<RecordEditor> {
                 if (failed)
                   Semantics(
                     liveRegion: true,
-                    child: const Text(
+                    key: retryKey,
+                    child: Text(
                       'O texto continua aqui. Tente salvar novamente.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
                     ),
                   ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      TextButton(
+                        onPressed: saving
+                            ? null
+                            : () => Navigator.pop(context, false),
+                        child: const Text('Cancelar'),
+                      ),
+                      FilledButton(
+                        onPressed: saving || text.text.trim().isEmpty
+                            ? null
+                            : submit,
+                        child: Text(saving ? 'Salvando…' : widget.action),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: saving ? null : () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: saving || text.text.trim().isEmpty ? null : submit,
-            child: Text(saving ? 'Salvando…' : widget.action),
-          ),
-        ],
       ),
     );
   }

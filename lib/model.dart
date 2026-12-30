@@ -7,7 +7,8 @@ enum RelationshipMode {
     'Namoro',
     'Ideias de encontros e conversas para seguir se conhecendo.',
   ),
-  marriage('Casamento', 'Rituais da vida a dois, rotina e planos em comum.');
+  marriage('Casamento', 'Rituais da vida a dois, rotina e planos em comum.'),
+  together('Juntos', 'Perguntas sobre a relação, sem definir um rótulo.');
 
   const RelationshipMode(this.label, this.description);
   final String label;
@@ -160,6 +161,8 @@ class CoupleData {
     final common = builtInQuestions
         .where((q) => q.theme != 'Namoro' && q.theme != 'Casamento')
         .toList();
+    if (mode == RelationshipMode.together)
+      return common[offset % common.length];
     return offset.isEven
         ? themed[(offset ~/ 2) % themed.length]
         : common[(offset ~/ 2) % common.length];

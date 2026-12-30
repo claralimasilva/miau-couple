@@ -13,7 +13,7 @@ void main() => runApp(const MiauCouple());
 ThemeData miauTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final ink = Color(dark ? 0xfff5e8f1 : 0xff4d3148);
-  final pink = Color(dark ? 0xfff5afd0 : 0xffa93e74);
+  final pink = Color(dark ? 0xfff5afd0 : 0xff963566);
   final bg = Color(dark ? 0xff251d28 : 0xfffff8fb);
   final card = Color(dark ? 0xff322633 : 0xffffffff);
   final line = Color(dark ? 0xff72536b : 0xffecdce5);
@@ -24,7 +24,7 @@ ThemeData miauTheme(Brightness brightness) {
         primary: pink,
         onPrimary: Color(dark ? 0xff461630 : 0xffffffff),
         onSurface: ink,
-        onSurfaceVariant: Color(dark ? 0xffd9bfd2 : 0xff775e72),
+        onSurfaceVariant: Color(dark ? 0xffd9bfd2 : 0xff684f64),
         surface: card,
         outlineVariant: line,
         primaryContainer: soft,
@@ -62,6 +62,13 @@ ThemeData miauTheme(Brightness brightness) {
     ),
     inputDecorationTheme: const InputDecorationTheme(
       border: OutlineInputBorder(),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
@@ -203,7 +210,10 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> save(void Function(CoupleData) update) async {
+  Future<bool> save(
+    void Function(CoupleData) update, {
+    bool inlineError = false,
+  }) async {
     final current = data;
     if (current == null || saving) return false;
     final revision = generation;
@@ -219,7 +229,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       });
       return true;
     } catch (_) {
-      if (mounted && revision == generation) {
+      if (mounted && revision == generation && !inlineError) {
         notify(
           'Não foi possível salvar. Os últimos dados salvos foram preservados.',
         );
@@ -235,7 +245,11 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     if (data == null) {
       setState(() => lockMessage = message);
     } else {
-      messenger.currentState?.showSnackBar(SnackBar(content: Text(message)));
+      messenger.currentState
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(behavior: SnackBarBehavior.floating, content: Text(message)),
+        );
     }
   }
 
