@@ -16,13 +16,13 @@ import 'widget_test.dart' show TestVault,date,screen,tap;
 import 'package:miau_couple/lan_panel.dart' show LanPanelLaunch;
 
 class PairScanner extends TestLan {
-  String? value;
+  String? scanResult;
   @override
   Future<bool> requestCamera()async=>true;
   @override
   Future<String?> takeScan()async{
-    final next=value;
-    value=null;
+    final next=scanResult;
+    scanResult=null;
     return next;
   }
 }
@@ -206,11 +206,11 @@ void main(){
         link:link,camera:camera,current:()=>true,launch:LanPanelLaunch.scan,onboarding:true)));
       await tester.pumpAndSettle();
       expect(find.byType(AndroidView),findsOneWidget);
-      camera.value='unrelated';
+      camera.scanResult='unrelated';
       await tester.pump(const Duration(milliseconds:450));
       await tester.pump();
       expect(calls,isEmpty);
-      camera.value=qr;
+      camera.scanResult=qr;
       await tester.pump(const Duration(milliseconds:450));
       await tester.pump();
       await tester.pump(const Duration(milliseconds:500));
