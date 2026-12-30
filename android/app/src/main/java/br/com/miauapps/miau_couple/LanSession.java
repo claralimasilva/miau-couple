@@ -713,16 +713,29 @@ final class LanSession implements SharedBridge.Session {
                 try(ServerSocket listener=new ServerSocket()) {
                     register(generation,listener);listener.setReuseAddress(true);
                     listener.bind(new InetSocketAddress(network.address(),SharedReconnect.PORT),1);
-                    // Blocking private-interface accept has no network polling.
-                    // stop()/lock closes the listener immediately.
+                    // Bound the wait so a Wi-Fi switch cannot leave an old
+                    // listener stuck in accept forever. Lock/stop still closes
+                    // it immediately. No discovery or public endpoint.
+                    listener.setSoTimeout(15000);
                     int failures=0;
                     while(failures<3) {
                         reconnectCurrent(generation,epoch,own,peer);
+                        Wifi activeNetwork=wifi();
+                        if(!network.equals(activeNetwork)||!activeNetwork.contains(destination))
+                            throw new IOException("Reconnect Wi-Fi changed");
                         try(Socket raw=listener.accept()) {
                             register(generation,raw);
                             if(!network.contains(raw.getInetAddress())||!destination.equals(raw.getInetAddress()))
                                 throw new SharedReconnect.AuthenticationFailure("Unexpected reconnect address");
                             exchangeReconnect(generation,epoch,own,peer,identity,raw,true);
+                        } catch(java.net.SocketTimeoutException timeout) {
+                            // A quiet accept is not an authentication failure.
+                            // Recheck the active Wi-Fi before waiting again.
+                            reconnectCurrent(generation,epoch,own,peer);
+                            if(activeSocket!=null) {
+                                failures++;
+                                synchronized(this){phase="starting";message="Aguardando meu par na rede Wi-Fi.";}
+                            }
                         } catch(Exception failure) {
                             reconnectCurrent(generation,epoch,own,peer);
                             if(SharedReconnect.authenticationFailure(failure))throw failure;

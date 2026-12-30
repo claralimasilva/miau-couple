@@ -84,6 +84,29 @@ class SharedConnection {
       scope:scope,own:own,dailyCoordinator:daily,reconnectAvailable:reconnectAvailable,reconnectPaused:reconnectPaused,grants:Map.unmodifiable(grants));
   }
 }
+/// A content-free foreground notification may be emitted only when the
+/// same confirmed pair and the exact same bilateral category grants receive
+/// additional records. Opening an existing vault, re-pairing, and re-grant
+/// never announce old records. Never expose a prompt, mood or record text.
+bool hasNewPartnerNotice(SharedConnection? previous, SharedConnection next) {
+  if (previous == null || !previous.ready || !next.ready ||
+      previous.own != next.own || previous.scope == null ||
+      next.scope?.same(previous.scope!) != true) {
+    return false;
+  }
+  for (final category in [SharedCategory.mood, SharedCategory.answer]) {
+    final before = previous.grants[category];
+    final after = next.grants[category];
+    if (before != null && after != null && before.mutual && after.mutual &&
+        before.localRevision == after.localRevision &&
+        before.peerRevision == after.peerRevision &&
+        after.received > before.received) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class SharedRecordPage {
   const SharedRecordPage(this.token,this.nextOffset,this.records);
   final String token;

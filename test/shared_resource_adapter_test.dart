@@ -60,6 +60,44 @@ void main() {
   final scope = SharedScope(epoch, peer);
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  test('partner notices only signal new records under unchanged mutual grants', () {
+    SharedConnection state({
+      int mood = 0,
+      int answers = 0,
+      int revision = 1,
+      bool allowed = true,
+      String peerPin = peer,
+    }) {
+      final raw = connection(allowed: allowed);
+      raw['peer'] = peerPin;
+      raw['grants'] = [
+        for (final category in SharedCategory.values)
+          {
+            'category': category.wire,
+            'localAllowed': allowed,
+            'peerAllowed': allowed,
+            'localRevision': revision,
+            'peerRevision': revision,
+            'pending': 0,
+            'received': !allowed ? 0 : category == SharedCategory.mood
+                ? mood : category == SharedCategory.answer ? answers : 0,
+          },
+      ];
+      return SharedConnection.decode(raw);
+    }
+
+    final before = state();
+    expect(hasNewPartnerNotice(null, state(mood: 1)), isFalse);
+    expect(hasNewPartnerNotice(before, state(mood: 1)), isTrue);
+    expect(hasNewPartnerNotice(before, state(answers: 1)), isTrue);
+    expect(hasNewPartnerNotice(state(answers: 1), state(answers: 1)), isFalse);
+    expect(hasNewPartnerNotice(state(mood: 2), state(mood: 1)), isFalse);
+    expect(hasNewPartnerNotice(before, state(mood: 1, revision: 2)), isFalse);
+    expect(hasNewPartnerNotice(before, state(allowed: false)), isFalse);
+    expect(hasNewPartnerNotice(state(allowed: false), state(answers: 1)), isFalse);
+    expect(hasNewPartnerNotice(before, state(mood: 1, peerPin: digest)), isFalse);
+  });
+
   test('local migration and each typed source preserve original data', () {
     final q = builtInQuestions.first;
     final data = CoupleData()

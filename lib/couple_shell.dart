@@ -333,6 +333,7 @@ class _CoupleShellState extends State<CoupleShell> {
         } catch (_) { /* unavailable stays hidden until a verified retry */ }
       }
       if(!sharedCurrent||revision!=lanRevision)return;
+      final newPartnerNotice=hasNewPartnerNotice(sharedConnection,next);
       setState(() {
         peerResources
           ..clear()
@@ -345,6 +346,12 @@ class _CoupleShellState extends State<CoupleShell> {
       lanStatus.value=(phase:next.phase,message:next.message,qr:'',matrix:'',code:'',
         confirmationToken:'',paired:next.ready,pending:next.grants.values.any((g)=>g.pending>0),
         peerMood:null,receivedAt:0,receivedSequence:0);
+      // The notice stays inside the unlocked app. No notification payload
+      // or category is exposed on the Android lock screen.
+      if(newPartnerNotice&&!lanPanelOpen&&
+          WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed) {
+        widget.notify('Seu par enviou uma atualização.');
+      }
       unawaited(refreshDaily());
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
@@ -1814,6 +1821,16 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedReplies.length>20)peerButton(SharedCategory.answer,label:'Ver mais respostas do meu par'),
       if(sharedEnabled&&exactQuestion!=null&&sharedReplies.isEmpty&&visibleAutoAnswerChoice?.allowed==true)
         const Padding(padding:EdgeInsets.only(top:8),child:Text('A resposta do seu par aparece aqui quando for recebida e revelada para esta pergunta.')),
+      if(sharedEnabled&&exactQuestion!=null&&
+          sharedConnection?.grants[SharedCategory.answer]?.mutual==true)
+        TextButton.icon(
+          onPressed: lanBusy||lanReading||widget.saving ? null : () async {
+            peerReadAt.remove(SharedCategory.answer);
+            await refreshShared();
+          },
+          icon: const Icon(Icons.refresh),
+          label: const Text('Atualizar respostas'),
+        ),
       const SizedBox(height: 10),
       responsivePair(
         OutlinedButton(
