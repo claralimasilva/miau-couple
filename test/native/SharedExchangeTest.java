@@ -382,6 +382,108 @@ final class SharedExchangeTest {
                 && b.disk().peerProjection().get(0).fields().get(1).equals("Nova resposta sintética"),
                 "coherent complete current grants resume delivery");
 
+        // Real exchange rounds: both peers have revealed the old custom
+        // prompt, then the owner edits while the client's answer is offline.
+        // The server sees the peer's obsolete true before sending the edit.
+        a.user(j->j.allow(Category.QUESTION,true));
+        b.user(j->j.allow(Category.QUESTION,true));
+        success(run(ai,bi,a,b,false));
+        String customId=java.util.UUID.randomUUID().toString();
+        String customPrompt="Pergunta própria de A?";
+        String customSubject=SharedJournal.answerSubject(aPin,"custom-a",customPrompt);
+        String customAnswer=java.util.UUID.randomUUID().toString();
+        a.user(j->j.queue(customId,Category.QUESTION,"",false,List.of("custom-a",customPrompt)));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.allowReveal(customSubject,true));
+        b.user(j->j.allowReveal(customSubject,true));
+        success(run(ai,bi,a,b,false));
+        b.user(j->j.queue(customAnswer,Category.ANSWER,customSubject,false,
+                List.of(customPrompt,"Resposta antiga","2026-12-30T13:00:00Z")));
+        success(run(ai,bi,a,b,false));
+        check(a.disk().peerProjection().stream().anyMatch(c->c.id().equals(customAnswer)),
+                "old exact edition initially received only after mutual reveal");
+        b.user(j->j.queue(customAnswer,Category.ANSWER,customSubject,false,
+                List.of(customPrompt,"Resposta offline","2026-12-30T13:10:00Z")));
+        SharedJournal.Change obsoleteAnswer=b.disk().pending().stream()
+                .filter(c->c.id().equals(customAnswer)).findFirst().orElseThrow();
+        a.user(j->j.queue(customId,Category.QUESTION,"",false,List.of("custom-a","Nova edição?")));
+        success(run(ai,bi,a,b,false));
+        check(a.disk().remoteRevealVersions().get(customSubject).allowed(),
+                "obsolete authenticated true retained as raw rollback watermark");
+        rejects(()->a.disk().currentProof(Category.ANSWER,customSubject),
+                "raw true cannot authorize the retired edition");
+        rejects(()->a.disk().accept(obsoleteAnswer),"old offline answer rejected");
+        check(b.disk().pending().stream().noneMatch(c->c.category()==Category.ANSWER
+                &&c.subject().equals(customSubject))
+                &&a.disk().peerProjection().stream().noneMatch(c->c.id().equals(customAnswer)),
+                "catalog-first phase retires receiver pending answer and prior projection");
+        var observed=a.disk().remoteRevealVersions().get(customSubject);
+        var grant=a.disk().answerGrant(customSubject);
+        rejects(()->a.disk().accept(new SharedJournal.Reveal(EPOCH,bPin,customSubject,
+                grant.peerConsent(),grant.localConsent(),new SharedJournal.Version(observed.number(),false))),
+                "conflicting actual same-version control still rejected");
+        success(run(ai,bi,a,b,false));
+        check(!a.disk().remoteRevealVersions().get(customSubject).allowed(),
+                "peer authentic false converges after catalog update");
+        String edited=SharedJournal.answerSubject(aPin,"custom-a","Nova edição?");
+        a.user(j->j.allowReveal(edited,true)); b.user(j->j.allowReveal(edited,true));
+        success(run(ai,bi,a,b,false));
+        check(a.disk().currentProof(Category.ANSWER,edited)!=null,"new distinct edition may reveal");
+        a.user(j->j.queue(customId,Category.QUESTION,"",false,List.of("custom-a",customPrompt)));
+        success(run(ai,bi,a,b,false));
+        success(run(ai,bi,a,b,false));
+        rejects(()->a.disk().allowReveal(customSubject,true),"restored exact edition stays retired");
+        rejects(()->b.disk().allowReveal(customSubject,true),"retirement survives peer restart");
+        check(!a.disk().knownCustomQuestion(aPin,"custom-a",customPrompt)
+                &&!b.disk().knownCustomQuestion(aPin,"custom-a",customPrompt),
+                "restored exact edition is not a shared daily candidate");
+
+        // Reverse ownership/transport order. B (client) deletes while A
+        // (server) has a pending response to the still-revealed old question.
+        String deletedId=java.util.UUID.randomUUID().toString();
+        String deletedPrompt="Pergunta própria de B?";
+        String deletedSubject=SharedJournal.answerSubject(bPin,"custom-b",deletedPrompt);
+        String deletedAnswer=java.util.UUID.randomUUID().toString();
+        b.user(j->j.queue(deletedId,Category.QUESTION,"",false,List.of("custom-b",deletedPrompt)));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.allowReveal(deletedSubject,true)); b.user(j->j.allowReveal(deletedSubject,true));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.queue(deletedAnswer,Category.ANSWER,deletedSubject,false,
+                List.of(deletedPrompt,"Resposta offline","2026-12-30T13:20:00Z")));
+        b.user(j->j.queue(deletedId,Category.QUESTION,"",true,List.of()));
+        success(run(ai,bi,a,b,false)); success(run(ai,bi,a,b,false));
+        check(a.disk().pending().stream().noneMatch(c->c.id().equals(deletedAnswer))
+                &&b.disk().peerProjection().stream().noneMatch(c->c.id().equals(deletedAnswer)),
+                "reverse-order delete retires old pending answer");
+        rejects(()->b.disk().currentProof(Category.ANSWER,deletedSubject),
+                "deleted edition remains blocked");
+
+        // Category revoke exchanges both consents before controls. Old true
+        // controls can converge without blocking either peer and no old data.
+        String revokeId=java.util.UUID.randomUUID().toString();
+        String revokePrompt="Outra pergunta?";
+        String revokeSubject=SharedJournal.answerSubject(aPin,"custom-revoke",revokePrompt);
+        String revokeAnswer=java.util.UUID.randomUUID().toString();
+        a.user(j->j.queue(revokeId,Category.QUESTION,"",false,List.of("custom-revoke",revokePrompt)));
+        success(run(ai,bi,a,b,false));
+        a.user(j->j.allowReveal(revokeSubject,true)); b.user(j->j.allowReveal(revokeSubject,true));
+        success(run(ai,bi,a,b,false));
+        b.user(j->j.queue(revokeAnswer,Category.ANSWER,revokeSubject,false,
+                List.of(revokePrompt,"Resposta offline","2026-12-30T13:30:00Z")));
+        a.user(j->j.allow(Category.QUESTION,false));
+        success(run(ai,bi,a,b,false)); success(run(ai,bi,a,b,false));
+        check(b.disk().pending().stream().noneMatch(c->c.id().equals(revokeAnswer))
+                &&a.disk().peerProjection().stream().noneMatch(c->c.id().equals(revokeAnswer)),
+                "catalog revocation retires old answer and still reconnects");
+        a.user(j->j.allow(Category.QUESTION,true));
+        success(run(ai,bi,a,b,false));
+        rejects(()->a.disk().allowReveal(revokeSubject,true),"catalog regrant never resurrects old reveal");
+        String unknown=SharedJournal.answerSubject(bPin,"unseen","Pergunta não recebida?");
+        var unknownGrant=a.disk().answerGrant(unknown);
+        rejects(()->a.disk().accept(new SharedJournal.Reveal(EPOCH,bPin,unknown,
+                unknownGrant.peerConsent(),unknownGrant.localConsent(),new SharedJournal.Version(1,true))),
+                "unknown custom control is not treated as obsolete history");
+
         a.activate();
         ByteArrayOutputStream bad=new ByteArrayOutputStream();
         new DataOutputStream(bad).writeInt(Integer.MAX_VALUE);

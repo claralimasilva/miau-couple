@@ -34,6 +34,8 @@ final class SharedJournal {
     private static final int MAX_SOURCE_BINDINGS = 4096;
     private static final int AUTO_MAGIC = 0x4d434131; // MCA1 local-only receipt extension
     private static final int RECONNECT_MAGIC=0x4d435231; // MCR1 encrypted local endpoint
+    private static final int RETIRED_CUSTOM_MAGIC=0x4d435131; // MCQ1 exact retired question editions
+    private static final int MAX_RETIRED_CUSTOM=4096;
     static final int MAX_AUTO_RECEIPTS = 4096;
     private static final int MAX_CYCLE_USED = 4096;
 
@@ -145,6 +147,9 @@ final class SharedJournal {
     // Reveal consent is an additional bilateral grant per question, not per library.
     private final TreeMap<String, Version> localReveals = new TreeMap<>();
     private final TreeMap<String, Version> remoteReveals = new TreeMap<>();
+    // Retain the peer-authored version separately from local retirement.
+    // A retired exact q2 never authorizes an answer again in this epoch.
+    private final TreeSet<String> retiredCustom = new TreeSet<>();
     private final TreeMap<String, Slot> sent = new TreeMap<>();
     private final TreeMap<String, Slot> received = new TreeMap<>();
 
@@ -190,6 +195,7 @@ final class SharedJournal {
         remote.putAll(other.remote);
         localReveals.putAll(other.localReveals);
         remoteReveals.putAll(other.remoteReveals);
+        retiredCustom.addAll(other.retiredCustom);
         sent.putAll(other.sent);
         received.putAll(other.received);
         sourceBindings.putAll(other.sourceBindings);
@@ -214,7 +220,8 @@ final class SharedJournal {
         return localReveals.getOrDefault(question, Version.OFF);
     }
     private Version remoteReveal(String question) {
-        return remoteReveals.getOrDefault(question, Version.OFF);
+        Version raw = remoteReveals.getOrDefault(question, Version.OFF);
+        return retiredCustom.contains(question) ? new Version(raw.number(), false) : raw;
     }
     // Complete current remote reveal snapshot used only by the v2 handshake.
     // Missing previously observed version is a rollback, not consent.
@@ -308,12 +315,17 @@ final class SharedJournal {
     SharedJournal accept(Reveal message) {
         requirePeer(message);
         requireAnswerScope(message.question());
-        if(message.value().allowed())requireCurrentCustom(message.question(),true);
         if (!mutuallyAllowed(Category.ANSWER)
                 || message.senderConsent() != remoteConsent(Category.ANSWER).number()
                 || message.receiverConsent() != localConsent(Category.ANSWER).number())
             throw invalid("Old answer category consent");
-        Version was = remoteReveal(message.question());
+        // A previously verified custom edition may be retired on this device
+        // before its catalog update reaches the peer. Consume the authenticated
+        // obsolete control only as raw rollback evidence; never authorize it.
+        // Unknown true controls and conflicting actual revisions still fail.
+        if (message.value().allowed() && !retiredCustom.contains(message.question()))
+            requireCurrentCustom(message.question(), true);
+        Version was = remoteReveals.getOrDefault(message.question(), Version.OFF);
         if (!advances(was, message.value())) return this;
         SharedJournal result = new SharedJournal(this);
         result.remoteReveals.put(message.question(), message.value());
@@ -332,6 +344,17 @@ final class SharedJournal {
     }
 
     private void retireCategory(Category category) {
+        if (category == Category.QUESTION) {
+            for (Slot slot : sent.values()) retireCustomEdition(slot.change());
+            for (Slot slot : received.values()) retireCustomEdition(slot.change());
+            // Reveals may exist for a formerly confirmed edition even after
+            // the record is already retired; keep the exact history blocked.
+            for (String q : new ArrayList<>(localReveals.keySet()))
+                if (!answerRef(q).scope().equals("builtin")) retireCustomSubject(q);
+            for (var e : new ArrayList<>(remoteReveals.entrySet()))
+                if (e.getValue().allowed() && !answerRef(e.getKey()).scope().equals("builtin"))
+                    retireCustomSubject(e.getKey());
+        }
         sent.replaceAll((id, s) -> s.category() == category ? s.retire() : s);
         received.replaceAll((id, s) -> s.category() == category ? s.retire() : s);
         if (category == Category.ANSWER) {
@@ -343,17 +366,22 @@ final class SharedJournal {
             // builtin question reveals independent. No custom history replay.
             sent.replaceAll((id,s)->s.category()==Category.ANSWER&&!answerRef(s.subject()).scope().equals("builtin")?s.retire():s);
             received.replaceAll((id,s)->s.category()==Category.ANSWER&&!answerRef(s.subject()).scope().equals("builtin")?s.retire():s);
-            localReveals.replaceAll((q,v)->answerRef(q).scope().equals("builtin")?v:v.change(false));
-            remoteReveals.replaceAll((q,v)->answerRef(q).scope().equals("builtin")?v:new Version(v.number(),false));
+            // Peer versions remain byte-exact authenticated observations.
+            // The retired set, not a fabricated same-revision false, gates them.
         }
     }
 
     private void retireCustomEdition(Change previous) {
         if(previous==null||previous.deleted()||previous.category()!=Category.QUESTION)return;
         String q=answerSubject(previous.sender(),previous.fields().get(0),previous.fields().get(1));
+        retireCustomSubject(q);
+    }
+
+    private void retireCustomSubject(String q) {
+        if (answerRef(q).scope().equals("builtin")) throw invalid("Not a custom edition");
+        retiredCustom.add(q);
         retireSubject(q);
-        if(localReveals.containsKey(q))localReveals.put(q,localReveal(q).change(false));
-        if(remoteReveals.containsKey(q))remoteReveals.put(q,new Version(remoteReveal(q).number(),false));
+        if (localReveals.containsKey(q)) localReveals.put(q, localReveal(q).change(false));
     }
 
     private void retireSubject(String question) {
@@ -394,6 +422,9 @@ final class SharedJournal {
             if (before != null) throw invalid("Daily assignment already exists");
         }
         if (deleted && before == null) throw invalid("Cannot delete unknown shared ID");
+        if (category == Category.QUESTION && before != null && before.change() != null
+                && !deleted && !before.change().deleted() && before.change().fields().equals(fields)
+                && isCurrent(before.change())) return this;
         long revision = before == null ? 1 : Math.addExact(before.revision(), 1);
         Change change = new Change(epoch, own, id, category, revision, subject,
                 deleted, fields, grant);
@@ -660,6 +691,7 @@ final class SharedJournal {
             Change c=slot.change();
             if(c!=null&&c.category()==Category.QUESTION&&!c.deleted()&&isCurrent(c))result.add(c);
         }
+        result.removeIf(c -> retiredCustom.contains(answerSubject(c.sender(), c.fields().get(0), c.fields().get(1))));
         return immutable(result);
     }
     boolean knownCustomQuestion(String author,String id,String prompt) {
@@ -675,6 +707,7 @@ final class SharedJournal {
     private void requireCurrentCustom(String subject,boolean includeOwnPending) {
         AnswerRef ref=answerRef(subject);
         if(ref.scope().equals("builtin"))return;
+        if(retiredCustom.contains(subject))throw invalid("Custom question edition retired; use a new question identity");
         if(!mutuallyAllowed(Category.QUESTION))throw invalid("Custom catalog not authorized");
         int matches=0;
         for(Change c:questionCatalog())if(c.sender().equals(ref.scope())&&c.fields().get(0).equals(ref.id())) {
@@ -742,8 +775,10 @@ final class SharedJournal {
         // A deleted/updated record may be first seen because an offline outbox
         // coalesces local revisions. It never resurrects an older revision.
         SharedJournal result = new SharedJournal(this);
-        if(message.category()==Category.QUESTION&&previous!=null&&previous.change()!=null&&
-                (message.deleted()||!previous.change().fields().equals(message.fields())))result.retireCustomEdition(previous.change());
+        // Even an identical higher revision can coalesce edit-and-restore
+        // while offline. Its previous exact edition never regains reveal.
+        if(message.category()==Category.QUESTION&&previous!=null&&previous.change()!=null)
+            result.retireCustomEdition(previous.change());
         result.received.put(message.id(), new Slot(message.category(), message.subject(),
                 message.revision(), message, false));
         return new Applied(result.checked(), ack);
@@ -1084,7 +1119,8 @@ final class SharedJournal {
 
     byte[] encode() {
         if (sent.size() + received.size() > MAX_RECORDS
-                || localReveals.size() > MAX_REVEALS || remoteReveals.size() > MAX_REVEALS)
+                || localReveals.size() > MAX_REVEALS || remoteReveals.size() > MAX_REVEALS
+                || retiredCustom.size() > MAX_RETIRED_CUSTOM)
             throw invalid("Journal record limit");
         try {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -1096,7 +1132,7 @@ final class SharedJournal {
             }
             writeReveals(out, localReveals); writeReveals(out, remoteReveals);
             writeSlots(out,b,sent); writeSlots(out,b,received);
-            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty() || !reconnectHost.isEmpty() || reconnectPaused) writeLocal(out);
+            if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty() || !reconnectHost.isEmpty() || reconnectPaused || !retiredCustom.isEmpty()) writeLocal(out);
             out.flush();
             if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
             return b.toByteArray();
@@ -1147,9 +1183,12 @@ final class SharedJournal {
                 throw new IOException("Reveal without category consent");
             result.readSlots(in,result.sent,true,MAX_RECORDS);
             result.readSlots(in,result.received,false,MAX_RECORDS-result.sent.size());
+            if (in.available()>0) result.readLocal(in);
+            for (String q : result.retiredCustom) {
+                if (result.localReveal(q).allowed()) throw new IOException("Retired local reveal");
+            }
             for(Slot slot:result.sent.values())if(slot.change()!=null&&!result.isCurrent(slot.change()))throw new IOException("Outgoing record fence");
             for(Slot slot:result.received.values())if(slot.change()!=null&&!result.isCurrent(slot.change()))throw new IOException("Incoming record fence");
-            if (in.available()>0) result.readLocal(in);
             if (in.read()!=-1) throw new IOException("Trailing journal");
             return result;
         } catch (IllegalArgumentException | NullPointerException e) {
@@ -1177,6 +1216,10 @@ final class SharedJournal {
             for(var e:autoReceipts.entrySet()){writeString(out,e.getKey());writeString(out,e.getValue());}
         }
         if(!reconnectHost.isEmpty()||reconnectPaused){out.writeInt(RECONNECT_MAGIC);writeString(out,reconnectHost);out.writeByte(reconnectPaused?1:0);}
+        if (!retiredCustom.isEmpty()) {
+            out.writeInt(RETIRED_CUSTOM_MAGIC); out.writeInt(retiredCustom.size());
+            for (String q : retiredCustom) writeString(out, q);
+        }
     }
 
     private void readLocal(DataInputStream in) throws IOException {
@@ -1235,7 +1278,20 @@ final class SharedJournal {
                 reconnectHost=readString(in);reconnectPaused=readBoolean(in);
                 if((!reconnectHost.isEmpty()&&!SharedReconnect.validPrivateHost(reconnectHost))||
                     (reconnectHost.isEmpty()&&!reconnectPaused))throw new IOException("Reconnect metadata");
-            } else if(nextMarker)throw new IOException("Unknown local extension");
+                nextMarker=in.available()>0;
+                if(nextMarker)marker=in.readInt();
+            }
+            if (nextMarker && marker == RETIRED_CUSTOM_MAGIC) {
+                n=in.readInt();
+                if(n<=0||n>MAX_RETIRED_CUSTOM)throw new IOException("Retired custom edition count");
+                for(int i=0;i<n;i++) {
+                    String q=readString(in); requireAnswerScope(q);
+                    if(answerRef(q).scope().equals("builtin")||!retiredCustom.add(q))
+                        throw new IOException("Invalid retired custom edition");
+                }
+                nextMarker=false;
+            }
+            if(nextMarker)throw new IOException("Unknown local extension");
         }
     }
 

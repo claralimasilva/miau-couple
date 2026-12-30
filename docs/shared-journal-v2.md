@@ -554,3 +554,39 @@ próprio pendente/ACK, IDs de autores diferentes, resposta/reveal exato,
 edição e revogação sem reaparecimento, pool rejeita custom não confirmada.
 Dart/Android (incluindo redaction no org.json e UI) não executados, SDK
 ausente. Gate OFF e nenhuma publicação.
+
+
+### Convergência de edição retirada no transporte real
+
+O journal conserva separadamente o controle remoto original e um conjunto
+limitado (4.096) de referências q2 custom retiradas, extensão local cifrada
+MCQ1. O controle verdadeiro anteriormente autenticado pode chegar antes da
+edição/tombstone: é aceito somente como watermark de versão observada quando
+a edição já é comprovadamente retirada. Ele nunca autoriza resposta; controle
+verdadeiro de edição desconhecida, versão rebaixada na rodada ou controle
+conflitante na mesma versão continuam recusados. Não se fabrica um false
+remoto na mesma revisão. A edição retirada, mesmo após restart, fica fora
+do catálogo compartilhado e do sorteio; a mesma identidade/prompt restaurada
+não revive respostas nessa época. Pergunta de outra identidade ou edição
+de prompt diferente continua elegível após confirmação normal. Restabelecer
+a exata edição anterior exigirá prova adicional de edição ou nova identidade;
+a funcionalidade continua inativa e não há migração de dados reais v2.
+
+O SharedExchange faz a fase de alterações QUESTION de ambos os lados antes
+dos demais payloads e, se uma pergunta mudou, deixa os demais dados para
+uma nova rodada com controle de reveal atual. O sentido servidor/cliente
+não altera isso. Evita que uma resposta antiga pendente offline bloqueie
+indefinidamente a edição que precisa aposentá-la. Ainda é protocolo
+candidato sem cliente v2 publicado; v1 permanece independente.
+
+QA local: primeira chamada de compilação incluiu por engano fontes Android
+não disponíveis no SDK deste ambiente; não executou nenhum teste. Corrigida
+somente a lista do compilador, a rodada Java executou **934 verificações
+sintéticas PASS** (340 + 143 + 134 + 91 + 63 + 111 + 20 + 17 + 15). Novas 34
+verificações no mesmo fixture de TLS 1.3 com rodadas SharedExchange reais,
+journal cifrado reaberto entre operações: edição com reveals bilaterais e
+resposta antiga pendente, controle verdadeiro atrasado sem autorização,
+conflito de mesmo revision, falso autêntico posterior, novo prompt elegível,
+restauração exata bloqueada, exclusão na direção inversa, revogação/regrant
+e controle de edição desconhecida rejeitado. Android/Dart não executados,
+gate OFF, nenhuma CI ou publicação.

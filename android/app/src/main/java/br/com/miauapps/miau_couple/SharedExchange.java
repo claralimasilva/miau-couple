@@ -35,8 +35,15 @@ final class SharedExchange {
         sendConsent(out, store);
         receiveReveals(in, store);
         sendReveals(out, store);
-        receiveChange(in, out, store);
-        sendChange(in, out, store);
+        boolean receivedQuestion = receiveChange(in, out, store, true);
+        boolean sentQuestion = sendChange(in, out, store, true);
+        // Catalog edits/tombstones retire old answers first, irrespective of
+        // client/server order. If either side moved a catalog record, defer
+        // all other payloads to a fresh round with fresh reveal controls.
+        if (!receivedQuestion && !sentQuestion) {
+            receiveChange(in, out, store, false);
+            sendChange(in, out, store, false);
+        }
     }
 
     static void clientRound(DataInputStream in, DataOutputStream out, Store store) throws Exception {
@@ -44,8 +51,12 @@ final class SharedExchange {
         receiveConsent(in, store);
         sendReveals(out, store);
         receiveReveals(in, store);
-        sendChange(in, out, store);
-        receiveChange(in, out, store);
+        boolean sentQuestion = sendChange(in, out, store, true);
+        boolean receivedQuestion = receiveChange(in, out, store, true);
+        if (!sentQuestion && !receivedQuestion) {
+            sendChange(in, out, store, false);
+            receiveChange(in, out, store, false);
+        }
     }
 
     private static void writeInt(DataOutputStream out, int count, Store store) throws Exception {
@@ -132,20 +143,21 @@ final class SharedExchange {
         });
     }
 
-    private static void sendChange(DataInputStream in, DataOutputStream out,
-                                   Store store) throws Exception {
+    private static boolean sendChange(DataInputStream in, DataOutputStream out,
+                                   Store store, boolean questionPhase) throws Exception {
         var journal = store.read();
-        List<SharedJournal.Change> pending = journal.pending();
+        List<SharedJournal.Change> pending = journal.pending().stream()
+                .filter(c -> (c.category() == SharedJournal.Category.QUESTION) == questionPhase).toList();
         if (pending.isEmpty()) {
             writeInt(out, 0, store);
-            return;
+            return false;
         }
         SharedJournal.Change change = pending.get(0);
         // Recheck exact pending record + grant before sending. A newly queued
         // revision can supersede it; later rounds deliver the latest revision.
         if (!store.read().pending().contains(change)) {
             writeInt(out, 0, store);
-            return;
+            return false;
         }
         writeInt(out, 1, store);
         if (!store.read().pending().contains(change))
@@ -157,19 +169,22 @@ final class SharedExchange {
         SharedJournal.Message message = read(in, store);
         if (!expected.equals(message)) throw new IOException("Wrong or stale receipt");
         store.edit(current -> new Transition<>(current.accept(expected), null));
+        return true;
     }
 
-    private static void receiveChange(DataInputStream in, DataOutputStream out,
-                                      Store store) throws Exception {
+    private static boolean receiveChange(DataInputStream in, DataOutputStream out,
+                                      Store store, boolean questionPhase) throws Exception {
         int count = readInt(in, store);
-        if (count == 0) return;
-        if (count != 1 || !(read(in, store) instanceof SharedJournal.Change change))
-            throw new IOException("Wrong change count/type");
+        if (count == 0) return false;
+        if (count != 1 || !(read(in, store) instanceof SharedJournal.Change change)
+                || (change.category() == SharedJournal.Category.QUESTION) != questionPhase)
+            throw new IOException("Wrong change count/type/phase");
         // The method returns a receipt only AFTER the adapter commits.
         SharedJournal.Receipt receipt = store.edit(current -> {
             SharedJournal.Applied applied = current.accept(change);
             return new Transition<>(applied.next(), applied.receipt());
         });
         write(out, receipt, store);
+        return true;
     }
 }
