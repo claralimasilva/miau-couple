@@ -156,6 +156,15 @@ class _CoupleShellState extends State<CoupleShell> {
   int? dailyPeerCount;
 
   CoupleData get data => widget.data;
+  SharedDatesPayload? peerDates;
+  SharedDatesPayload? get inheritedDates => data.start==null&&sharedConnection?.grants[SharedCategory.dates]?.mutual==true?peerDates:null;
+  String? get relationshipStart=>data.start??inheritedDates?.start;
+  String? get relationshipWedding{
+    final remote=inheritedDates?.wedding;
+    return data.wedding??(remote==null||remote.isEmpty?null:remote);
+  }
+  RelationshipMode get relationshipMode=>inheritedDates==null?data.mode:RelationshipMode.values.byName(inheritedDates!.mode);
+
   DateTime get now => widget.clock();
   ColorScheme get colors => Theme.of(context).colorScheme;
 
@@ -296,6 +305,17 @@ class _CoupleShellState extends State<CoupleShell> {
           if(names.length==1)peerName=names.single.displayName;
         } catch (_) {peerName=null;}
       }
+      SharedDatesPayload? dates;
+      final datesGrant=next.grants[SharedCategory.dates];
+      if(data.start==null&&next.ready&&datesGrant?.mutual==true&&datesGrant?.received==1){
+        try {
+          final view=await SharedPeerView.load(link,next,SharedCategory.dates,
+            stillUnlocked:()=>sharedCurrent&&revision==lanRevision);
+          final value=view.records.single.payload;
+          if(value is SharedDatesPayload&&RelationshipMode.values.any((m)=>m.name==value.mode)&&
+            validRelationshipDates(value.start,value.wedding.isEmpty?null:value.wedding,now))dates=value;
+        }catch(_){dates=null;}
+      }
       SharedAutoAnswerState? answerChoice;
       final answerScope=next.scope;
       if(next.ready&&answerScope!=null&&next.grants[SharedCategory.answer]?.mutual==true) {
@@ -373,7 +393,7 @@ class _CoupleShellState extends State<CoupleShell> {
       setState(() {
         peerResources
           ..addEntries(projections.entries.where((e)=>visibleResourceCategories.contains(e.key)));
-        sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;peerDisplayName=peerName;
+        sharedConnection=next;peerDates=dates;peerSharedMood=mood;peerMoodConflict=conflict;peerDisplayName=peerName;
         sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified;
         autoAnswerChoice=answerChoice;
         peerCalendar=calendar;
@@ -391,7 +411,7 @@ class _CoupleShellState extends State<CoupleShell> {
       unawaited(openNotice(next));
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
-        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;peerDisplayName=null;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;clearPeerResources();});
+        setState(() {sharedConnection=null;peerDates=null;peerSharedMood=null;peerMoodConflict=false;peerDisplayName=null;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;clearPeerResources();});
         lanStatus.value=unavailableLanStatus;
       }
     } finally { if(mounted&&revision==lanRevision) lanReading=false; }
@@ -465,7 +485,7 @@ class _CoupleShellState extends State<CoupleShell> {
         if(!sharedCurrent) return;
         latest=await link.connection();
       }
-      if(skip==true&&onboarding&&!latest.ready&&sharedCurrent&&data.welcomeStep==WelcomeStep.connect) {
+      if(skip==true&&onboarding&&sharedCurrent&&data.welcomeStep==WelcomeStep.connect) {
         await widget.save((d)=>d.welcomeStep=WelcomeStep.complete);
       }
       if(sharedCurrent) await refreshShared(afterAction:true);
@@ -823,7 +843,7 @@ class _CoupleShellState extends State<CoupleShell> {
             ? 'Humor: autorização dos dois pendente'
             : state?.phase == 'connected'
             ? 'Humor autorizado · Wi-Fi conectado'
-            : 'Humor autorizado · Wi-Fi desconectado',
+            : state?.reconnectAvailable==true?'Humor autorizado · Wi-Fi desconectado':'Humor compartilhado com seu par',
         connectionTooltip: state?.ready == true
             ? 'Conexão e privacidade'
             : 'Vincular meu par',
@@ -894,9 +914,9 @@ class _CoupleShellState extends State<CoupleShell> {
       'Abra as opções da sua memória para editar ou remover. As lembranças recebidas ficam identificadas com “Do meu par”.']),
       _ when openKind==ItemKind.gift=>('Presentes desejados',['Adicione o que gostaria de ganhar. Use a nota para indicar cor, tamanho ou um link.', 'Use as opções do presente para editar ou remover.']),
       _ when openKind!=null=>('Planos e listas',['Adicione um plano com data para ver a contagem em Nós.', 'Escolha uma categoria para adicionar itens à lista e marque o que já fizeram.']),
-      _=>('Nós',['Escolha o tipo de relacionamento e informe as datas para ver as comemorações no calendário.',data.mode.description,
+      _=>('Nós',['Escolha o tipo de relacionamento e informe as datas para ver as comemorações no calendário.',relationshipMode.description,
       'Em Planos e listas, organize o que querem fazer. Em Presentes desejados, anote ideias de presentes.',
-      if(sharedEnabled)'Em Conexão e privacidade, um celular mostra o QR e o outro faz a leitura. Comparem o código antes de confirmar. Ali vocês podem revisar o compartilhamento e parar a sincronização.']),
+      if(sharedEnabled)'Em Conexão e privacidade, um celular mostra o QR e o outro faz a leitura pela internet. Comparem o código antes de confirmar. Ali vocês podem revisar o compartilhamento e parar a sincronização.']),
     };
     return PageHelp(title,steps);
   }
@@ -1128,7 +1148,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final day=dayKey(now);
     final scope=state.scope;
     final grant=state.grants[SharedCategory.daily];
-    final mode=data.mode;
+    final mode=relationshipMode;
     final key='$day/${scope?.epoch??'solo'}/${grant?.localRevision??0}/${grant?.peerRevision??0}/${mode.name}';
     if(!explicit&&dailyAttempt==key&&dailyError!=null)return;
     dailyReading=true;
@@ -1145,7 +1165,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(scope==null)throw StateError('Vínculo indisponível');
       if(resolvedDailyDay==day&&dailyScope==scope.epoch&&activeDaily!=null&&dailyAttempt==key)return;
       if(!explicit&&!state.dailyCoordinator&&dailyAttempt==key&&dailyPeerCount==grant?.received&&dailyError==null)return;
-      bool stillCurrent()=>sharedCurrent&&wantsSharedDaily&&sharedConnection?.scope?.same(scope)==true&&dayKey(now)==day&&data.mode==mode;
+      bool stillCurrent()=>sharedCurrent&&wantsSharedDaily&&sharedConnection?.scope?.same(scope)==true&&dayKey(now)==day&&relationshipMode==mode;
       // Do not select from an own pending custom question before peer ACK.
       // A divergent catalog/digest stays pending rather than choosing another.
       if(state.grants[SharedCategory.question]?.mutual==true&&!sharedCatalogVerified)return;
@@ -1203,8 +1223,8 @@ class _CoupleShellState extends State<CoupleShell> {
   );
 
   Widget home() {
-    final start = data.start;
-    final wedding = data.wedding;
+    final start = relationshipStart;
+    final wedding = relationshipWedding;
     final mood = data.moods[dayKey(now)];
     final daily = activeDaily;
     return page([
@@ -1226,7 +1246,7 @@ class _CoupleShellState extends State<CoupleShell> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      data.mode.label,
+                      relationshipMode.label,
                       style: TextStyle(
                         color: colors.primary,
                         fontWeight: FontWeight.bold,
@@ -1251,10 +1271,10 @@ class _CoupleShellState extends State<CoupleShell> {
                       ),
                     ] else
                       TextButton(
-                        onPressed: pickStart,
+                        onPressed: inheritedDates==null?pickStart:null,
                         child: const Text('Definir data de início'),
                       ),
-                    if (data.mode == RelationshipMode.marriage && start != null)
+                    if (relationshipMode == RelationshipMode.marriage && start != null)
                       if (wedding != null)
                         Text(
                           daysTogether(wedding, now) == 1
@@ -1263,7 +1283,7 @@ class _CoupleShellState extends State<CoupleShell> {
                         )
                       else
                         TextButton(
-                          onPressed: pickWedding,
+                          onPressed: inheritedDates==null?pickWedding:null,
                           child: const Text('Definir data de casamento'),
                         ),
                     if (start == null)
@@ -1473,7 +1493,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);});
-  List<String> celebrations(DateTime day)=>milestones(day,data.start,data.wedding,data.mode);
+  List<String> celebrations(DateTime day)=>milestones(day,relationshipStart,relationshipWedding,relationshipMode);
   Widget agendaPanel(String dateKey)=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     Text(agenda.name??'Agenda Google',style:Theme.of(context).textTheme.titleMedium),
     if(agenda.failed)const Text('Agenda indisponível. Confira o acesso no Android.'),
@@ -1815,7 +1835,7 @@ class _CoupleShellState extends State<CoupleShell> {
     } else if(reconnectPaused) {
       text='Conexão automática pausada. Os registros ficam no aparelho e na fila autorizada até retomar.';
     } else if(pending>0) {
-      text='$pending registro(s) na fila. Conectem os dois apps no mesmo Wi-Fi ou ativem a sincronização pela internet.';
+      text='$pending registro(s) na fila. Confira a sincronização pela internet em Nós.';
     } else if(category==SharedCategory.answer&&visibleAutoAnswerChoice?.allowed!=true) {
       text='Revelação automática desativada. Autorizações individuais dadas anteriormente continuam válidas até revogar Respostas.';
     } else {
@@ -2225,8 +2245,8 @@ class _CoupleShellState extends State<CoupleShell> {
 
   Widget relationship() {
     final localizations = MaterialLocalizations.of(context);
-    final start = data.start;
-    final wedding = data.wedding;
+    final start = relationshipStart;
+    final wedding = relationshipWedding;
     final planDates =
         data.entries
             .where(
@@ -2271,12 +2291,12 @@ class _CoupleShellState extends State<CoupleShell> {
               children: [
                 Expanded(
                   child: Text(
-                    data.mode.label,
+                    relationshipMode.label,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
                 const SizedBox(width: 8),
-                PopupMenuButton<RelationshipMode>(
+                if(inheritedDates==null)PopupMenuButton<RelationshipMode>(
                   enabled: !localMutationBlocked,
                   tooltip: 'Alterar tipo de relacionamento',
                   initialValue: data.mode,
@@ -2322,7 +2342,7 @@ class _CoupleShellState extends State<CoupleShell> {
 
             const SizedBox(height: 10),
             OutlinedButton.icon(
-              onPressed: pickStart,
+              onPressed: inheritedDates==null?pickStart:null,
               icon: const Icon(Icons.event_outlined),
               label: Text(
                 start == null
@@ -2330,10 +2350,10 @@ class _CoupleShellState extends State<CoupleShell> {
                     : 'Juntos desde ${localizations.formatCompactDate(DateTime.parse(start))}',
               ),
             ),
-            if (data.mode == RelationshipMode.marriage && start != null) ...[
+            if (relationshipMode == RelationshipMode.marriage && start != null) ...[
               const SizedBox(height: 8),
               OutlinedButton.icon(
-                onPressed: pickWedding,
+                onPressed: inheritedDates==null?pickWedding:null,
                 icon: const Icon(Icons.favorite_border),
                 label: Text(
                   wedding == null
@@ -2347,7 +2367,8 @@ class _CoupleShellState extends State<CoupleShell> {
               onPressed: chooseCats,
               child: const Text('Personalizar gatinhos'),
             ),
-            if(sharedEnabled)peerButton(SharedCategory.dates,label:'Datas informadas pelo meu par'),
+            if(inheritedDates!=null)const Text('Datas compartilhadas pelo seu par.')
+            else if(sharedEnabled)peerButton(SharedCategory.dates,label:'Datas informadas pelo meu par'),
           ],
         ),
       ),

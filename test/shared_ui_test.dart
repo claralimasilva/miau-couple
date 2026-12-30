@@ -182,11 +182,60 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('QR guest saves only the profile and opens scanner without date entry',(tester)async{
+    screen(tester,const Size(360,800));
+    final camera=PairScanner();
+    final vault=TestVault()..raw=(CoupleData.fresh()..welcomeStep=WelcomeStep.profile).encode();
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return {...status(confirm:true),'phase':'offline','code':'','confirmationToken':''};
+      throw StateError('Unexpected operation');
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views,(call)async=>call.method=='create'?1:null);
+    addTearDown(()=>messenger.setMockMethodCallHandler(SystemChannels.platform_views,null));
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:camera,shared:link));
+    await tester.pumpAndSettle();
+    await tap(tester,find.text('Entrar com o QR do meu par'));
+    expect(find.byType(AndroidView),findsOneWidget);
+    expect(find.text('A história de vocês'),findsNothing);
+    expect(CoupleData.decode(vault.raw!).start,isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('received dates drive guest counters until revocation without overwriting the vault',(tester)async{
+    screen(tester,const Size(412,892));
+    final vault=TestVault()..raw=CoupleData().encode();
+    final mock=status();
+    final grants=(mock['grants']! as List).cast<Map<String,Object>>();
+    mock['grants']=[for(final row in grants)if(row['category']=='DATES')
+      {...row,'localAllowed':true,'peerAllowed':true,'localRevision':1,'peerRevision':1,'received':1}
+      else row];
+    var allowed=true;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return allowed?mock:status();
+      if(call.method=='records')return {'token':peer,'nextOffset':-1,'records':[{
+        'id':token,'author':peer,'category':'DATES','revision':1,'subject':'',
+        'payload':{'mode':'marriage','start':'2020-01-01','wedding':'2024-02-29'},
+      }]};
+      throw StateError('Unexpected operation');
+    });
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:link));
+    await tester.pumpAndSettle();
+    expect(find.text('${daysTogether("2024-02-29",date)} dias de casamento'),findsOneWidget);
+    expect(CoupleData.decode(vault.raw!).start,isNull);
+    allowed=false;
+    await tester.pump(const Duration(seconds:1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('dias de casamento'),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for(final success in [true,false]){
     testWidgets('QR v2 stays on progress until confirmation or explicit failure ($success)',(tester)async{
       screen(tester,const Size(360,800));
       final camera=PairScanner();
-      const qr='miau-couple-lan-v2:192.168.1.20:45678:$peer:$token';
+      const qr='miau-duo-v1:$peer:$token:$own';
       final calls=<Object?>[];
       var phase='offline';
       messenger.setMockMethodCallHandler(SystemChannels.platform_views,

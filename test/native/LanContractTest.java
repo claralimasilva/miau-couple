@@ -358,6 +358,79 @@ public final class LanContractTest {
         rejects(() -> stale.await(() -> 101));
     }
 
+    private static class ProfileStore implements SharedExchange.Store{
+        SharedJournal journal;
+        final boolean owner;
+        ProfileStore(String own,String peer,boolean owner){
+            this.owner=owner;journal=new SharedJournal(EPOCH,own,peer).pairingDefaults();
+        }
+        public void current(){}
+        public SharedJournal read(){return journal;}
+        public <T> T edit(SharedExchange.Edit<T> edit)throws Exception{
+            var change=edit.apply(journal);
+            var dates=SharedJournal.Category.DATES;
+            var seed=owner&&!journal.mutuallyAllowed(dates)&&change.next().mutuallyAllowed(dates);
+            journal=change.next();
+            if(seed)journal=journal.seedCurrentProfile(java.util.List.of(new SharedJournal.ProfileSeed(
+                dates,java.util.List.of("marriage","2021-01-01","2024-02-29"),journal.currentProof(dates,""))));
+            return change.result();
+        }
+    }
+
+    private static void internetPair(LanTls.Identity a,LanTls.Identity b)throws Exception{
+        String pin=LanTls.fingerprint(a.certificate()),other=LanTls.fingerprint(b.certificate());
+        var invite=new PairTunnel.Invite(pin,EPOCH,PairTunnel.token());
+        check(invite.equals(PairTunnel.Invite.parse(invite.qr())));
+        rejects(()->PairTunnel.Invite.parse("miau-couple-lan-v2:127.0.0.1"));
+        var packets=new java.util.concurrent.ConcurrentHashMap<String,String>();
+        AtomicReference<String> server=new AtomicReference<>(),guest=new AtomicReference<>();
+        InternetRelay.Rpc rpc=(op,box,actor,body)->{
+            if(!box.equals(invite.room()))throw new IOException();
+            if(op.equals("open"))return server.compareAndSet(null,actor)?"ok":"used";
+            if(op.equals("join"))return guest.compareAndSet(null,actor)?"ok":"used";
+            boolean host=actor.equals(server.get());
+            if(op.startsWith("w")){
+                packets.put(host+op.substring(1),body);
+                return "ok";
+            }
+            return packets.getOrDefault(!host+op.substring(1),"empty");
+        };
+        var left=new TestHooks(LanState.EMPTY);var right=new TestHooks(LanState.EMPTY);
+        var first=new ProfileStore(pin,other,true);var second=new ProfileStore(other,pin,false);
+        long deadline=monotonic()+10000;
+        PairTunnel.Check guard=()->{if(monotonic()>deadline)throw new IOException("Expired");};
+        var s=new PairTunnel(true,invite,a,null,rpc,guard,5);
+        var c=new PairTunnel(false,invite,b,pin,rpc,guard,5);
+        s.open();c.open();
+        rejects(()->new PairTunnel(false,invite,b,pin,rpc,guard,5).open());
+        var pool=Executors.newFixedThreadPool(2);
+        try{
+            var st=pool.submit(()->{
+                var cert=s.handshake();
+                var invitation=new LanPairing.Invitation(EPOCH,deadline);
+                invitation.claim(monotonic());
+                LanPairing.server(s.input(),s.output(),invitation,LanState.EMPTY,pin,LanTls.fingerprint(cert),LanPairing.Protocol.SHARED,left);
+                SharedExchange.bootstrap(s.input(),s.output(),first);
+                return true;
+            });
+            var ct=pool.submit(()->{
+                var cert=c.handshake();
+                LanPairing.client(c.input(),c.output(),EPOCH,deadline,LanState.EMPTY,other,LanTls.fingerprint(cert),LanPairing.Protocol.SHARED,right);
+                SharedExchange.bootstrap(c.input(),c.output(),second);
+                return true;
+            });
+            var x=left.shown.get(8,TimeUnit.SECONDS);var y=right.shown.get(8,TimeUnit.SECONDS);
+            check(x.display().code().equals(y.display().code()));
+            check(left.commits==0&&right.commits==0);
+            x.confirm(x.display().proof(),monotonic());y.confirm(y.display().proof(),monotonic());
+            check(st.get(5,TimeUnit.SECONDS)&&ct.get(5,TimeUnit.SECONDS));
+            check(left.commits==1&&right.commits==1);
+            check(first.read().pending().isEmpty());
+            check(second.read().peerProjection().size()==1);
+            check(second.read().peerProjection().get(0).fields().equals(java.util.List.of("marriage","2021-01-01","2024-02-29")));
+        }finally{pool.shutdownNow();}
+    }
+
     public static void main(String[] args) throws Exception {
         check(LanPairing.failureMessage(new java.net.SocketTimeoutException(),"offering").contains("expirou"));
         check(LanPairing.failureMessage(new java.net.ConnectException(),"starting").contains("não respondeu"));
@@ -406,6 +479,7 @@ public final class LanContractTest {
         check(!code.equals(LanState.confirmationCode(A, B, EPOCH, n2, n1)));
         rejects(() -> LanState.confirmationCode(A, A, EPOCH, n1, n2));
         LanTls.Identity server = identity(args[0]), client = identity(args[1]);
+        internetPair(server,client);
         String serverPin = LanTls.fingerprint(server.certificate());
         String clientPin = LanTls.fingerprint(client.certificate());
         check(!serverPin.equals(clientPin));

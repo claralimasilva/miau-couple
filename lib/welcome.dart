@@ -633,8 +633,8 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
   List<Widget> connect() => [
     heading('Vamos conectar vocês?', centered: true),
     const SizedBox(height: 12),
-    const Text(
-      'Com os dois celulares na mesma rede Wi-Fi, conecte seus cantinhos.',
+    Text(
+      widget.sharedMode?'Usem Wi-Fi ou dados móveis. Cada celular pode estar em uma rede diferente.':'Com os dois celulares na mesma rede Wi-Fi, conecte seus cantinhos.',
       textAlign: TextAlign.center,
     ),
     const SizedBox(height: 16),
@@ -663,7 +663,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
             ),
           if (!widget.lanAvailable)
             const Text(
-              'A conexão local não está disponível. Você pode continuar usando o app neste aparelho.',
+              'A conexão não está disponível. Você pode continuar usando o app neste aparelho.',
             ),
           if (status.phase == 'unavailable')
             const Text('Conexão indisponível agora. Tente mais tarde.'),
@@ -699,7 +699,25 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
     ),
   ];
 
+  Future<void> joinByQr() async {
+    if(blocked)return;
+    await advance(WelcomeStep.connect);
+    if(!mounted||step!=WelcomeStep.connect)return;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&step==WelcomeStep.connect&&!blocked)widget.openLan(LanPanelLaunch.scan);
+    });
+  }
+
   Widget primaryAction() {
+    if(step==WelcomeStep.profile&&widget.sharedMode&&widget.lanAvailable){
+      return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        FilledButton(onPressed:blocked?null:()=>advance(WelcomeStep.relationship),
+          child:const Text('Criar nosso espaço')),
+        const SizedBox(height:12),
+        OutlinedButton.icon(onPressed:blocked?null:joinByQr,
+          icon:const Icon(Icons.qr_code_scanner),label:const Text('Entrar com o QR do meu par')),
+      ]);
+    }
     if (step == WelcomeStep.connect) {
       return ValueListenableBuilder<LanStatus>(
         valueListenable: widget.lanStatus,
@@ -781,9 +799,9 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
           actions: [
             switch(step){
               WelcomeStep.intro=>const PageHelp('Boas-vindas',['Toque em Começar para criar seu perfil e escolher as datas do relacionamento.','Você pode conectar o celular do seu par agora ou depois, na aba Nós.']),
-              WelcomeStep.profile=>const PageHelp('Seu perfil',['Cada pessoa preenche o próprio perfil. Escolha como quer aparecer no app.','Você pode mudar essas informações em Nós, na opção Editar meu perfil.']),
+              WelcomeStep.profile=>const PageHelp('Seu perfil',['Cada pessoa preenche o próprio perfil. Escolha como quer aparecer no app.','Se seu par já cadastrou as datas, escolha Entrar com o QR do meu par. Você só precisa preencher seu perfil.']),
               WelcomeStep.relationship=>PageHelp('A história de vocês',['Escolha como vocês definem a relação. Use Alterar para mudar de opção.',mode.description,'Informe o início da relação para ver a contagem de dias. Em Casamento, você também pode indicar a data da cerimônia.']),
-              _=>const PageHelp('Conexão',['No mesmo Wi-Fi, mostre o QR em um aparelho e leia no outro.','Compare os códigos nos dois celulares e confirme apenas se forem iguais.']),
+              _=>const PageHelp('Conexão',['Com os dois celulares conectados à internet, mostre o QR em um e leia no outro.','Compare os códigos nos dois celulares e confirme apenas se forem iguais.']),
             },
             const SizedBox(width:8),
             IconButton(

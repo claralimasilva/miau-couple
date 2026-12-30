@@ -78,6 +78,7 @@ final class LanSession implements SharedBridge.Session {
                 if(saved==null||saved.pending()!=null)continue;
                 var json=new org.json.JSONObject(saved.personal());
                 if(json.getInt("version")!=1)continue;
+                if(c==SharedJournal.Category.DATES&&json.isNull("start"))continue;
                 var fields=c==SharedJournal.Category.NAME?
                     java.util.List.of(json.getJSONObject("profile").getString("name").trim()):
                     java.util.List.of(json.getString("mode"),json.getString("start"),json.optString("wedding",""));
@@ -338,7 +339,7 @@ final class LanSession implements SharedBridge.Session {
     // Reserved for the future explicit v2 UI. The existing MethodChannel
     // never invokes these methods, so a legacy UI cannot silently enable v2.
     @Override public synchronized void inviteShared() throws Exception {
-        invite(LanPairing.Protocol.SHARED);
+        startRemote(null);
     }
 
     private void invite(LanPairing.Protocol protocol) throws Exception {
@@ -358,7 +359,106 @@ final class LanSession implements SharedBridge.Session {
     }
 
     @Override public synchronized void connectShared(String value) throws Exception {
-        connect(value, LanPairing.Protocol.SHARED);
+        PairTunnel.Invite invitation;
+        try{invitation=PairTunnel.Invite.parse(value);}
+        catch(IllegalArgumentException invalid){throw new InvalidInvite("Gere um novo QR com a mesma versão do app nos dois celulares.");}
+        startRemote(invitation);
+    }
+
+    private void startRemote(PairTunnel.Invite target)throws Exception{
+        requireAccess();
+        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST)throw new IOException("Shared test only");
+        LanState initial=vault.pairForProtocol(LanPairing.Protocol.SHARED);
+        if(target!=null&&initial.paired()&&!initial.pin().equals(target.pin()))
+            throw new InvalidInvite("Este celular já tem outro vínculo. Confira Conexão e privacidade.");
+        stop();
+        activeProtocol=LanPairing.Protocol.SHARED;
+        phase="starting";
+        message=target==null?"Preparando o convite…":"QR lido. Conectando pela internet…";
+        long generation=serial;
+        worker.execute(()->remotePair(generation,target));
+    }
+
+    private void remotePair(long generation,PairTunnel.Invite target){
+        PairTunnel tunnel=null;
+        boolean complete=false;
+        try{
+            boolean host=target==null;
+            var protocol=LanPairing.Protocol.SHARED;
+            LanState initial=state(generation,protocol);
+            var identity=identity();
+            String own=LanTls.fingerprint(identity.certificate());
+            var invite=host?new PairTunnel.Invite(own,UUID.randomUUID().toString(),PairTunnel.token()):target;
+            long deadline=SystemClock.elapsedRealtime()+INVITE_MS;
+            tunnel=new PairTunnel(host,invite,identity,host?(initial.paired()?initial.pin():null):invite.pin(),
+                InternetRelay::pairing,()->{
+                    current(generation);
+                    if(SystemClock.elapsedRealtime()>=deadline)throw new IOException("Expired QR");
+                },host?600:350);
+            tunnel.open();
+            var gate=new LanPairing.Invitation(invite.id(),deadline);
+            if(host)synchronized(this){
+                current(generation);activeInvitation=gate;
+                drawQr(invite.qr());
+            }
+            X509Certificate cert=tunnel.handshake();
+            String peer=LanTls.fingerprint(cert);
+            var in=tunnel.input();
+            var out=tunnel.output();
+            synchronized(this){
+                current(generation);
+                qr="";matrix="";
+                pairingProgress(generation);
+            }
+            if(host){
+                gate.claim(SystemClock.elapsedRealtime());
+                LanPairing.server(in,out,gate,initial,own,peer,protocol,hooks(generation,own,protocol));
+            }else{
+                LanPairing.client(in,out,invite.id(),deadline,initial,own,peer,protocol,hooks(generation,own,protocol));
+            }
+            SharedJournal journal;
+            synchronized(this){
+                current(generation);
+                phase="starting";code="";confirmation=null;
+                message="Confirmações recebidas. Preparando a sincronização…";
+                journal=localShared();
+            }
+            new BackgroundSync(context,vault,journal,identity).bindInternet(cert,in,out,()->{
+                synchronized(this){checkShared(generation,journal.epoch(),journal.peer());}
+            });
+            SharedExchange.bootstrap(in,out,sharedStore(generation,own,peer));
+            complete=true;
+            synchronized(this){
+                current(generation);
+                if((!initial.paired()||BackgroundService.remembered(context,journal.epoch()))&&!journal.reconnectPaused()){
+                    BackgroundService.remember(context,journal.epoch());
+                    resumeInternet();
+                }
+                connected(generation);
+                // The temporary TLS tunnel ends here. The encrypted mailbox takes over.
+                phase="offline";
+                message=BackgroundService.active!=null?"Vínculo confirmado. Sincronização pela internet ativa.":
+                    "Vínculo confirmado. Ative a sincronização pela internet para receber as novidades.";
+            }
+        }catch(Exception failure){
+            synchronized(this){
+                if(generation==serial){
+                    phase="error";code="";matrix="";qr="";
+                    confirmation=null;activeInvitation=null;
+                    reconnectRetry.block();
+                    String reason=String.valueOf(failure.getMessage());
+                    message=switch(reason){
+                        case "Expired QR","Confirmation closed","Pairing expired","Invitation closed" ->
+                            "O QR expirou ou já foi usado. Gere um novo convite.";
+                        case "Old pairing","Wrong peer identity","Wrong epoch" ->
+                            "Os vínculos não correspondem. Confira Conexão e privacidade nos dois celulares.";
+                        default -> "Não foi possível concluir o vínculo pela internet. Confira a conexão dos dois celulares e gere outro QR.";
+                    };
+                }
+            }
+        }finally{
+            if(!complete&&tunnel!=null)tunnel.cancel();
+        }
     }
 
     static final class InvalidInvite extends IOException {
@@ -436,7 +536,11 @@ final class LanSession implements SharedBridge.Session {
     private synchronized void offer(long generation, Invitation invitation, LanPairing.Invitation gate) throws Exception {
         current(generation);
         activeInvitation = gate;
-        qr = invitation.encode();
+        drawQr(invitation.encode());
+    }
+
+    private synchronized void drawQr(String value)throws Exception{
+        qr = value;
         var bits = new QRCodeWriter().encode(qr, BarcodeFormat.QR_CODE, 0, 0,
             Map.of(EncodeHintType.MARGIN, 4, EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.M));
         if (bits.getWidth() != bits.getHeight() || bits.getWidth() > 100)

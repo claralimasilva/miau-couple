@@ -29,6 +29,46 @@ final class SharedExchange {
         <T> T edit(Edit<T> transition) throws Exception;
     }
 
+    /** Same authenticated consent and receipt rules as a local round.
+     * Only profile and dates can travel on the short-lived invitation. */
+    static void bootstrap(DataInputStream in,DataOutputStream out,Store store)throws Exception{
+        var buffer=new java.io.ByteArrayOutputStream();
+        var batch=new DataOutputStream(buffer);
+        sendConsent(batch,store);
+        store.current();out.write(buffer.toByteArray());out.flush();buffer.reset();
+        receiveConsent(in,store);
+        var journal=store.read();
+        var rows=new java.util.ArrayList<SharedJournal.Change>();
+        for(var c:journal.pending())if(profile(c.category()))rows.add(c);
+        if(rows.size()>2)throw new IOException("Unexpected profile count");
+        batch.writeInt(rows.size());
+        for(var row:rows)write(batch,row,store);
+        if(!store.read().pending().containsAll(rows))throw new IOException("Profile changed");
+        out.write(buffer.toByteArray());out.flush();buffer.reset();
+        int count=readInt(in,store);
+        if(count<0||count>2)throw new IOException("Profile count");
+        var seen=java.util.EnumSet.noneOf(SharedJournal.Category.class);
+        for(int i=0;i<count;i++){
+            if(!(read(in,store) instanceof SharedJournal.Change c)||!profile(c.category())||!seen.add(c.category()))
+                throw new IOException("Unexpected profile category");
+            SharedJournal.Receipt receipt=store.edit(current->{
+                var applied=current.accept(c);
+                return new Transition<>(applied.next(),applied.receipt());
+            });
+            write(batch,receipt,store);
+        }
+        if(count!=0){store.current();out.write(buffer.toByteArray());out.flush();}
+        for(var row:rows){
+            var receipt=new SharedJournal.Receipt(row.epoch(),journal.peer(),row.id(),row.category(),
+                row.revision(),row.subject(),row.fence().reversed());
+            if(!receipt.equals(read(in,store)))throw new IOException("Unexpected profile receipt");
+            store.edit(current->new Transition<>(current.accept(receipt),null));
+        }
+    }
+    private static boolean profile(SharedJournal.Category category){
+        return category==SharedJournal.Category.NAME||category==SharedJournal.Category.DATES;
+    }
+
     static void serverRound(DataInputStream in, DataOutputStream out, Store store) throws Exception {
         // Consent from both sides before any per-question reveal or data.
         receiveConsent(in, store);

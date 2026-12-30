@@ -34,10 +34,16 @@ final class InternetRelay {
         return binding;
     }
     static String https(String op,String cap,String id,String body)throws Exception{
+        return request(URL_RPC,op,cap,id,body);
+    }
+    static String pairing(String op,String cap,String actor,String body)throws Exception{
+        return request(URL_RPC.replace("couple_mail_v1","couple_pair_v1"),op,cap,actor,body);
+    }
+    private static String request(String endpoint,String op,String cap,String id,String body)throws Exception{
         // Values are internally generated ASCII tokens, UUIDs or unwrapped Base64.
         String json="{\"op\":\""+op+"\",\"cap\":\""+cap+"\",\"mid\":\""+id+"\",\"body\":\""+body+"\"}";
         byte[] bytes=json.getBytes(StandardCharsets.US_ASCII);
-        HttpsURLConnection connection=(HttpsURLConnection)new URL(URL_RPC).openConnection();
+        HttpsURLConnection connection=(HttpsURLConnection)new URL(endpoint).openConnection();
         try{
             connection.setConnectTimeout(8000);connection.setReadTimeout(12000);
             connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);

@@ -54,7 +54,7 @@ class SharedPairPanel extends StatefulWidget {
 }
 
 class _SharedPairPanelState extends State<SharedPairPanel> {
-  final input = TextEditingController();
+
   SharedConnection? state;
   SharedAutoAnswerState? autoAnswers;
   SharedProfileSeedState? profileSeed;
@@ -81,11 +81,11 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         scrollable:true,
         title:const Text('Como sincronizar?'),
         content:Text(transport=='localOnly'
-          ? 'Para usar a internet, confirme o QR novamente com os dois celulares atualizados no mesmo Wi-Fi.'
+          ? 'Gere um novo QR com os dois celulares atualizados e conectados à internet.'
           : 'Pela internet, vocês podem usar redes diferentes. Ativem uma vez em cada celular. O Supabase guarda mensagens cifradas até a entrega ou por até 48 horas. Só os aparelhos podem ler o conteúdo.'),
         actions:[
           TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),
-          TextButton(onPressed:()=>Navigator.pop(context,''),child:const Text('Só neste Wi-Fi')),
+          if(displayed.reconnectAvailable)TextButton(onPressed:()=>Navigator.pop(context,''),child:const Text('Só neste Wi-Fi')),
           if(transport!='localOnly')
             FilledButton(onPressed:()=>Navigator.pop(context,'internet'),child:const Text('Usar internet')),
         ],
@@ -121,7 +121,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       Text(switch(transport){
         'network'=>'Não foi possível receber agora. O aplicativo tentará novamente.',
         'internet'=>'Internet ativada.',
-        'localOnly'=>'Para usar a internet, refaçam o QR no mesmo Wi-Fi.',
+        'localOnly'=>'Gere um novo QR para ativar a internet.',
         'offline'=>'Sem conexão. A fila está salva e o envio será tentado novamente.',
         'pending'=>'Fila salva no aparelho. Pare e reinicie a sessão para tentar o envio.',
         'import'||'onImport'=>'Há dados aguardando importação. Confira as permissões do casal e desbloqueie novamente.',
@@ -162,7 +162,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   void dispose() {
     poll?.cancel();
     scroll.dispose();
-    input.dispose();
+
     super.dispose();
   }
 
@@ -280,12 +280,12 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     });
     try {
       if (!await widget.camera.requestCamera()) {
-        if (current) setState(() => error = 'A câmera está indisponível. Você pode colar o código.');
+        if (current) setState(() => error = 'A câmera está indisponível. Confira a permissão no Android.');
         return;
       }
       if (!mounted||!current) return;
       final route=MaterialPageRoute<String>(
-        builder: (_) => ScanLanQr(link: widget.camera, prefix: 'miau-couple-lan-v2:'),
+        builder: (_) => ScanLanQr(link: widget.camera, prefix: 'miau-duo-v1:'),
       );
       scanned = await Navigator.of(context).push<String>(route);
       if(scanned!=null&&current){
@@ -294,7 +294,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         await route.completed;
       }
     } catch (_) {
-      if (current) setState(() => error = 'Não foi possível ler o QR. Você pode colar o código.');
+      if (current) setState(() => error = 'Não foi possível ler o QR. Confira a permissão no Android.');
     } finally {
       if (current) setState(() {busy=false;leavingScanner=false;});
     }
@@ -553,8 +553,8 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       child:Scaffold(
         appBar:AppBar(title:const Text('Conectar meu par',maxLines:1,overflow:TextOverflow.ellipsis),
           actions:const [PageHelp('Conexão e privacidade',[
-            'Desbloqueiem os celulares no mesmo Wi-Fi. Um mostra o QR e o outro faz a leitura. Confirmem se os códigos forem iguais.',
-            'Para usar redes diferentes, toquem em Ativar sincronização e escolham Usar internet nos dois aparelhos.',
+            'Um celular mostra o QR e o outro faz a leitura. Cada um pode usar Wi-Fi ou dados móveis. Confirmem se os códigos forem iguais.',
+            'O primeiro vínculo ativa a sincronização pela internet. Para retomá-la depois de uma pausa, toque em Ativar sincronização.',
             'Com o app fechado, o Android agenda as verificações. Abra o app para conferir antes.',
             'Use Parar sincronização para interromper o envio em segundo plano. Em O que compartilhar, revise cada categoria.',
           ])]),
@@ -587,12 +587,16 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   run(()=>widget.link.cancel(stillCurrent:()=>current));
                 },child:const Text('Cancelar conexão')),
               ]else ...[
-              if(displayed?.ready!=true)const Text('Usem a mesma rede Wi-Fi para confirmar o QR.'),
+              if(displayed?.ready!=true)const Text('Cada celular pode usar seu próprio Wi-Fi ou dados móveis.'),
               if(displayed!=null&&displayed.message.isNotEmpty) Padding(
                 padding:const EdgeInsets.only(top:12),
                 child:Semantics(liveRegion:true,child:Text(displayed.message))),
               if(error!=null) Padding(padding:const EdgeInsets.only(top:12),
                 child:Semantics(liveRegion:true,child:Text(error!,style:TextStyle(color:colors.error)))),
+              if(widget.onboarding&&displayed?.ready==true&&!active&&displayed?.phase!='error')...[
+                const SizedBox(height:16),
+                FilledButton(onPressed:busy?null:()=>Navigator.pop(context,true),child:const Text('Continuar')),
+              ],
               if(busy||displayed==null||displayed.phase=='starting') const Padding(
                 padding:EdgeInsets.symmetric(vertical:12),child:LinearProgressIndicator()),
               if(displayed!=null&&legacy) ...[
@@ -609,16 +613,12 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                       child:Semantics(label:'QR de conexão válido por dois minutos',image:true,
                         child:CustomPaint(painter:LanQrPainter(displayed.matrix)))));
                   }),
-                  TextButton.icon(onPressed:busy?null:() async {
-                    await Clipboard.setData(ClipboardData(text:displayed.qr));
-                    if(context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Código copiado.')));
-                  },icon:const Icon(Icons.copy),label:const Text('Copiar código de conexão')),
                 ] else if(displayed.phase=='confirm'||displayed.phase=='waiting') ...[
                   const SizedBox(height:12),
                   Text('Os códigos são iguais?',style:Theme.of(context).textTheme.titleLarge),
                   SelectableText(displayed.code,textAlign:TextAlign.center,
                     style:const TextStyle(fontSize:27,fontWeight:FontWeight.bold)),
-                  const Text('Compare os códigos. Ao confirmar um novo vínculo, vocês compartilham nome, datas e novos registros de todas as categorias, inclusive os íntimos. As respostas aparecem quando os dois responderem. O histórico anterior fica privado.'),
+                  const Text('Compare os códigos. Ao confirmar, vocês ativam a sincronização pela internet e compartilham nome, datas e novos registros de todas as categorias, inclusive os íntimos. O servidor guarda mensagens cifradas por até 48 horas. As respostas aparecem quando os dois responderem. O histórico anterior fica privado.'),
                   if(displayed.phase=='confirm')
                     FilledButton(onPressed:busy||displayed.displayedProof==null?null:()=>run(
                       ()=>widget.link.confirm(displayed,stillCurrent:()=>current)),
@@ -630,18 +630,12 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   const SizedBox(height:12),
                   OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),
                     label:const Text('Ler QR do meu par')),
-                  const SizedBox(height:14),
-                  TextField(controller:input,maxLength:200,enableSuggestions:false,autocorrect:false,
-                    enableIMEPersonalizedLearning:false,
-                    decoration:const InputDecoration(labelText:'Ou cole o código de conexão')),
-                  OutlinedButton(onPressed:busy?null:()=>connectInvite(input.text),
-                    child:const Text('Conectar pelo código')),
                 ],
                 if(active)const SizedBox(height:12),
                 if(active)
                   OutlinedButton(onPressed:busy?null:()=>run(()=>widget.link.cancel(stillCurrent:()=>current)),
                     child:Text(displayed.phase=='connected'?'Encerrar conexão':'Cancelar conexão')),
-                if(displayed.ready) ...[
+                if(displayed.ready&&!active) ...[
                   const SizedBox(height:18),
                   if(transport!=null&&!displayed.reconnectPaused)backgroundControls(displayed),
                   const SizedBox(height:12),
@@ -651,7 +645,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                     title:const Text('Conexão automática'),
                     subtitle:Text(displayed.reconnectAvailable
                       ? 'Reconecta pelo Wi-Fi. Se desativar, a sincronização pela internet também será pausada.'
-                      : 'Faça um novo QR uma vez para registrar o endereço local do par.'),
+                      : 'Se desativar, a sincronização pela internet será pausada.'),
                     value:!displayed.reconnectPaused,
                     onChanged:busy?null:(value)=>run(()=>widget.link.pauseReconnect(displayed,!value,stillCurrent:()=>current)),
                   ),
@@ -664,9 +658,9 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
               ],
               ],
               const SizedBox(height:16),
-              if(widget.onboarding&&!connecting&&!busy)
+              if(widget.onboarding&&!connecting&&!busy&&!active&&displayed?.ready!=true)
                 TextButton(onPressed:busy?null:()=>Navigator.pop(context,true),
-                  child:Text(displayed?.ready==true?'Continuar':'Conectar depois')),
+                  child:const Text('Conectar depois')),
             ],
           ),
         ))),

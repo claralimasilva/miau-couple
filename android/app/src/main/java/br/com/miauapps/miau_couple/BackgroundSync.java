@@ -56,10 +56,14 @@ final class BackgroundSync {
     // Called only over the mutually confirmed, pinned QR connection.
     void bindInternet(javax.net.ssl.SSLSocket tls,DataInputStream in,DataOutputStream out,
                       SharedReconnect.Current gate)throws Exception{
+        bindInternet((X509Certificate)tls.getSession().getPeerCertificates()[0],in,out,gate);
+    }
+    void bindInternet(X509Certificate certificate,DataInputStream in,DataOutputStream out,
+                      SharedReconnect.Current gate)throws Exception{
         gate.check();
-        if(!scope.recipient().equals(LanTls.peerPin(tls)))throw new IOException("Unexpected peer");
+        if(!scope.recipient().equals(LanTls.fingerprint(certificate)))throw new IOException("Unexpected peer");
         var remote=BackgroundOutbox.exchange(in,out,keys(true).getPublic());
-        byte[] cert=tls.getSession().getPeerCertificates()[0].getEncoded();
+        byte[] cert=certificate.getEncoded();
         var buffer=new ByteArrayOutputStream();
         var data=new DataOutputStream(buffer);
         data.writeInt(cert.length);data.write(cert);data.write(remote.getEncoded());
