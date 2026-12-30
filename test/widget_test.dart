@@ -281,7 +281,13 @@ void main() {
     await tap(tester, find.bySemanticsLabel('Nós'));
     expect(find.text('Juntos desde 25/12/2026'), findsOneWidget);
     expect(find.text('Casamento desde 28/12/2026'), findsOneWidget);
+    expect(find.text('Namoro'), findsNothing);
+    expect(find.text('Juntos'), findsNothing);
+    await tap(tester, find.byTooltip('Alterar tipo de relacionamento'));
+    expect(find.text('Juntos'), findsOneWidget);
     await tap(tester, find.text('Namoro'));
+    expect(find.text('Juntos'), findsNothing);
+    expect(find.text('Casamento'), findsNothing);
     final restored = CoupleData.decode(vault.raw!);
     expect(restored.start, '2026-12-25');
     expect(restored.wedding, '2026-12-28');

@@ -151,6 +151,9 @@ void main() {
       expect(stored.profile.gender, '');
       expect(stored.profile.orientation, 'autodescrição livre');
       await tap(tester, find.text('Casamento'));
+      expect(find.text('Namoro'), findsNothing);
+      expect(find.text('Juntos'), findsNothing);
+      expect(find.text('Alterar'), findsOneWidget);
       expect(find.text('Definir data de início'), findsOneWidget);
       final wedding = find.widgetWithText(
         OutlinedButton,
@@ -199,7 +202,12 @@ void main() {
       await openApp(tester, vault, link);
       expect(find.text('Juntos desde 25/12/2026'), findsOneWidget);
       expect(find.text('Casamento desde 28/12/2026'), findsOneWidget);
+      expect(find.text('Namoro'), findsNothing);
+      await tap(tester, find.text('Alterar'));
+      expect(find.text('Juntos'), findsOneWidget);
       await tap(tester, find.text('Namoro'));
+      expect(find.text('Juntos'), findsNothing);
+      expect(find.text('Casamento'), findsNothing);
       expect(find.text('Casamento desde 28/12/2026'), findsNothing);
       await tap(tester, find.text('Continuar'));
       await tap(tester, find.text('Conectar depois'));

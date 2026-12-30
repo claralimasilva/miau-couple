@@ -333,6 +333,11 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
   late WelcomeStep step = widget.data.welcomeStep;
   late final draft = LocalProfileDraft(widget.data.profile);
   late RelationshipMode mode = widget.data.mode;
+  late bool choosingMode =
+      widget.data.welcomeStep.index <= WelcomeStep.relationship.index &&
+      widget.data.mode == RelationshipMode.dating &&
+      widget.data.start == null &&
+      widget.data.wedding == null;
   late String? start = widget.data.start;
   late String? wedding = widget.data.wedding;
   bool busy = false;
@@ -515,7 +520,12 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
           shape: shape,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: blocked ? null : () => setState(() => mode = item),
+            onTap: blocked
+                ? null
+                : () => setState(() {
+                    mode = item;
+                    choosingMode = false;
+                  }),
             customBorder: shape,
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -557,21 +567,42 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
     const SizedBox(height: 12),
     const Text('Escolham a forma que melhor representa o relacionamento.'),
     const SizedBox(height: 20),
-    modeCard(
-      RelationshipMode.dating,
-      Icons.favorite_border,
-      'A data em que começaram',
-    ),
-    modeCard(
-      RelationshipMode.marriage,
-      Icons.favorite,
-      'Duas datas para celebrar',
-    ),
-    modeCard(
-      RelationshipMode.together,
-      Icons.people_outline,
-      'Sem definir um rótulo',
-    ),
+    if (choosingMode) ...[
+      modeCard(
+        RelationshipMode.dating,
+        Icons.favorite_border,
+        'A data em que começaram',
+      ),
+      modeCard(
+        RelationshipMode.marriage,
+        Icons.favorite,
+        'Duas datas para celebrar',
+      ),
+      modeCard(
+        RelationshipMode.together,
+        Icons.people_outline,
+        RelationshipMode.together.description,
+      ),
+    ] else ...[
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              mode.label,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: blocked
+                ? null
+                : () => setState(() => choosingMode = true),
+            child: const Text('Alterar'),
+          ),
+        ],
+      ),
+      Text(mode.description),
+    ],
     const SizedBox(height: 12),
     const Text('Juntos desde', style: TextStyle(fontWeight: FontWeight.w700)),
     const SizedBox(height: 6),
