@@ -44,7 +44,7 @@ const topics = <String, List<String>>{
     'Que coisa a gente já faz no namoro e você quer levar para os próximos anos?',
   ],
   'Casamento': [
-    'Que costume da nossa vida de casados merece mais espaço na semana?',
+    'Que costume da nossa vida a dois no casamento merece mais espaço na semana?',
     'Qual tarefa cotidiana ficaria mais leve com um novo combinado?',
     'Como queremos cuidar dos momentos a sós quando a casa está cheia?',
     'Que conversa sobre dinheiro seria mais fácil com horário e pauta combinados?',
@@ -53,7 +53,7 @@ const topics = <String, List<String>>{
     'Que cantinho da casa teria um uso melhor se decidíssemos em conjunto?',
     'Que acordo sobre visitas funciona bem e merece continuar?',
     'Qual mudança tornaria nossa semana mais respirável?',
-    'Qual aprendizado da nossa vida de casados vale guardar para o futuro?',
+    'Qual aprendizado do nosso casamento vale guardar para o futuro?',
   ],
   'Memórias': [
     'Que conversa nossa você gostaria de ouvir de novo?',

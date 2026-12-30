@@ -93,6 +93,9 @@ Future<void> revealQuestionHeader(WidgetTester tester, Finder control) async {
 }
 
 Future<void> enter(WidgetTester tester, TestVault vault) async {
+  // These fixtures exercise already initialized vaults. Dedicated welcome
+  // tests exercise fresh installations and their initial writes.
+  vault.raw ??= CoupleData().encode();
   await tester.pumpWidget(MiauCouple(vault: vault, clock: () => date));
   await tester.pumpAndSettle();
   expect(vault.open, isTrue);
@@ -143,6 +146,7 @@ void main() {
       screen(tester, const Size(360, 800));
       final vault = TestVault()..offline = true;
       await enter(tester, vault);
+      final lastCommitted = vault.raw;
       await tap(tester, find.bySemanticsLabel('Perguntas'));
       final library = find.text('100 perguntas');
       await tester.scrollUntilVisible(library, 200);
@@ -155,7 +159,7 @@ void main() {
       vault.failSave = true;
       await tap(tester, find.text('Salvar pergunta'));
       expect(vault.saveAttempts, 1);
-      expect(vault.raw, isNull);
+      expect(vault.raw, lastCommitted);
       expect(
         find.text('O texto continua aqui. Tente salvar novamente.'),
         findsOneWidget,
@@ -236,7 +240,9 @@ void main() {
     tester,
   ) async {
     screen(tester, const Size(320, 711), textScale: 2);
-    final vault = TestVault()..cancelUnlock = true;
+    final vault = TestVault()
+      ..raw = CoupleData().encode()
+      ..cancelUnlock = true;
     await tester.pumpWidget(MiauCouple(vault: vault, clock: () => date));
     await tester.pumpAndSettle();
     expect(vault.unlockAttempts, 1);
@@ -274,12 +280,12 @@ void main() {
     expect(find.text('1 dia de casamento'), findsOneWidget);
     await tap(tester, find.bySemanticsLabel('Nós'));
     expect(find.text('Juntos desde 25/12/2026'), findsOneWidget);
-    expect(find.text('Casados desde 28/12/2026'), findsOneWidget);
+    expect(find.text('Casamento desde 28/12/2026'), findsOneWidget);
     await tap(tester, find.text('Namoro'));
     final restored = CoupleData.decode(vault.raw!);
     expect(restored.start, '2026-12-25');
     expect(restored.wedding, '2026-12-28');
-    expect(find.text('Casados desde 28/12/2026'), findsNothing);
+    expect(find.text('Casamento desde 28/12/2026'), findsNothing);
     expect(tester.takeException(), isNull);
   });
   testWidgets('stale successful unlock after hiding is closed, not rendered', (

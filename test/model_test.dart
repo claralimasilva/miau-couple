@@ -1,8 +1,47 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:miau_couple/model.dart';
 import 'package:miau_couple/questions.dart';
 
 void main() {
+  test('welcome marker migrates legacy snapshots without re-onboarding', () {
+    final legacy = jsonDecode(CoupleData().encode()) as Map<String, dynamic>;
+    expect(legacy.containsKey('welcomeStep'), isFalse);
+    expect(legacy.containsKey('profile'), isFalse);
+    expect(
+      CoupleData.decode(jsonEncode(legacy)).welcomeStep,
+      WelcomeStep.complete,
+    );
+    final data = CoupleData.fresh();
+    expect(data.welcomeStep, WelcomeStep.intro);
+    data.welcomeStep = WelcomeStep.relationship;
+    data.profile = const LocalProfile(
+      name: 'Nome de fixture',
+      pronouns: 'elu/delu',
+      gender: 'identidade autodescrita',
+      orientation: 'orientação autodescrita',
+    );
+    data.mode = RelationshipMode.marriage;
+    data.start = '2024-02-29';
+    data.wedding = '2024-03-01';
+    final restored = CoupleData.decode(data.encode());
+    expect(restored.welcomeStep, WelcomeStep.relationship);
+    expect(restored.profile.toJson(), data.profile.toJson());
+    expect(restored.mode, RelationshipMode.marriage);
+    expect(restored.start, '2024-02-29');
+    expect(restored.wedding, '2024-03-01');
+    restored.welcomeStep = WelcomeStep.complete;
+    restored.profile = const LocalProfile();
+    expect(CoupleData.decode(restored.encode()).profile.isEmpty, isTrue);
+    expect(
+      CoupleData.decode(restored.encode()).welcomeStep,
+      WelcomeStep.complete,
+    );
+    expect(const LocalProfile(gender: 'x\n').isValid, isFalse);
+    expect(LocalProfile(name: List.filled(321, 'a').join()).isValid, isFalse);
+  });
+
   test('100 perguntas neste aparelho, agrupadas e pesquisáveis', () {
     expect(builtInQuestions, hasLength(100));
     expect(builtInQuestions.map((q) => q.id).toSet(), hasLength(100));

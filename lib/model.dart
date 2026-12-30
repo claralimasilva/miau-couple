@@ -27,6 +27,63 @@ enum Mood {
   final String label;
 }
 
+enum WelcomeStep { intro, profile, relationship, connect, complete }
+
+/// The person's own optional self-description, saved only inside the local
+/// encrypted vault. This is never passed to LanLink.
+class LocalProfile {
+  const LocalProfile({
+    this.name = '',
+    this.pronouns = '',
+    this.gender = '',
+    this.orientation = '',
+  });
+
+  static const maxLength = 80;
+  static const maxCodeUnits = 320;
+  final String name;
+  final String pronouns;
+  final String gender;
+  final String orientation;
+
+  static bool validField(String value) =>
+      value.length <= maxCodeUnits && !value.contains(RegExp(r'[\x00-\x1f\x7f]'));
+
+  bool get isValid =>
+      [name, pronouns, gender, orientation].every(validField);
+
+  bool get isEmpty =>
+      name.isEmpty && pronouns.isEmpty && gender.isEmpty && orientation.isEmpty;
+
+  Map<String, String> toJson() {
+    if (!isValid) throw const FormatException('Perfil local inválido');
+    return {
+      if (name.isNotEmpty) 'name': name,
+      if (pronouns.isNotEmpty) 'pronouns': pronouns,
+      if (gender.isNotEmpty) 'gender': gender,
+      if (orientation.isNotEmpty) 'orientation': orientation,
+    };
+  }
+
+  factory LocalProfile.fromJson(Map<String, dynamic> json) {
+    String field(String key) {
+      final value = json[key];
+      if (value == null) return '';
+      if (value is! String || !validField(value)) {
+        throw const FormatException('Perfil local inválido');
+      }
+      return value;
+    }
+
+    return LocalProfile(
+      name: field('name'),
+      pronouns: field('pronouns'),
+      gender: field('gender'),
+      orientation: field('orientation'),
+    );
+  }
+}
+
 enum ItemKind {
   memory('Memórias', 'memória'),
   goal('Metas', 'meta'),
@@ -136,6 +193,8 @@ class Entry {
 
 class CoupleData {
   RelationshipMode mode = RelationshipMode.dating;
+  WelcomeStep welcomeStep = WelcomeStep.complete;
+  LocalProfile profile = const LocalProfile();
   bool dark = false;
   String? start;
   String? wedding;
@@ -171,6 +230,8 @@ class CoupleData {
   String encode() => jsonEncode({
     'version': 1,
     'mode': mode.name,
+    if (welcomeStep != WelcomeStep.complete) 'welcomeStep': welcomeStep.name,
+    if (!profile.isEmpty) 'profile': profile.toJson(),
     'dark': dark,
     'start': start,
     'wedding': ?wedding,
@@ -193,6 +254,13 @@ class CoupleData {
       throw const FormatException('Versão de dados desconhecida');
     return CoupleData()
       ..mode = RelationshipMode.values.byName(json['mode'])
+      // Old encrypted snapshots have no welcome marker: keep them usable.
+      ..welcomeStep = json['welcomeStep'] == null
+          ? WelcomeStep.complete
+          : WelcomeStep.values.byName(json['welcomeStep'])
+      ..profile = json['profile'] == null
+          ? const LocalProfile()
+          : LocalProfile.fromJson(json['profile'] as Map<String, dynamic>)
       ..dark = json['dark']
       ..start = json['start']
       ..wedding = json['wedding']
@@ -215,4 +283,8 @@ class CoupleData {
   }
 
   CoupleData();
+
+  CoupleData.fresh() {
+    welcomeStep = WelcomeStep.intro;
+  }
 }

@@ -11,14 +11,22 @@ import 'lan_link.dart';
 
 typedef LanAction = Future<bool> Function(String method, [String? value]);
 
+enum LanPanelLaunch { invite, scan }
+
 class LanPairPanel extends StatefulWidget {
   const LanPairPanel({
     super.key,
     required this.link,
     required this.status,
     required this.action,
+    this.onboarding = false,
+    this.launch,
+    this.onSkip,
   });
 
+  final bool onboarding;
+  final LanPanelLaunch? launch;
+  final VoidCallback? onSkip;
   final LanLink link;
   final ValueListenable<LanStatus> status;
   final LanAction action;
@@ -31,6 +39,24 @@ class _LanPairPanelState extends State<LanPairPanel> {
   final input = TextEditingController();
   String? error;
   bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // The initial launch is a direct consequence of the person's explicit
+    // QR button in Welcome, never a background initiation.
+    final launch = widget.launch;
+    if (launch != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (launch == LanPanelLaunch.invite) {
+          unawaited(run('invite'));
+        } else {
+          unawaited(scan());
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -96,6 +122,13 @@ class _LanPairPanelState extends State<LanPairPanel> {
     }
   }
 
+  Future<void> cancel() async {
+    await run('cancel');
+    if (mounted && widget.onboarding && error == null) {
+      Navigator.pop(context);
+    }
+  }
+
   Future<void> forget() async {
     final yes = await showDialog<bool>(
       context: context,
@@ -148,25 +181,79 @@ class _LanPairPanelState extends State<LanPairPanel> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Meu par · Rede Wi-Fi',
-                        style: Theme.of(context).textTheme.titleLarge,
+                if (widget.onboarding) ...[
+                  Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Voltar da conexão',
+                        onPressed: busy ? null : () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back),
                       ),
+                      for (int index = 0; index < 3; index++) ...[
+                        if (index != 0) const SizedBox(width: 6),
+                        Expanded(
+                          child: Container(
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: colors.primary,
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 10),
+                      const Text('3 de 3'),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    switch (state.phase) {
+                      'offering' => 'Mostre este QR',
+                      'confirm' || 'waiting' => 'Os códigos combinam?',
+                      'connected' => 'Vínculo confirmado',
+                      _ => 'Conectar meu par',
+                    },
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontSize: 30,
                     ),
-                    IconButton(
-                      tooltip: 'Fechar',
-                      onPressed: busy ? null : () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
+                  ),
+                  const SizedBox(height: 12),
+                  if (state.phase == 'offering')
+                    const Text(
+                      'No outro celular, selecione escanear QR.',
+                      textAlign: TextAlign.center,
+                    )
+                  else if (state.phase == 'confirm' || state.phase == 'waiting')
+                    const Text(
+                      'Compare o código com o que aparece no outro celular.',
+                      textAlign: TextAlign.center,
+                    )
+                  else
+                    const Text(
+                      'Abram e desbloqueiem o Miau Couple na mesma rede Wi-Fi.',
                     ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Abram e desbloqueiem o Miau Couple na mesma rede Wi-Fi. Nesta fase, somente o humor que você escolher enviar será compartilhado. Perguntas, memórias e intimidade ficam no seu aparelho.',
-                ),
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Meu par · Rede Wi-Fi',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Fechar',
+                        onPressed: busy ? null : () => Navigator.pop(context),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Abram e desbloqueiem o Miau Couple na mesma rede Wi-Fi. Nesta fase, somente o humor que você escolher enviar será compartilhado. Perguntas, memórias e intimidade ficam no seu aparelho.',
+                  ),
+                ],
                 if (state.message.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   Semantics(liveRegion: true, child: Text(state.message)),
@@ -212,18 +299,27 @@ class _LanPairPanelState extends State<LanPairPanel> {
                   ),
                 ] else if (state.phase == 'confirm' ||
                     state.phase == 'waiting') ...[
-                  Text(
-                    'O código é igual nos dois aparelhos?',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
+                  if (!widget.onboarding)
+                    Text(
+                      'O código é igual nos dois aparelhos?',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                   const SizedBox(height: 8),
-                  SelectableText(
-                    state.code,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 2,
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: colors.outlineVariant),
+                    ),
+                    child: SelectableText(
+                      state.code,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 2,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -243,8 +339,10 @@ class _LanPairPanelState extends State<LanPairPanel> {
                       child: const Text('Os códigos são iguais'),
                     ),
                 ] else if (state.phase == 'connected') ...[
-                  const Text(
-                    'Conectado. Volte ao início para escolher o humor que quer enviar.',
+                  Text(
+                    widget.onboarding
+                        ? 'Vínculo confirmado. Volte para continuar.'
+                        : 'Conectado. Volte ao início para escolher o humor que quer enviar.',
                   ),
                 ] else if (!active) ...[
                   FilledButton.icon(
@@ -288,14 +386,26 @@ class _LanPairPanelState extends State<LanPairPanel> {
                 if (active) ...[
                   const SizedBox(height: 8),
                   OutlinedButton(
-                    onPressed: busy ? null : () => run('cancel'),
+                    onPressed: busy ? null : cancel,
                     child: Text(
                       state.phase == 'connected'
                           ? 'Encerrar conexão'
+                          : widget.onboarding && state.phase == 'offering'
+                          ? 'Cancelar convite'
+                          : widget.onboarding &&
+                                (state.phase == 'confirm' || state.phase == 'waiting')
+                          ? 'Não são iguais · Cancelar'
                           : 'Cancelar conexão',
                     ),
                   ),
                 ],
+                if (widget.onboarding &&
+                    state.phase == 'offering' &&
+                    widget.onSkip != null)
+                  TextButton(
+                    onPressed: busy ? null : widget.onSkip,
+                    child: const Text('Conectar depois'),
+                  ),
                 if (state.paired) ...[
                   const SizedBox(height: 12),
                   TextButton(

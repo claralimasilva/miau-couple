@@ -12,6 +12,7 @@ import 'lan_panel.dart';
 import 'questions.dart';
 import 'record_editor.dart';
 import 'vault.dart';
+import 'welcome.dart';
 
 const _catChoices = {
   'rosa-lilas': 'Rosa e lilás',
@@ -118,6 +119,7 @@ class _CoupleShellState extends State<CoupleShell> {
   final lanStatus = ValueNotifier<LanStatus>(emptyLanStatus);
   Timer? lanPoll;
   bool lanBusy = false;
+  bool lanPanelOpen = false;
   bool lanReading = false;
   bool hasLanStatus = false;
   int lanRevision = 0;
@@ -189,23 +191,69 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
-  Future<void> showLanPanel() async {
+  Future<void> showLanPanel({LanPanelLaunch? launch}) async {
     final link = widget.lan;
-    if (link == null || lanBusy) return;
+    if (link == null || lanBusy || lanPanelOpen) return;
+    final onboarding = data.welcomeStep == WelcomeStep.connect;
+    setState(() => lanPanelOpen = true);
+    try {
+      bool? skipAfterCancel;
+      if (onboarding) {
+        skipAfterCancel = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (context) => Scaffold(
+              body: LanPairPanel(
+                link: link,
+                status: lanStatus,
+                action: lanAction,
+                onboarding: true,
+                launch: launch,
+                onSkip: () => Navigator.pop(context, true),
+              ),
+            ),
+          ),
+        );
+      } else {
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          isDismissible: false,
+          enableDrag: false,
+          builder: (_) =>
+              LanPairPanel(link: link, status: lanStatus, action: lanAction),
+        );
+      }
+      if (!mounted) return;
+      await refreshLan(afterAction: true);
+      // Closing an unfinished invitation revokes it. Retain only a connection
+      // that the native bridge actually reports as mutually confirmed.
+      final connected = lanStatus.value.phase == 'connected';
+      final canceled = connected ? false : await lanAction('cancel');
+      if (mounted && skipAfterCancel == true && !connected) {
+        if (canceled && data.welcomeStep == WelcomeStep.connect) {
+          await widget.save((d) => d.welcomeStep = WelcomeStep.complete);
+        } else if (!canceled) {
+          widget.notify('Não foi possível encerrar o convite. Tente novamente.');
+        }
+      }
+    } finally {
+      if (mounted) setState(() => lanPanelOpen = false);
+    }
+  }
+
+  Future<void> editLocalProfile() async {
+    if (widget.saving) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       isDismissible: false,
       enableDrag: false,
-      builder: (_) =>
-          LanPairPanel(link: link, status: lanStatus, action: lanAction),
+      builder: (_) => EditLocalProfile(
+        profile: data.profile,
+        save: (profile) =>
+            widget.save((d) => d.profile = profile, inlineError: true),
+      ),
     );
-    if (mounted) await refreshLan(afterAction: true);
-    // Closing an unfinished invitation revokes it. Retain only a connection
-    // that the native bridge actually reports as mutually confirmed.
-    if (mounted && lanStatus.value.phase != 'connected') {
-      await lanAction('cancel');
-    }
   }
 
   Widget moodCard(
@@ -345,6 +393,19 @@ class _CoupleShellState extends State<CoupleShell> {
 
   @override
   Widget build(BuildContext context) {
+    if (data.welcomeStep != WelcomeStep.complete) {
+      return WelcomeFlow(
+        data: data,
+        saving: widget.saving,
+        save: widget.save,
+        clock: widget.clock,
+        lock: widget.lock,
+        lanAvailable: widget.lan != null,
+        lanBusy: lanBusy || lanPanelOpen,
+        lanStatus: lanStatus,
+        openLan: (launch) => showLanPanel(launch: launch),
+      );
+    }
     final large = MediaQuery.textScalerOf(context).scale(14) > 20;
     final nested =
         (tab == 4 && openKind != null) || (tab == 2 && showQuestionLibrary);
@@ -531,6 +592,14 @@ class _CoupleShellState extends State<CoupleShell> {
     final mood = data.moods[dayKey(now)];
     final daily = data.daily(now);
     return page([
+      if (data.profile.name.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Olá, ${data.profile.name}!',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
       Panel(
         color: colors.primaryContainer,
         child: LayoutBuilder(
@@ -1382,7 +1451,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 label: Text(
                   wedding == null
                       ? 'Definir data de casamento'
-                      : 'Casados desde ${localizations.formatCompactDate(DateTime.parse(wedding))}',
+                      : 'Casamento desde ${localizations.formatCompactDate(DateTime.parse(wedding))}',
                 ),
               ),
             ],
@@ -1456,6 +1525,18 @@ class _CoupleShellState extends State<CoupleShell> {
             const Text(
               'Dados criptografados neste aparelho. O backup automático do Android está desativado.',
             ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: widget.saving ? null : editLocalProfile,
+              icon: const Icon(Icons.person_outline),
+              label: const Text('Editar meu perfil'),
+            ),
+            if (widget.lan != null)
+              TextButton.icon(
+                onPressed: lanBusy || lanPanelOpen ? null : showLanPanel,
+                icon: const Icon(Icons.qr_code_2),
+                label: const Text('Meu par · Rede Wi-Fi'),
+              ),
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
               onPressed: widget.saving ? null : exportBackup,

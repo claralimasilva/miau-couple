@@ -184,7 +184,9 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     });
     try {
       final raw = await widget.vault.unlock();
-      final opened = raw == null ? CoupleData() : CoupleData.decode(raw);
+      final opened = raw == null
+          ? CoupleData.fresh()
+          : CoupleData.decode(raw);
       if (!mounted || backgrounded || revision != generation) {
         await widget.vault.lock();
         return;
