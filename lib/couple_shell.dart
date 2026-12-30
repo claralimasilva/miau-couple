@@ -135,6 +135,8 @@ class _CoupleShellState extends State<CoupleShell> {
   bool probingShared = false;
   SharedConnection? sharedConnection;
   SharedMoodPayload? peerSharedMood;
+  SharedCalendarProjection? peerCalendar;
+  DateTime? calendarReadAt;
   List<SharedQuestion> sharedCustomCatalog=const [];
   bool sharedCatalogVerified=false;
   SharedQuestion? resolvedSharedQuestion;
@@ -205,6 +207,11 @@ class _CoupleShellState extends State<CoupleShell> {
     lanReading = true;
     try {
       final next = await link.connection();
+      if(!sharedCurrent||revision!=lanRevision)return;
+      if(peerCalendar!=null&&!peerCalendar!.matches(next)) {
+        setState(()=>peerCalendar=null);
+        calendarReadAt=null;
+      }
       SharedMoodPayload? mood;
       var conflict=false;
       if (next.ready && next.grants[SharedCategory.mood]?.mutual==true &&
@@ -232,14 +239,36 @@ class _CoupleShellState extends State<CoupleShell> {
         } catch (_) {catalog=const [];catalogVerified=false;}
       }
       if(!sharedCurrent||revision!=lanRevision) return;
-      setState(() { sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified; });
+      var calendar=peerCalendar;
+      if(tab==1&&!lanPanelOpen) {
+        final stale=calendar!=null&&!calendar.matches(next);
+        if(stale) {
+          setState(()=>peerCalendar=null);
+          calendar=null;
+        }
+        final readNow=DateTime.now();
+        if(stale||calendarReadAt==null||
+            readNow.difference(calendarReadAt!).inMilliseconds>=3000) {
+          calendarReadAt=readNow;
+          try {
+            calendar=await SharedCalendarProjection.load(link,next,
+                stillUnlocked:()=>sharedCurrent&&revision==lanRevision&&tab==1&&!lanPanelOpen);
+          } catch (_) { calendar=null; }
+        }
+      } else { calendar=null;calendarReadAt=null; }
+      if(!sharedCurrent||revision!=lanRevision) return;
+      setState(() {
+        sharedConnection=next;peerSharedMood=mood;peerMoodConflict=conflict;
+        sharedCustomCatalog=catalog;sharedCatalogVerified=catalogVerified;
+        peerCalendar=tab==1&&!lanPanelOpen?calendar:null;
+      });
       lanStatus.value=(phase:next.phase,message:next.message,qr:'',matrix:'',code:'',
         confirmationToken:'',paired:next.ready,pending:next.grants.values.any((g)=>g.pending>0),
         peerMood:null,receivedAt:0,receivedSequence:0);
       unawaited(refreshDaily());
     } catch (_) {
       if(sharedCurrent&&revision==lanRevision) {
-        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;sharedCustomCatalog=const [];sharedCatalogVerified=false;});
+        setState(() {sharedConnection=null;peerSharedMood=null;peerMoodConflict=false;sharedCustomCatalog=const [];sharedCatalogVerified=false;peerCalendar=null;calendarReadAt=null;});
         lanStatus.value=unavailableLanStatus;
       }
     } finally { if(mounted&&revision==lanRevision) lanReading=false; }
@@ -299,7 +328,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final onboarding=data.welcomeStep==WelcomeStep.connect;
     ++lanRevision;
     lanReading=false;
-    setState(()=>lanPanelOpen=true);
+    setState((){lanPanelOpen=true;peerCalendar=null;calendarReadAt=null;});
     try {
       final skip=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>SharedPairPanel(
         link:link,camera:camera,current:()=>sharedCurrent&&lanPanelOpen,
@@ -697,6 +726,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   void go(int value) => setState(() {
+    if (tab != value) { peerCalendar=null;calendarReadAt=null; }
     tab = value;
     if (value == 4) {
       openKind = null;
@@ -1291,6 +1321,13 @@ class _CoupleShellState extends State<CoupleShell> {
     final days = DateUtils.getDaysInMonth(month.year, month.month);
     final dateKey = dayKey(selectedDay);
     final registered = data.intimateDays.contains(dateKey);
+    final projection=peerCalendar;
+    final peerEvents=projection?.visibleEvents(sharedConnection)??const <SharedCalendarPayload>[];
+    final peerDays=projection?.visibleIntimateDays(sharedConnection)??const <String>{};
+    final eventDays=peerEvents.map((e)=>e.day).toSet();
+    final selectedPeerDay=peerDays.contains(dateKey);
+    final calendarUnavailable=projection!=null&&SharedCalendarProjection.categories.any(
+      (category)=>projection.current(sharedConnection,category)&&projection.unavailable.contains(category));
     final monthRecords =
         data.intimateDays
             .where((date) => date.startsWith(dayKey(month).substring(0, 7)))
@@ -1308,7 +1345,7 @@ class _CoupleShellState extends State<CoupleShell> {
       ),
       const SizedBox(height: 5),
       Text(sharedEnabled
-        ? 'Seus dias registrados são privados até você escolher compartilhá-los.'
+        ? 'Seus registros e os compartilhados pelo seu par aparecem separados.'
         : 'Seu registro de intimidade. Os dias marcados ficam neste aparelho.'),
       const SizedBox(height: 10),
       Panel(
@@ -1365,11 +1402,14 @@ class _CoupleShellState extends State<CoupleShell> {
                 if (day < 1 || day > days) return const SizedBox.shrink();
                 final date = DateTime(month.year, month.month, day);
                 final allowed = !date.isAfter(now);
-                final marked = data.intimateDays.contains(dayKey(date));
+                final dateId=dayKey(date);
+                final marked = data.intimateDays.contains(dateId);
+                final peerMarked=peerDays.contains(dateId);
+                final hasPeerEvent=eventDays.contains(dateId);
                 final chosen = DateUtils.isSameDay(selectedDay, date);
                 return Semantics(
                   label:
-                      '${locale.formatFullDate(date)}${marked ? ', registrado' : ''}',
+                      '${locale.formatFullDate(date)}${marked ? ', meu registro' : ''}${peerMarked?', registro do meu par':''}${hasPeerEvent?', evento do meu par':''}',
                   selected: chosen,
                   button: true,
                   enabled: allowed,
@@ -1402,12 +1442,12 @@ class _CoupleShellState extends State<CoupleShell> {
                                         : colors.onSurfaceVariant,
                                   ),
                                 ),
-                                if (marked)
-                                  Icon(
-                                    Icons.favorite,
-                                    size: 10,
-                                    color: colors.primary,
-                                  ),
+                                if (marked||peerMarked||hasPeerEvent)
+                                  Row(mainAxisSize:MainAxisSize.min,children:[
+                                    if(marked)Icon(Icons.favorite,size:10,color:colors.primary),
+                                    if(peerMarked)Icon(Icons.favorite_border,size:10,color:colors.secondary),
+                                    if(hasPeerEvent)Icon(Icons.event_outlined,size:10,color:colors.tertiary),
+                                  ]),
                               ],
                             ),
                           ),
@@ -1427,6 +1467,15 @@ class _CoupleShellState extends State<CoupleShell> {
               liveRegion: true,
               child: Text(registered ? 'Dia registrado' : 'Dia sem registro'),
             ),
+            if(selectedPeerDay)
+              Padding(padding:const EdgeInsets.only(top:4),
+                child:Text(registered?'Seu par também registrou este dia.':'Seu par registrou este dia.')),
+            if(eventDays.contains(dateKey))
+              const Padding(padding:EdgeInsets.only(top:4),
+                child:Text('Há um evento compartilhado pelo seu par neste dia.')),
+            if(calendarUnavailable)
+              const Padding(padding:EdgeInsets.only(top:4),
+                child:Text('Não foi possível atualizar todos os registros compartilhados agora.')),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
@@ -1479,7 +1528,7 @@ class _CoupleShellState extends State<CoupleShell> {
         ),
       ),
       if(sharedEnabled) ...[
-        peerButton(SharedCategory.intimacy,label:'Dias compartilhados pelo meu par'),
+        peerButton(SharedCategory.intimacy,label:'Todos os dias compartilhados pelo meu par'),
         const Section('Eventos do calendário'),
         FilledButton.tonalIcon(onPressed:localMutationBlocked?null:()=>editCalendarEvent(),
           icon:const Icon(Icons.add),label:const Text('Adicionar evento')),
@@ -1498,7 +1547,14 @@ class _CoupleShellState extends State<CoupleShell> {
                 PopupMenuItem(value:'remove',child:Text('Remover',style:TextStyle(color:colors.error))),
               ]),
           ))),
-        peerButton(SharedCategory.calendar,label:'Eventos do meu par'),
+        for(final event in peerEvents.where((e)=>e.day==dateKey||e.day.compareTo(dayKey(now))>=0))
+          Padding(padding:const EdgeInsets.only(top:8),child:Panel(child:ListTile(
+            contentPadding:EdgeInsets.zero,
+            leading:const Icon(Icons.event_outlined),
+            title:Text(event.title),
+            subtitle:Text('Do meu par · ${locale.formatShortDate(DateTime.parse(event.day))}${event.note.isEmpty?'':'\n${event.note}'}'),
+          ))),
+        peerButton(SharedCategory.calendar,label:'Todos os eventos do meu par'),
       ],
     ]);
   }
@@ -1729,6 +1785,9 @@ class _CoupleShellState extends State<CoupleShell> {
                         label: const Text('Criar pergunta'),
                       ),
                     ),
+                    if(sharedEnabled&&theme=='Personalizadas')
+                      const Padding(padding:EdgeInsets.only(top:5),child:Text(
+                        'Perguntas retiradas não recuperam respostas compartilhadas. Para compartilhar a mesma ideia novamente, crie outra pergunta.')),
                     if(peerQuestions.isNotEmpty&&(theme==null||theme=='Personalizadas')) ...[
                       const SizedBox(height:8),
                       const Section('Perguntas do meu par'),

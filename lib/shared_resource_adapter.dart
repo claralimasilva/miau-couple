@@ -274,6 +274,81 @@ class SharedPeerView {
   }
 }
 
+/// Read-only calendar projection of the confirmed peer. Its category fences
+/// are checked again after loading both categories; a failed/obsolete category
+/// never substitutes or alters any local record or metric.
+class SharedCalendarProjection {
+  SharedCalendarProjection._(this.scope, this._grants, this.events,
+      this.intimateDays, this.unavailable);
+  final SharedScope scope;
+  final Map<SharedCategory,SharedGrant> _grants;
+  final List<SharedCalendarPayload> events;
+  final Set<String> intimateDays;
+  final Set<SharedCategory> unavailable;
+
+  static const categories = [SharedCategory.calendar, SharedCategory.intimacy];
+
+  static bool _sameGrant(SharedGrant? a, SharedGrant? b) =>
+      a == null ? b == null : b != null && a.category == b.category &&
+          a.localAllowed == b.localAllowed && a.peerAllowed == b.peerAllowed &&
+          a.localRevision == b.localRevision && a.peerRevision == b.peerRevision &&
+          a.received == b.received;
+
+  bool current(SharedConnection? state, SharedCategory category) =>
+      state != null && state.ready && state.scope?.same(scope) == true &&
+      state.grants[category]?.mutual == true &&
+      _sameGrant(_grants[category], state.grants[category]);
+
+  bool matches(SharedConnection state) => state.ready &&
+      state.scope?.same(scope) == true && categories.every(
+          (category) => _sameGrant(_grants[category], state.grants[category]));
+
+  List<SharedCalendarPayload> visibleEvents(SharedConnection? state) =>
+      current(state, SharedCategory.calendar) ? events : const [];
+
+  Set<String> visibleIntimateDays(SharedConnection? state) =>
+      current(state, SharedCategory.intimacy) ? intimateDays : const <String>{};
+
+  static Future<SharedCalendarProjection?> load(SharedLink link,
+      SharedConnection displayed,{required bool Function() stillUnlocked}) async {
+    final scope=displayed.scope;
+    if (!displayed.ready || scope==null || !stillUnlocked()) return null;
+    final rows=<SharedCategory,List<SharedRecord>>{};
+    final failed=<SharedCategory>{};
+    for (final category in categories) {
+      if (!stillUnlocked()) return null;
+      final grant=displayed.grants[category];
+      if (grant==null || !grant.mutual || grant.received==0) continue;
+      try {
+        final view=await SharedPeerView.load(link,displayed,category,
+            stillUnlocked:stillUnlocked);
+        rows[category]=view.records;
+      } catch (_) { failed.add(category); }
+    }
+    if (!stillUnlocked()) return null;
+    final latest=await link.connection();
+    if (!stillUnlocked() || !latest.ready || latest.scope?.same(scope)!=true)
+      return null;
+    final grants=<SharedCategory,SharedGrant>{};
+    for (final category in categories) {
+      final grant=latest.grants[category];
+      if (grant!=null) grants[category]=grant;
+      if (grant?.mutual!=true || !_sameGrant(displayed.grants[category],grant)) {
+        rows.remove(category);
+        if (grant?.mutual==true) failed.add(category); else failed.remove(category);
+      }
+    }
+    final events=(rows[SharedCategory.calendar]??const <SharedRecord>[])
+        .map((row)=>row.payload).whereType<SharedCalendarPayload>().toList()
+      ..sort((a,b){final date=a.day.compareTo(b.day);return date!=0?date:a.title.compareTo(b.title);});
+    final intimate=(rows[SharedCategory.intimacy]??const <SharedRecord>[])
+        .map((row)=>row.payload).whereType<SharedIntimacyPayload>()
+        .map((row)=>row.day).toSet();
+    return SharedCalendarProjection._(scope,Map.unmodifiable(grants),
+        List.unmodifiable(events),Set.unmodifiable(intimate),Set.unmodifiable(failed));
+  }
+}
+
 /// Read the identity/consent state before a destructive confirmation, then
 /// prove it is the same afterwards. An absent reservation is not permission
 /// to delete after another action has reserved/published the same source.

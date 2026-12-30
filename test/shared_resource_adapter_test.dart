@@ -215,6 +215,78 @@ void main() {
       stillUnlocked:()=>true),throwsFormatException);
   });
 
+  test('calendar reads confirmed peer events and intimacy independently without importing', () async {
+    final data=CoupleData()..intimateDays.add('2026-12-29');
+    final localId=data.newId();
+    data.calendarEvents.add(CalendarEvent(localId,day,'Meu evento','Nota privada'));
+    final original=data.encode();
+    var revoke=false;
+    var failIntimacy=false;
+    var locked=false;
+    var swapped=false;
+    Map<String,Object> calendarState()=> {
+      ...connection(),
+      if(swapped) 'epoch':'341e388e-9ccf-43d6-8016-a9039c3c2787',
+      if(swapped) 'peer':'f'.padLeft(64,'f'),
+      'grants':[
+        for(final c in SharedCategory.values)
+          {
+            'category':c.wire,'localAllowed':!(revoke&&c==SharedCategory.intimacy),
+            'peerAllowed':true,'localRevision':revoke&&c==SharedCategory.intimacy?2:1,
+            'peerRevision':1,'pending':0,'received':c==SharedCategory.calendar||c==SharedCategory.intimacy?1:0,
+          },
+      ],
+    };
+    final recordCalls=<String>[];
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capabilities();
+      if(call.method=='connection')return calendarState();
+      if(call.method=='records'){
+        final category=(call.arguments as Map)['category'] as String;
+        recordCalls.add(category);
+        if(category=='INTIMACY'&&failIntimacy)throw PlatformException(code:'fixture-unavailable');
+        return {
+          'token':digest,'nextOffset':-1,
+          'records':[{
+            'id':category=='CALENDAR'?network:'b5deec40-8131-4c7e-9fb8-747eb406bd14',
+            'author':peer,'category':category,'revision':1,'subject':'',
+            'payload':category=='CALENDAR'
+              ?{'day':day,'title':'Evento do par','note':'Nota do par'}:{'day':day},
+          }],
+        };
+      }
+      throw StateError('Calendar is read-only');
+    });
+    final initial=SharedConnection.decode(calendarState());
+    final projection=(await SharedCalendarProjection.load(link,initial,stillUnlocked:()=>!locked))!;
+    expect(projection.visibleEvents(initial).single.title,'Evento do par');
+    expect(projection.visibleIntimateDays(initial),{day});
+    expect(projection.visibleEvents(initial).single.note,'Nota do par');
+    expect(data.encode(),original);
+    expect(recordCalls.toSet(),{'CALENDAR','INTIMACY'});
+    failIntimacy=true;
+    final partial=(await SharedCalendarProjection.load(link,initial,stillUnlocked:()=>!locked))!;
+    expect(partial.visibleEvents(initial).length,1);
+    expect(partial.visibleIntimateDays(initial),isEmpty);
+    expect(partial.unavailable,{SharedCategory.intimacy});
+    failIntimacy=false;
+    revoke=true;
+    final revoked=SharedConnection.decode(calendarState());
+    expect(projection.matches(revoked),isFalse);
+    expect(projection.visibleIntimateDays(revoked),isEmpty);
+    expect(projection.visibleEvents(revoked).length,1);
+    final after=(await SharedCalendarProjection.load(link,revoked,stillUnlocked:()=>!locked))!;
+    expect(after.visibleIntimateDays(revoked),isEmpty);
+    expect(after.visibleEvents(revoked).length,1);
+    swapped=true;
+    final newScope=SharedConnection.decode(calendarState());
+    expect(projection.visibleEvents(newScope),isEmpty);
+    expect(await SharedCalendarProjection.load(link,initial,stillUnlocked:()=>!locked),isNull);
+    locked=true;
+    expect(await SharedCalendarProjection.load(link,initial,stillUnlocked:()=>!locked),isNull);
+    expect(data.encode(),original);
+  });
+
   test('absent name reservation becoming published before confirmation refuses local removal', () async {
     final data=CoupleData()..profile=const LocalProfile(name:'Pessoa',orientation:'privado');
     final displayed=LocalShareSelection.name(data);

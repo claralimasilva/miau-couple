@@ -590,3 +590,34 @@ conflito de mesmo revision, falso autêntico posterior, novo prompt elegível,
 restauração exata bloqueada, exclusão na direção inversa, revogação/regrant
 e controle de edição desconhecida rejeitado. Android/Dart não executados,
 gate OFF, nenhuma CI ou publicação.
+
+
+## Etapa candidata: projeção compartilhada no calendário real
+
+A tela Calendário continua com suas métricas e histórico locais. A projeção
+tipada do par lê somente CALENDAR e INTIMACY com consentimento bilateral,
+IDs e escopo nativos exatos. Guarda as duas categorias separadas, valida
+cada projeção paginada e o estado do vínculo/revisões novamente após ler as
+duas; falha de uma categoria não substitui os dados da outra. Nenhuma
+resposta nativa altera CoupleData. Escopo alterado, revoke, bloqueio ou
+saída da tela descartam o estado visível; não há registro local duplicado.
+
+Calendário marca seu próprio registro com coração preenchido, o do par
+com coração contornado e eventos do par com ícone de evento, com semântica
+explícita e escala adaptável. Dia selecionado distingue o registro de cada
+pessoa; eventos compartilhados aparecem com autor explícito, somente
+leitura. As gavetas de todos os registros continuam para consultar datas
+anteriores; eventos futuros aparecem na lista existente. O limite de
+datas para registrar intimidade não muda. Leitura usa o poll local
+existente e atualiza projeção completa no máximo a cada 3 s sem criar
+tráfego remoto adicional; mudanças de autorização/contagem a invalidam
+imediatamente após a próxima observação. A biblioteca inclui aviso de que
+edição retirada não recupera revelação e deve receber nova identidade.
+
+Fixture Dart sintética cobre evento/registro separados, dados locais
+intactos, falha independente, revogação, troca de vínculo e lock. Flutter
+e Dart SDK continuam ausentes neste ambiente; fixture/320dp não executados.
+Java nativo byte-exact do candidato anterior (934 verificações PASS);
+não houve rodada extra de Java/CI. Gate OFF; diário entre fusos/modos/pools
+divergentes continua bloqueando atribuição incompatível em vez de inventar
+ou rerrolar, ainda precisa desenho/QA dos dois aparelhos.
