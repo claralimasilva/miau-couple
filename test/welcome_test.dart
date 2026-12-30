@@ -56,11 +56,7 @@ class WelcomeLan implements LanLink {
         );
       case 'connect':
         expect(argument, invitation);
-        value = state(
-          phase: 'confirm',
-          confirmation: token,
-          display: code,
-        );
+        value = state(phase: 'confirm', confirmation: token, display: code);
       case 'confirm':
         expect(value.phase, 'confirm');
         expect(argument, '$token:$code');
@@ -100,8 +96,7 @@ Future<void> openApp(
   expect(vault.open, isTrue);
 }
 
-Finder profileField(String name) =>
-    find.byKey(ValueKey('local-profile:$name'));
+Finder profileField(String name) => find.byKey(ValueKey('local-profile:$name'));
 
 Future<void> fillProfile(
   WidgetTester tester,
@@ -133,7 +128,10 @@ void main() {
       await fillProfile(tester, 'gender', 'autodescrição de fixture');
       await tap(tester, find.byTooltip('Escolher Gênero (opcional)'));
       await tap(tester, find.text('Prefiro não informar'));
-      expect(tester.widget<TextField>(profileField('gender')).controller!.text, isEmpty);
+      expect(
+        tester.widget<TextField>(profileField('gender')).controller!.text,
+        isEmpty,
+      );
       await fillProfile(tester, 'orientation', 'autodescrição livre');
       final lastCommitted = vault.raw;
       vault.failSave = true;
@@ -186,112 +184,116 @@ void main() {
     },
   );
 
-  testWidgets('resumed relationship keeps two dates and editable local profile', (
-    tester,
-  ) async {
-    screen(tester, const Size(360, 800));
-    final initial = CoupleData.fresh()
-      ..welcomeStep = WelcomeStep.relationship
-      ..mode = RelationshipMode.marriage
-      ..start = '2026-12-25'
-      ..wedding = '2026-12-28'
-      ..profile = const LocalProfile(name: 'Fixture');
-    final vault = TestVault()..raw = initial.encode();
-    final link = WelcomeLan();
-    await openApp(tester, vault, link);
-    expect(find.text('Juntos desde 25/12/2026'), findsOneWidget);
-    expect(find.text('Casamento desde 28/12/2026'), findsOneWidget);
-    await tap(tester, find.text('Namoro'));
-    expect(find.text('Casamento desde 28/12/2026'), findsNothing);
-    await tap(tester, find.text('Continuar'));
-    await tap(tester, find.text('Conectar depois'));
-    final saved = CoupleData.decode(vault.raw!);
-    expect(saved.mode, RelationshipMode.dating);
-    expect(saved.start, initial.start);
-    expect(saved.wedding, initial.wedding);
-    expect(saved.profile.name, 'Fixture');
-    expect(link.calls, isEmpty);
+  testWidgets(
+    'resumed relationship keeps two dates and editable local profile',
+    (tester) async {
+      screen(tester, const Size(360, 800));
+      final initial = CoupleData.fresh()
+        ..welcomeStep = WelcomeStep.relationship
+        ..mode = RelationshipMode.marriage
+        ..start = '2026-12-25'
+        ..wedding = '2026-12-28'
+        ..profile = const LocalProfile(name: 'Fixture');
+      final vault = TestVault()..raw = initial.encode();
+      final link = WelcomeLan();
+      await openApp(tester, vault, link);
+      expect(find.text('Juntos desde 25/12/2026'), findsOneWidget);
+      expect(find.text('Casamento desde 28/12/2026'), findsOneWidget);
+      await tap(tester, find.text('Namoro'));
+      expect(find.text('Casamento desde 28/12/2026'), findsNothing);
+      await tap(tester, find.text('Continuar'));
+      await tap(tester, find.text('Conectar depois'));
+      final saved = CoupleData.decode(vault.raw!);
+      expect(saved.mode, RelationshipMode.dating);
+      expect(saved.start, initial.start);
+      expect(saved.wedding, initial.wedding);
+      expect(saved.profile.name, 'Fixture');
+      expect(link.calls, isEmpty);
 
-    await tap(tester, find.bySemanticsLabel('Nós'));
-    final edit = find.text('Editar meu perfil');
-    await tester.scrollUntilVisible(edit, 250);
-    await tap(tester, edit);
-    await fillProfile(tester, 'gender', 'identidade livre');
-    await tap(tester, find.text('Salvar meu perfil'));
-    expect(CoupleData.decode(vault.raw!).profile.gender, 'identidade livre');
-    expect(link.calls, isEmpty);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      await tap(tester, find.bySemanticsLabel('Nós'));
+      final edit = find.text('Editar meu perfil');
+      await tester.scrollUntilVisible(edit, 250);
+      await tap(tester, edit);
+      await fillProfile(tester, 'gender', 'identidade livre');
+      await tap(tester, find.text('Salvar meu perfil'));
+      expect(CoupleData.decode(vault.raw!).profile.gender, 'identidade livre');
+      expect(link.calls, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
-  testWidgets('welcome invites, cancels, camera fallback and mutual confirmation', (
-    tester,
-  ) async {
-    screen(tester, const Size(320, 711), textScale: 2);
-    final initial = CoupleData.fresh()
-      ..welcomeStep = WelcomeStep.connect
-      ..profile = const LocalProfile(
-        name: 'Somente local',
-        gender: 'Campo privado',
-        orientation: 'Outra descrição privada',
+  testWidgets(
+    'welcome invites, cancels, camera fallback and mutual confirmation',
+    (tester) async {
+      screen(tester, const Size(320, 711), textScale: 2);
+      final initial = CoupleData.fresh()
+        ..welcomeStep = WelcomeStep.connect
+        ..profile = const LocalProfile(
+          name: 'Somente local',
+          gender: 'Campo privado',
+          orientation: 'Outra descrição privada',
+        );
+      final vault = TestVault()..raw = initial.encode();
+      final link = WelcomeLan();
+      await openApp(tester, vault, link);
+      await tap(tester, find.text('Gerar QR neste celular'));
+      expect(link.calls, [('invite', null)]);
+      expect(
+        find.bySemanticsLabel('QR de conexão válido por dois minutos'),
+        findsOneWidget,
       );
-    final vault = TestVault()..raw = initial.encode();
-    final link = WelcomeLan();
-    await openApp(tester, vault, link);
-    await tap(tester, find.text('Gerar QR neste celular'));
-    expect(link.calls, [('invite', null)]);
-    expect(
-      find.bySemanticsLabel('QR de conexão válido por dois minutos'),
-      findsOneWidget,
-    );
-    expect(find.text('Mostre este QR'), findsOneWidget);
-    await tap(tester, find.text('Cancelar convite'));
-    expect(link.calls.last, ('cancel', null));
-    expect(find.text('Vamos conectar vocês?'), findsOneWidget);
-    expect(find.bySemanticsLabel('Início'), findsNothing);
-    expect(CoupleData.decode(vault.raw!).welcomeStep, WelcomeStep.connect);
-    expect(link.value.paired, isFalse);
+      expect(find.text('Mostre este QR'), findsOneWidget);
+      await tap(tester, find.text('Cancelar convite'));
+      expect(link.calls.last, ('cancel', null));
+      expect(find.text('Vamos conectar vocês?'), findsOneWidget);
+      expect(find.bySemanticsLabel('Início'), findsNothing);
+      expect(CoupleData.decode(vault.raw!).welcomeStep, WelcomeStep.connect);
+      expect(link.value.paired, isFalse);
 
-    await tap(tester, find.text('Escanear QR do outro celular'));
-    expect(link.cameraRequests, 1);
-    expect(
-      find.text('A câmera não está disponível. Você pode colar o código de conexão.'),
-      findsOneWidget,
-    );
-    final codeField = find.widgetWithText(
-      TextField,
-      'Ou cole o código de conexão',
-    );
-    await tester.ensureVisible(codeField);
-    await tester.enterText(codeField, invitation);
-    await tap(tester, find.text('Conectar pelo código'));
-    expect(link.calls.last, ('connect', invitation));
-    expect(find.text(code), findsOneWidget);
-    expect(link.value.paired, isFalse);
-    await tap(tester, find.text('Os códigos são iguais'));
-    expect(link.calls.last, ('confirm', '$token:$code'));
-    expect(link.value.paired, isTrue);
-    await tap(tester, find.byTooltip('Voltar da conexão'));
-    expect(find.text('Vínculo confirmado. Conexão ativa.'), findsOneWidget);
-    expect(find.bySemanticsLabel('Início'), findsNothing);
-    await tap(tester, find.text('Entrar no Miau Couple'));
-    expect(CoupleData.decode(vault.raw!).welcomeStep, WelcomeStep.complete);
-    expect(find.bySemanticsLabel('Início'), findsOneWidget);
-    expect(
-      link.calls.map((call) => call.$1),
-      everyElement(isIn(['invite', 'cancel', 'connect', 'confirm'])),
-    );
-    expect(
-      link.calls.where((call) => call.$2?.contains('privad') == true),
-      isEmpty,
-    );
-    expect(
-      link.calls.where((call) => call.$2?.contains('Somente local') == true),
-      isEmpty,
-    );
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      await tap(tester, find.text('Escanear QR do outro celular'));
+      expect(link.cameraRequests, 1);
+      expect(
+        find.text(
+          'A câmera não está disponível. Você pode colar o código de conexão.',
+        ),
+        findsOneWidget,
+      );
+      final codeField = find.widgetWithText(
+        TextField,
+        'Ou cole o código de conexão',
+      );
+      await tester.ensureVisible(codeField);
+      await tester.enterText(codeField, invitation);
+      await tap(tester, find.text('Conectar pelo código'));
+      expect(link.calls.last, ('connect', invitation));
+      expect(find.text(code), findsOneWidget);
+      expect(link.value.paired, isFalse);
+      await tap(tester, find.text('Os códigos são iguais'));
+      expect(link.calls.last, ('confirm', '$token:$code'));
+      expect(link.value.paired, isTrue);
+      await tap(tester, find.byTooltip('Voltar da conexão'));
+      expect(find.text('Vínculo confirmado. Conexão ativa.'), findsOneWidget);
+      expect(find.bySemanticsLabel('Início'), findsNothing);
+      await tap(tester, find.text('Entrar no Miau Couple'));
+      expect(CoupleData.decode(vault.raw!).welcomeStep, WelcomeStep.complete);
+      expect(find.bySemanticsLabel('Início'), findsOneWidget);
+      expect(
+        link.calls.map((call) => call.$1),
+        everyElement(isIn(['invite', 'cancel', 'connect', 'confirm'])),
+      );
+      expect(
+        link.calls.where((call) => call.$2?.contains('privad') == true),
+        isEmpty,
+      );
+      expect(
+        link.calls.where((call) => call.$2?.contains('Somente local') == true),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('scanner back and scan return stay inside first-run flow', (
     tester,
@@ -307,7 +309,10 @@ void main() {
       (call) async => call.method == 'create' ? 1 : null,
     );
     addTearDown(
-      () => messenger.setMockMethodCallHandler(SystemChannels.platform_views, null),
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
     );
     await openApp(tester, vault, link);
     await tap(tester, find.text('Escanear QR do outro celular'));

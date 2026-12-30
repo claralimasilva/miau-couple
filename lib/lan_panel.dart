@@ -215,9 +215,9 @@ class _LanPairPanelState extends State<LanPairPanel> {
                       _ => 'Conectar meu par',
                     },
                     textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontSize: 30,
-                    ),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.titleLarge?.copyWith(fontSize: 30),
                   ),
                   const SizedBox(height: 12),
                   if (state.phase == 'offering')
@@ -394,7 +394,8 @@ class _LanPairPanelState extends State<LanPairPanel> {
                           : widget.onboarding && state.phase == 'offering'
                           ? 'Cancelar convite'
                           : widget.onboarding &&
-                                (state.phase == 'confirm' || state.phase == 'waiting')
+                                (state.phase == 'confirm' ||
+                                    state.phase == 'waiting')
                           ? 'Não são iguais · Cancelar'
                           : 'Cancelar conexão',
                     ),

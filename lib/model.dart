@@ -47,10 +47,10 @@ class LocalProfile {
   final String orientation;
 
   static bool validField(String value) =>
-      value.length <= maxCodeUnits && !value.contains(RegExp(r'[\x00-\x1f\x7f]'));
+      value.length <= maxCodeUnits &&
+      !value.contains(RegExp(r'[\x00-\x1f\x7f]'));
 
-  bool get isValid =>
-      [name, pronouns, gender, orientation].every(validField);
+  bool get isValid => [name, pronouns, gender, orientation].every(validField);
 
   bool get isEmpty =>
       name.isEmpty && pronouns.isEmpty && gender.isEmpty && orientation.isEmpty;

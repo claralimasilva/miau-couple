@@ -565,7 +565,11 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
       Icons.favorite,
       'Duas datas para celebrar',
     ),
-    modeCard(RelationshipMode.together, Icons.people_outline, 'Sem definir um rótulo'),
+    modeCard(
+      RelationshipMode.together,
+      Icons.people_outline,
+      'Sem definir um rótulo',
+    ),
     const SizedBox(height: 12),
     const Text('Juntos desde', style: TextStyle(fontWeight: FontWeight.w700)),
     const SizedBox(height: 6),
@@ -590,7 +594,9 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
         const Text('Defina primeiro desde quando estão juntos.'),
     ],
     const SizedBox(height: 12),
-    const Text('As datas são opcionais. Você pode alterar essas informações depois.'),
+    const Text(
+      'As datas são opcionais. Você pode alterar essas informações depois.',
+    ),
   ];
 
   List<Widget> connect() => [
@@ -629,7 +635,10 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
               onPressed: blocked
                   ? null
                   : () => widget.openLan(LanPanelLaunch.invite),
-              child: const Text('Gerar QR neste celular', textAlign: TextAlign.center),
+              child: const Text(
+                'Gerar QR neste celular',
+                textAlign: TextAlign.center,
+              ),
             ),
             const SizedBox(height: 10),
             OutlinedButton(
@@ -685,14 +694,19 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
             child: Container(
               height: 5,
               decoration: BoxDecoration(
-                color: index <= step.index ? colors.primary : colors.outlineVariant,
+                color: index <= step.index
+                    ? colors.primary
+                    : colors.outlineVariant,
                 borderRadius: BorderRadius.circular(3),
               ),
             ),
           ),
         ],
         const SizedBox(width: 10),
-        Text('${step.index} de 3', style: Theme.of(context).textTheme.bodySmall),
+        Text(
+          '${step.index} de 3',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
       ],
     );
   }

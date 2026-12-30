@@ -234,7 +234,9 @@ class _CoupleShellState extends State<CoupleShell> {
         if (canceled && data.welcomeStep == WelcomeStep.connect) {
           await widget.save((d) => d.welcomeStep = WelcomeStep.complete);
         } else if (!canceled) {
-          widget.notify('Não foi possível encerrar o convite. Tente novamente.');
+          widget.notify(
+            'Não foi possível encerrar o convite. Tente novamente.',
+          );
         }
       }
     } finally {
