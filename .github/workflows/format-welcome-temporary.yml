@@ -1,0 +1,54 @@
+name: Isolated Welcome formatter only
+
+on:
+  push:
+    branches:
+      - qa/format-welcome-20261230
+
+permissions:
+  contents: read
+
+jobs:
+  format-only:
+    if: github.repository == 'claralimasilva/miau-couple' && github.ref == 'refs/heads/qa/format-welcome-20261230'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+      - name: Restore formatter language-version metadata
+        run: flutter pub get
+      - name: Format the six reported files and verify all Dart source
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(lib/couple_shell.dart lib/lan_panel.dart lib/main.dart lib/model.dart lib/welcome.dart test/welcome_test.dart)
+          dart --version
+          dart format "${files[@]}"
+          dart format --output=none --set-exit-if-changed lib test
+          git diff --check
+          expected="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)"
+          actual="$(git diff --name-only | LC_ALL=C sort)"
+          [[ "$expected" == "$actual" ]]
+          patch="$RUNNER_TEMP/couple-format.patch"
+          git diff --binary -- "${files[@]}" > "$patch"
+          [[ "$(wc -c < "$patch")" -le 131072 ]]
+          sha256sum "$patch" | awk '{print $1}' | tee "$RUNNER_TEMP/couple-format.sha256"
+          # A bounded redundant copy of the public-code patch if artifact
+          # retrieval is unavailable. No environment or credentials printed.
+          echo FORMAT_PATCH_BASE64_BEGIN
+          base64 "$patch"
+          echo FORMAT_PATCH_BASE64_END
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: couple-welcome-format-only
+          path: |
+            ${{ runner.temp }}/couple-format.patch
+            ${{ runner.temp }}/couple-format.sha256
+          if-no-files-found: error
+          retention-days: 1
