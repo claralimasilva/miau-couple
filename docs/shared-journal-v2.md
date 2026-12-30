@@ -766,3 +766,5 @@ atômica, seed idempotente após restart, alteração posterior automática
 com o mesmo ID, mismatch do snapshot, outra categoria/campo privado,
 revoke e CAS. Canal tipado e fixture Dart adicional verificam payloads
 exatos. Sem Android/Flutter SDK, execução real e 320dp ainda pendentes.
+
+QA desta etapa: 18/18 blobs Java do candidato comparados byte a byte com Git antes da única rodada local. **1.041 verificações sintéticas Java PASS** (340 + 143 + 134 + 125 + 85 + 111 + 71 + 17 + 15), 28 novas verificações de seed/canal/prova atual. Android real/Flutter não executados, gate OFF, nenhuma CI/APK.
