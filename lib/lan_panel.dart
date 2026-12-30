@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 
+import 'brand.dart';
 import 'lan_link.dart';
 
 typedef LanAction = Future<bool> Function(String method, [String? value]);
@@ -232,7 +233,7 @@ class _LanPairPanelState extends State<LanPairPanel> {
                     )
                   else
                     const Text(
-                      'Abram e desbloqueiem o Miau Couple na mesma rede Wi-Fi.',
+                      'Abram e desbloqueiem o $appName na mesma rede Wi-Fi.',
                     ),
                 ] else ...[
                   Row(
@@ -252,7 +253,7 @@ class _LanPairPanelState extends State<LanPairPanel> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'Abram e desbloqueiem o Miau Couple na mesma rede Wi-Fi. Nesta fase, somente o humor que você escolher enviar será compartilhado. Perguntas, memórias e intimidade ficam no seu aparelho.',
+                    'Abram e desbloqueiem o $appName na mesma rede Wi-Fi. Nesta fase, somente o humor que você escolher enviar será compartilhado. Perguntas, memórias e intimidade ficam no seu aparelho.',
                   ),
                 ],
                 if (state.message.isNotEmpty) ...[
@@ -495,7 +496,7 @@ class _ScanLanQrState extends State<ScanLanQr> {
         } else {
           setState(
             () => error =
-                'Este QR não é um convite do Miau Couple. Volte e tente novamente.',
+                'Este QR não é um convite do $appName. Volte e tente novamente.',
           );
         }
       }
@@ -526,7 +527,7 @@ class _ScanLanQrState extends State<ScanLanQr> {
           const Padding(
             padding: EdgeInsets.all(16),
             child: Text(
-              'Aponte a câmera para o QR exibido no Miau Couple do outro aparelho. A leitura fica neste dispositivo.',
+              'Aponte a câmera para o QR exibido no $appName do outro aparelho. A leitura fica neste dispositivo.',
             ),
           ),
           if (error != null)

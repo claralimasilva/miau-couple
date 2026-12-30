@@ -351,7 +351,7 @@ public class MainActivity extends FlutterActivity {
         }
         VaultStorage.UnlockOperation operation = vault.prepareUnlock();
         BiometricPrompt prompt = new BiometricPrompt.Builder(this)
-            .setTitle("Desbloquear Miau Couple")
+            .setTitle(BuildConfig.MIAU_COUPLE_OFFICIAL ? "Desbloquear Miau Duo" : "Desbloquear Miau Couple")
             .setAllowedAuthenticators(AUTHENTICATORS)
             .setConfirmationRequired(true)
             .build();
@@ -412,7 +412,7 @@ public class MainActivity extends FlutterActivity {
         Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/zip")
-            .putExtra(Intent.EXTRA_TITLE, "Miau-Couple-backup.zip");
+            .putExtra(Intent.EXTRA_TITLE, BuildConfig.MIAU_COUPLE_OFFICIAL ? "Miau-Duo-backup.zip" : "Miau-Couple-backup.zip");
         try {
             startActivityForResult(picker, CREATE_BACKUP);
         } catch (RuntimeException failure) {

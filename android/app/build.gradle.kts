@@ -60,10 +60,11 @@ android {
             else -> "br.com.miauapps.miau_couple.teste"
         }
         manifestPlaceholders["appLabel"] = when {
-            officialRelease -> "Miau Couple"
+            officialRelease -> "Miau Duo"
             sharedTest -> "Miau Couple (Teste compartilhado)"
             else -> "Miau Couple (Teste)"
         }
+        buildConfigField("boolean", "MIAU_COUPLE_OFFICIAL", officialRelease.toString())
         buildConfigField("boolean", "MIAU_COUPLE_SHARED_TEST", sharedTest.toString())
         minSdk = 30
         targetSdk = 36

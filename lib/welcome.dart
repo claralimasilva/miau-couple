@@ -1,6 +1,7 @@
 // Keep Material UI on the pinned Flutter SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'brand.dart';
 import 'page_help.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 
@@ -705,7 +706,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
         builder: (context, status, _) => status.paired
             ? FilledButton(
                 onPressed: blocked ? null : () => advance(WelcomeStep.complete),
-                child: const Text('Entrar no Miau Couple'),
+                child: const Text('Entrar no $appName'),
               )
             : TextButton(
                 onPressed: blocked ? null : () => advance(WelcomeStep.complete),
@@ -774,7 +775,7 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
           title: step == WelcomeStep.intro
               ? const FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text('miau couple'),
+                  child: Text(welcomeBrand),
                 )
               : progress(),
           actions: [

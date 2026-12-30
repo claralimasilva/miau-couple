@@ -283,7 +283,11 @@ void main() {
       await tap(tester, find.byTooltip('Voltar da conexão'));
       expect(find.text('Vínculo confirmado. Conexão ativa.'), findsOneWidget);
       expect(find.bySemanticsLabel('Início'), findsNothing);
-      await tap(tester, find.text('Entrar no Miau Couple'));
+      const official = bool.fromEnvironment('MIAU_COUPLE_OFFICIAL');
+      await tap(
+        tester,
+        find.text(official ? 'Entrar no Miau Duo' : 'Entrar no Miau Couple'),
+      );
       expect(CoupleData.decode(vault.raw!).welcomeStep, WelcomeStep.complete);
       expect(find.bySemanticsLabel('Início'), findsOneWidget);
       expect(

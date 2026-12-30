@@ -5,6 +5,7 @@ import 'dart:math' as math;
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'brand.dart';
 import 'page_help.dart';
 import 'package:flutter/services.dart';
 
@@ -953,7 +954,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 text: 'Miau ',
                 children: [
                   TextSpan(
-                    text: 'Couple',
+                    text: productName,
                     style: TextStyle(color: colors.primary),
                   ),
                 ],

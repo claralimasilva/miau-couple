@@ -187,7 +187,7 @@ public final class BackgroundService extends JobService {
             nm.notify(902,new Notification.Builder(context,ALERT)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setVisibility(Notification.VISIBILITY_SECRET).setContentIntent(tap)
-                .setContentTitle("Miau Couple").setContentText("Seu par compartilhou uma novidade.")
+                .setContentTitle(BuildConfig.MIAU_COUPLE_OFFICIAL ? "Miau Duo" : "Miau Couple").setContentText("Seu par compartilhou uma novidade.")
                 .setAutoCancel(true).build());
         }catch(RuntimeException ignored){/* Notification denial never reverses delivery. */}
         return result;

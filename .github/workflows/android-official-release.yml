@@ -97,7 +97,7 @@ jobs:
           flutter pub get
           dart format --output=none --set-exit-if-changed lib test
           flutter analyze --no-pub
-          flutter test --no-pub
+          flutter test --no-pub --dart-define=MIAU_COUPLE_OFFICIAL=true
       - name: Verify synthetic native contracts
         shell: bash
         run: |
@@ -142,7 +142,7 @@ jobs:
           GRADLE_OPTS: "-Dorg.gradle.daemon=false"
         run: |
           set -euo pipefail
-          flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --no-pub
+          flutter build apk --release --dart-define=MIAU_COUPLE_OFFICIAL=true --target-platform android-arm,android-arm64,android-x64 --no-pub
       - name: Align and verify unsigned official identity and privacy
         id: unsigned
         shell: bash
@@ -161,7 +161,7 @@ jobs:
           "$tools/zipalign" -c -P 16 4 unsigned/app.apk
           "$tools/aapt2" dump badging unsigned/app.apk > "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
           grep -Fq "package: name='br.com.miauapps.miau_couple' versionCode='$COUPLE_VERSION_CODE' versionName='$COUPLE_VERSION'" "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
-          grep -Fxq "application-label:'Miau Couple'" "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
+          grep -Fxq "application-label:'Miau Duo'" "$RUNNER_TEMP/couple-unsigned-evidence/apk-info.txt"
           python3 scripts/verify-android-privacy.py \
             --aapt2 "$tools/aapt2" --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" \
             --apk unsigned/app.apk --package br.com.miauapps.miau_couple \
@@ -282,7 +282,7 @@ jobs:
           [[ "$digest" == "$EXPECTED_CERT_SHA256" ]]
           [[ "$(sha256sum unsigned/app.apk | cut -d ' ' -f 1)" == "$EXPECTED_UNSIGNED_SHA" ]]
           mkdir -p official
-          apk="official/Miau-Couple-$COUPLE_VERSION.apk"
+          apk="official/Miau-Duo-$COUPLE_VERSION.apk"
           "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 \
             --ks-key-alias "$ANDROID_KEYSTORE_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
             --key-pass env:ANDROID_KEY_PASSWORD --v4-signing-enabled false \
@@ -293,7 +293,7 @@ jobs:
           digest="$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' "$RUNNER_TEMP/couple-signature.txt")"
           [[ "$digest" == "$EXPECTED_CERT_SHA256" ]]
           "$tools/zipalign" -c -P 16 4 "$apk"
-          (cd official && sha256sum "Miau-Couple-$COUPLE_VERSION.apk" > SHA256SUMS)
+          (cd official && sha256sum "Miau-Duo-$COUPLE_VERSION.apk" > SHA256SUMS)
           printf 'sha256=%s\n' "$(sha256sum "$apk" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Confirm signing changed no application payload
         shell: bash
@@ -329,7 +329,7 @@ jobs:
                   return result
 
           version = os.environ["COUPLE_VERSION"]
-          signed = pathlib.Path("official") / ("Miau-Couple-" + version + ".apk")
+          signed = pathlib.Path("official") / ("Miau-Duo-" + version + ".apk")
           if payload("unsigned/app.apk") != payload(signed):
               raise SystemExit("Signing changed APK payload")
           PY
@@ -387,7 +387,7 @@ jobs:
           [[ "$COUPLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$COUPLE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           [[ "$COUPLE_TAG" == "miau-couple-v$COUPLE_VERSION" && "$EXPECTED_SIGNED_SHA" =~ ^[0-9a-f]{64}$ ]]
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          name="Miau-Couple-$COUPLE_VERSION.apk"
+          name="Miau-Duo-$COUPLE_VERSION.apk"
           apk="official/$name"
           [[ "$(find official -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" == "$name"$'\nSHA256SUMS' ]]
           test -f "$apk"
@@ -400,7 +400,7 @@ jobs:
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/couple-apk-info.txt"
           grep -Fq "package: name='br.com.miauapps.miau_couple' versionCode='$COUPLE_VERSION_CODE' versionName='$COUPLE_VERSION'" "$RUNNER_TEMP/couple-apk-info.txt"
-          grep -Fxq "application-label:'Miau Couple'" "$RUNNER_TEMP/couple-apk-info.txt"
+          grep -Fxq "application-label:'Miau Duo'" "$RUNNER_TEMP/couple-apk-info.txt"
           if grep -Fq 'application-debuggable' "$RUNNER_TEMP/couple-apk-info.txt"; then exit 1; fi
       - name: Publish only after verifying draft asset digests
         shell: bash
@@ -436,13 +436,13 @@ jobs:
           }
           verify_main_and_tag
           mkdir -p evidence
-          apk="official/Miau-Couple-$COUPLE_VERSION.apk"
+          apk="official/Miau-Duo-$COUPLE_VERSION.apk"
           notes="$RUNNER_TEMP/couple-release-notes.md"
-          printf '%s\n' 'APK Android oficial do Miau Couple, assinado com a chave permanente.' \
+          printf '%s\n' 'APK Android oficial do Miau Duo, assinado com a chave permanente.' \
             'Instalação separada da versão de teste; nenhum dado do cofre é migrado automaticamente.' \
             'Pareamento em beta, conforme a versão aprovada.' > "$notes"
           gh release create "$COUPLE_TAG" "$apk" official/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Miau Couple $COUPLE_VERSION" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Miau Duo $COUPLE_VERSION" \
             --notes-file "$notes" --draft --verify-tag
           # Listing releases with the authenticated workflow token also
           # exposes drafts; require exactly one matching tag.

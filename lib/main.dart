@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'brand.dart';
 import 'model.dart';
 import 'lan_link.dart';
 import 'couple_shell.dart';
@@ -308,7 +309,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       key: ValueKey(generation),
       scaffoldMessengerKey: messenger,
       debugShowCheckedModeBanner: false,
-      title: 'Miau Couple',
+      title: appName,
       theme: miauTheme(Brightness.light),
       darkTheme: miauTheme(Brightness.dark),
       themeMode: dark ? ThemeMode.dark : ThemeMode.light,
@@ -329,7 +330,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
                         const Cats('rosa-lilas', width: 180),
                         const SizedBox(height: 20),
                         const Text(
-                          'Miau Couple',
+                          appName,
                           style: TextStyle(
                             fontFamily: 'Quicksand',
                             fontSize: 30,
