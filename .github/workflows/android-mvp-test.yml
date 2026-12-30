@@ -126,9 +126,13 @@ jobs:
           grep -F 'CN=Android Debug' entregas/assinatura-teste.txt
           grep -E '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' entregas/assinatura-teste.txt
           "$tools/aapt2" dump badging "$apk" > entregas/apk-info.txt
+          cat entregas/apk-info.txt
           grep -F "package: name='br.com.miauapps.miau_couple.teste.shared'" entregas/apk-info.txt
-          grep -F "sdkVersion:'30'" entregas/apk-info.txt
-          grep -F "targetSdkVersion:'36'" entregas/apk-info.txt
+          # Inspect exact SDK attributes in the actual packaged manifest.
+          # Badging's human-readable SDK line spelling is not a contract.
+          "$analyzer" manifest print "$apk" > entregas/sdk-manifest.xml
+          python3 scripts/verify-shared-test-sdk.py --self-test
+          python3 scripts/verify-shared-test-sdk.py --manifest entregas/sdk-manifest.xml | tee entregas/sdk-info.txt
           grep -F "application-label:'Miau Couple (Teste compartilhado)'" entregas/apk-info.txt
           if grep -Fq 'application-debuggable' entregas/apk-info.txt; then exit 1; fi
           "$tools/aapt2" dump permissions "$apk" > entregas/permissoes.txt
