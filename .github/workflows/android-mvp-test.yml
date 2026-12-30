@@ -48,7 +48,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          # The GitHub Ubuntu runner preinstalls Android SDK command-line tools
+          # under this SDK root, but does not necessarily put them on PATH.
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdk=/usr/local/lib/android/sdk
+          fi
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            echo "::error::Android SDK command-line tools not found at $sdkmanager"
+            exit 1
+          fi
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          if [[ ! -s "$sdk/platforms/android-36/android.jar" ||
+                ! -x "$sdk/build-tools/36.0.0/aapt2" ||
+                ! -x "$sdk/build-tools/36.0.0/apksigner" ]]; then
+            "$sdkmanager" --sdk_root="$sdk" --install "platforms;android-36" "build-tools;36.0.0"
+          fi
+          test -s "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/36.0.0/aapt2"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          test -x "$sdk/cmdline-tools/latest/bin/apkanalyzer"
+          printf '%s\n' "ANDROID_HOME=$sdk" "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
       - name: Build isolated ARM64 test APK
         run: flutter build apk --release --target-platform android-arm64 --no-pub
       - name: Verify package, permissions and test signature
