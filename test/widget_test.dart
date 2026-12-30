@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -16,6 +18,9 @@ class TestVault implements Vault {
   int unlockAttempts = 0;
   bool cancelUnlock = false;
   int exportCount = 0;
+  int lockAttempts = 0;
+  Completer<String?>? unlockGate;
+  Completer<void>? lockGate;
 
   @override
   Future<String?> unlock() async {
@@ -23,12 +28,21 @@ class TestVault implements Vault {
     if (cancelUnlock) {
       throw PlatformException(code: 'CANCELLED', message: 'Desbloqueio cancelado.');
     }
+    final gate = unlockGate;
+    unlockGate = null;
+    final result = gate == null ? raw : await gate.future;
     open = true;
-    return raw;
+    return result;
   }
 
   @override
-  Future<void> lock() async => open = false;
+  Future<void> lock() async {
+    lockAttempts++;
+    final gate = lockGate;
+    lockGate = null;
+    if (gate != null) await gate.future;
+    open = false;
+  }
 
   @override
   Future<void> save(String json) async {
@@ -261,6 +275,139 @@ void main() {
     expect(restored.start, '2026-12-25');
     expect(restored.wedding, '2026-12-28');
     expect(find.text('Casados desde 28/12/2026'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('stale successful unlock after hiding is closed, not rendered', (
+    tester,
+  ) async {
+    final pending = Completer<String?>();
+    final vault = TestVault()..unlockGate = pending;
+    final saved = (CoupleData()..start = '2026-12-25').encode();
+    vault.raw = saved;
+    await tester.pumpWidget(MiauCouple(vault: vault, clock: () => date));
+    await tester.pump();
+    expect(vault.unlockAttempts, 1);
+    expect(find.text('Desbloqueando…'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(vault.unlockAttempts, 1);
+    pending.complete(saved);
+    await tester.pumpAndSettle();
+    expect(vault.open, isFalse);
+    expect(vault.lockAttempts, 1);
+    expect(vault.unlockAttempts, 1);
+    expect(find.text('4'), findsNothing);
+    expect(find.text('Desbloquear'), findsOneWidget);
+
+    await tap(tester, find.text('Desbloquear'));
+    expect(vault.unlockAttempts, 2);
+    expect(vault.open, isTrue);
+    expect(find.text('4'), findsOneWidget);
+  });
+
+  testWidgets('resumed screen waits for delayed background lock before prompt', (
+    tester,
+  ) async {
+    final vault = TestVault()
+      ..raw = (CoupleData()..start = '2026-12-25').encode();
+    await enter(tester, vault);
+    final pendingLock = Completer<void>();
+    vault.lockGate = pendingLock;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(vault.lockAttempts, 1);
+    expect(vault.unlockAttempts, 1);
+    expect(find.text('4'), findsNothing);
+    final pendingUnlock = Completer<String?>();
+    vault.unlockGate = pendingUnlock;
+    pendingLock.complete();
+    await tester.pumpAndSettle();
+    expect(vault.open, isFalse);
+    expect(vault.unlockAttempts, 2);
+    expect(find.text('4'), findsNothing);
+    expect(find.text('Desbloqueando…'), findsOneWidget);
+    pendingUnlock.complete(vault.raw);
+    await tester.pumpAndSettle();
+    expect(vault.open, isTrue);
+    expect(vault.unlockAttempts, 2);
+    expect(find.text('4'), findsOneWidget);
+  });
+
+  testWidgets('daily skip survives closing, remains local and reversible', (
+    tester,
+  ) async {
+    screen(tester, const Size(360, 800));
+    final vault = TestVault();
+    await enter(tester, vault);
+    await tap(tester, find.bySemanticsLabel('Perguntas'));
+    final skip = find.text('Pular pergunta');
+    await tester.scrollUntilVisible(skip, 200);
+    await tap(tester, skip);
+    final saved = CoupleData.decode(vault.raw!);
+    expect(saved.skippedDailyKey, '${dayKey(date)}:${saved.daily(date).id}');
+    expect(saved.answers, isEmpty);
+    expect(find.text('Pergunta pausada por hoje.'), findsOneWidget);
+    await tap(tester, find.byTooltip('Bloquear cantinho'));
+    expect(vault.open, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await enter(tester, vault);
+    await tap(tester, find.bySemanticsLabel('Perguntas'));
+    expect(find.text('Pergunta pausada por hoje.'), findsOneWidget);
+    await tap(tester, find.text('Escrever resposta'));
+    await tester.enterText(find.byType(TextField).last, 'Resposta depois da pausa.');
+    await tap(tester, find.text('Salvar resposta'));
+    final updated = CoupleData.decode(vault.raw!);
+    expect(updated.answers.single.text, 'Resposta depois da pausa.');
+    expect(find.text('Respondida hoje.'), findsOneWidget);
+  });
+
+  testWidgets('category survives adding, editing and checking a real list item', (
+    tester,
+  ) async {
+    screen(tester, const Size(360, 800));
+    final vault = TestVault();
+    await enter(tester, vault);
+    final plans = find.text('Planos e listas');
+    await tester.scrollUntilVisible(plans, 240);
+    await tap(tester, plans);
+    final group = find.byKey(const ValueKey('entry-group:list:films'));
+    final add = find.descendant(
+      of: group,
+      matching: find.text('Adicionar item da lista'),
+    );
+    await tester.scrollUntilVisible(add, 240);
+    await tap(tester, add);
+    final title = find.widgetWithText(TextField, 'Título');
+    await tester.enterText(title, 'Filme sintético');
+    await tap(tester, find.text('Salvar'));
+    final added = CoupleData.decode(vault.raw!).entries.single;
+    expect(added.kind, ItemKind.list);
+    expect(added.category, ListCategory.films);
+    final record = find.byKey(ValueKey('entry:${added.id}'));
+    await tester.scrollUntilVisible(record, 240);
+    expect(
+      find.descendant(of: group, matching: find.text('Filme sintético')),
+      findsOneWidget,
+    );
+    await tap(tester, find.byTooltip('Opções de Filme sintético'));
+    await tap(tester, find.text('Editar'));
+    await tester.enterText(title, 'Filme editado');
+    await tap(tester, find.text('Salvar'));
+    final edited = CoupleData.decode(vault.raw!).entries.single;
+    expect(edited.id, added.id);
+    expect(edited.category, ListCategory.films);
+    expect(edited.title, 'Filme editado');
+    final checkbox = find.descendant(of: record, matching: find.byType(Checkbox));
+    await tester.scrollUntilVisible(checkbox, 200);
+    await tap(tester, checkbox);
+    final done = CoupleData.decode(vault.raw!).entries.single;
+    expect(done.id, added.id);
+    expect(done.category, ListCategory.films);
+    expect(done.done, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

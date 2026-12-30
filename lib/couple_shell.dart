@@ -1223,6 +1223,7 @@ class _CoupleShellState extends State<CoupleShell> {
       (e) => e.kind == kind && (category == null || e.category == category),
     ).toList().reversed;
     return Column(
+      key: ValueKey('entry-group:${kind.name}:${category?.name ?? ''}'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Section(category?.label ?? (kind == ItemKind.goal ? 'Metas em comum' : kind.label)),
@@ -1242,6 +1243,7 @@ class _CoupleShellState extends State<CoupleShell> {
           ),
         for (final entry in entries)
           Padding(
+            key: ValueKey('entry:${entry.id}'),
             padding: const EdgeInsets.only(top: 8),
             child: Panel(
               child: Column(
