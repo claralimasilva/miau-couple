@@ -1,0 +1,312 @@
+package br.com.miauapps.miau_couple;
+
+import android.app.*;
+import android.content.*;
+import android.net.*;
+import android.app.job.*;
+import android.os.SystemClock;
+import java.io.*;
+import java.net.*;
+import java.security.PublicKey;
+
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Bounded scheduled delivery and fast foreground sync. No vault reference, decryption key or record text. */
+public final class BackgroundService extends JobService {
+    static final int SETUP=47287, DELIVERY=47288;
+    static final String ALERT="couple.arrival";
+    static volatile Session active;
+    static final java.util.concurrent.atomic.AtomicLong arrivals=new java.util.concurrent.atomic.AtomicLong();
+    private static final int JOB=49302;
+    private static final ExecutorService pool=Executors.newCachedThreadPool();
+    private static volatile boolean visible;
+    private static volatile long until;
+    private static volatile long generation;
+    private volatile JobParameters job;
+    private static boolean permitted(){return visible||SystemClock.elapsedRealtime()<until;}
+    private static final Object window=new Object();
+    static volatile Runnable onArrival;
+    static void wake(){synchronized(window){window.notifyAll();}}
+    private static boolean awaitWindow(Session session){
+        synchronized(window){
+            try{
+                while(active==session&&!permitted())window.wait();
+                return active==session;
+            }catch(InterruptedException e){Thread.currentThread().interrupt();return false;}
+        }
+    }
+    static void visible(boolean value){
+        visible=value;
+        if(!value)until=SystemClock.elapsedRealtime()+12000;
+        wake();
+    }
+    static String latest(Context c){
+        return c.getSharedPreferences("delivery",MODE_PRIVATE).getString("latest","");
+    }
+    static synchronized void invalidate(Context c){
+        generation++;
+        JobCache.clear(c);
+    }
+
+    record Route(Network network, InetAddress local, InetAddress remote, boolean vpn) {
+        static Route select(Context context,String host,boolean vpn)throws Exception {
+            if(!SharedReconnect.validPrivateHost(host) && !(vpn && vpnAddress(host)))
+                throw new IOException("Private IPv4 required");
+            var remote=InetAddress.getByName(host);
+            var cm=context.getSystemService(ConnectivityManager.class);
+            for(Network network:cm.getAllNetworks()){
+                var caps=cm.getNetworkCapabilities(network);
+                var props=cm.getLinkProperties(network);
+                if(caps==null||props==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)!=vpn ||
+                   (!vpn&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)))continue;
+                for(var link:props.getLinkAddresses()){
+                    if(!(link.getAddress() instanceof Inet4Address local)||local.equals(remote))continue;
+                    if(vpn){
+                        if(!props.getRoutes().stream().anyMatch(r->r.matches(remote)))continue;
+                    }else if(link.getPrefixLength()<8||link.getPrefixLength()>30||
+                        !new LanSession.Wifi(network,local,link.getPrefixLength()).contains(remote))continue;
+                    return new Route(network,local,remote,vpn);
+                }
+            }
+            throw new IOException("Network unavailable");
+        }
+        static boolean vpnAddress(String host){
+            if(host==null||!host.matches("100(\\.(0|[1-9][0-9]{0,2})){3}"))return false;
+            String[] octets=host.split("\\.");
+            int b=Integer.parseInt(octets[1]);
+            return b>=64&&b<=127&&Integer.parseInt(octets[2])<=255&&Integer.parseInt(octets[3])<=255;
+        }
+        ServerSocket listen(int port)throws Exception {
+            ServerSocket socket=new ServerSocket();
+            try{
+                socket.setReuseAddress(true);
+                socket.bind(new InetSocketAddress(local,port),2);
+                socket.setSoTimeout(3000);
+                return socket;
+            }catch(Exception e){socket.close();throw e;}
+        }
+        Socket connect(int port)throws Exception {
+            Socket socket=new Socket();
+            try{
+                if(!vpn)network.bindSocket(socket);
+                socket.bind(new InetSocketAddress(local,0));
+                socket.connect(new InetSocketAddress(remote,port),4000);
+                return socket;
+            }catch(Exception e){socket.close();throw e;}
+        }
+    }
+    static final class Session {
+        InternetRelay relay;
+        byte[] tokens;
+        final Route route;
+        final LanTls.Identity identity;
+        final BackgroundEnvelope.Scope scope;
+        final BackgroundAtomicInbox inbox;
+        final PublicKey peerKey;
+        final Set<String> stored=ConcurrentHashMap.newKeySet();
+        volatile Map<String,byte[]> packets=Map.of();
+        volatile Socket sending,receiving;
+        volatile ServerSocket listener;
+        volatile boolean offline,listenerUnavailable;
+        Session(Route route,LanTls.Identity identity,BackgroundEnvelope.Scope scope,
+                BackgroundAtomicInbox inbox,PublicKey peerKey){
+            this.route=route;this.identity=identity;this.scope=scope;this.inbox=inbox;this.peerKey=peerKey;
+        }
+        void invalidate(){
+            packets=Map.of();
+            close(sending);
+        }
+        void retire(){
+            invalidate();close(receiving);close(listener);
+        }
+        void check(Context context)throws Exception{
+            if(active!=this||(relay==null&&!route.equals(Route.select(context,route.remote.getHostAddress(),route.vpn))))
+                throw new IOException("Session or network changed");
+        }
+    }
+    static void close(Closeable c){if(c!=null)try{c.close();}catch(IOException ignored){}}
+    static boolean remembered(Context context,String epoch){
+        return context.getSharedPreferences("couple-sync",MODE_PRIVATE).getBoolean(epoch,false);
+    }
+    static void remember(Context context,String epoch){
+        var editor=context.getSharedPreferences("couple-sync",MODE_PRIVATE).edit().clear();
+        if(!epoch.isEmpty())editor.putBoolean(epoch,true);
+        editor.apply();
+    }
+    static synchronized void end(Context context){
+        remember(context,"");
+        invalidate(context);
+        context.getSystemService(JobScheduler.class).cancel(JOB);
+        context.getSharedPreferences("delivery",MODE_PRIVATE).edit().clear().apply();
+        Session old=active;
+        active=null;
+        wake();
+        if(old!=null){
+            old.retire();
+            if(old.relay!=null)new Thread(()->{
+                try{if(active==null)old.relay.withdraw();}catch(Exception ignored){}
+            },"couple-withdraw").start();
+        }
+
+        context.getSystemService(NotificationManager.class).cancel(902);
+    }
+    static synchronized void begin(Context context,Session session)throws Exception{
+        if(active!=null||!BuildConfig.MIAU_COUPLE_SYNC)throw new IllegalStateException("Session unavailable");
+        Context app=context.getApplicationContext();
+        generation++;
+        active=session;
+        try{
+            JobCache.save(app,session);
+            var info=new JobInfo.Builder(JOB,new ComponentName(app,BackgroundService.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(JobInfo.getMinPeriodMillis()).build();
+            if(app.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)
+                throw new IOException("Cannot schedule transport");
+            pool.execute(()->receive(app,session));
+            pool.execute(()->send(app,session));
+        }catch(Exception e){active=null;session.retire();invalidate(app);throw e;}
+    }
+    private static BackgroundMailbox.Arrival store(Context context,Session s,byte[] packet,
+            BackgroundWire.Current gate)throws Exception{
+        var result=s.inbox.receive(packet,gate);
+        gate.check();
+        if(result!=BackgroundMailbox.Arrival.STORED)return result;
+        String id=BackgroundEnvelope.verify(packet,s.scope.reversed(),s.inbox.sender()).id();
+        arrivals.incrementAndGet();
+        Runnable callback=onArrival;
+        if(callback!=null)callback.run();
+        if(visible||UUID.fromString(id).version()!=4)return result;
+        context.getSharedPreferences("delivery",MODE_PRIVATE).edit().putString("latest",id).apply();
+
+        try{
+            var nm=context.getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel(ALERT,"Novidades",NotificationManager.IMPORTANCE_DEFAULT));
+            Intent open=new Intent(context,MainActivity.class).setAction("br.com.miauapps.OPEN_UPDATE")
+                .putExtra("envelope",id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            var tap=PendingIntent.getActivity(context,902,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+            nm.notify(902,new Notification.Builder(context,ALERT)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setVisibility(Notification.VISIBILITY_SECRET).setContentIntent(tap)
+                .setContentTitle(BuildConfig.MIAU_COUPLE_OFFICIAL ? "Miau Duo" : "Miau Couple").setContentText("Seu par compartilhou uma novidade.")
+                .setAutoCancel(true).build());
+        }catch(RuntimeException ignored){/* Notification denial never reverses delivery. */}
+        return result;
+    }
+    @Override public boolean onStartJob(JobParameters params){
+        if(!BuildConfig.MIAU_COUPLE_SYNC||visible)return false;
+        job=params;
+        long token=generation;
+        until=SystemClock.elapsedRealtime()+20000;
+        wake();
+        pool.execute(()->{
+            boolean retry=false;
+            try{
+                if(active!=null){
+                    // Wake both local and internet workers for this scheduled window.
+                    synchronized(window){
+                        while(job==params&&!visible&&permitted()&&active!=null)
+                            window.wait(Math.max(1,until-SystemClock.elapsedRealtime()));
+                    }
+                }else{
+                    var s=JobCache.restore(this);
+                    if(s!=null){
+                        BackgroundWire.Current gate=()->{
+                            if(job!=params||token!=generation||active!=null||!permitted())
+                                throw new IOException("Scheduled session retired");
+                        };
+                        gate.check();
+                        s.relay.send(s.packets,s.stored,gate,SystemClock.elapsedRealtime());
+                        for(int i=0;i<16;i++)
+                            if(!s.relay.receive(s.scope.reversed(),s.inbox.sender(),
+                              packet->store(this,s,packet,gate),gate,()->{}))break;
+                    }
+                }
+            }catch(Exception unavailable){retry=true;}
+            if(job==params){job=null;jobFinished(params,retry);}
+        });
+        return true;
+    }
+    @Override public boolean onStopJob(JobParameters params){
+        job=null;until=0;wake();return false;
+    }
+    private static boolean delay(long ms){
+        try{Thread.sleep(ms);return true;}catch(InterruptedException stop){return false;}
+    }
+    private static void receive(Context context,Session s){
+        int empty=0;
+        while(active==s){
+            if(!awaitWindow(s))return;
+            try{
+                BackgroundWire.Current gate=()->{
+                    s.check(context);if(!permitted())throw new IOException("Window ended");
+                };
+                gate.check();
+                if(s.relay!=null){
+                    boolean more=s.relay.receive(s.scope.reversed(),s.inbox.sender(),
+                        packet->store(context,s,packet,gate),gate,()->{});
+                    s.listenerUnavailable=false;
+                    if(more){empty=0;continue;}
+                    synchronized(window){
+                        if(active!=s)return;
+                        window.wait(visible?(++empty<=4?2000:empty<=10?6000:15000):21000);
+                    }
+                }else{
+                    try(ServerSocket listener=s.route.listen(DELIVERY)){
+                        s.listener=listener;s.listenerUnavailable=false;
+                        while(active==s&&permitted()){
+                            try(Socket raw=listener.accept()){
+                                s.receiving=raw;
+                                if(raw.getInetAddress().equals(s.route.remote))
+                                    BackgroundWire.receive(raw,s.identity,s.scope.reversed(),
+                                        packet->store(context,s,packet,gate),gate,()->{});
+                            }catch(SocketTimeoutException timeout){gate.check();}
+                        }
+                    }
+                }
+            }catch(Exception unavailable){
+                if(permitted())s.listenerUnavailable=true;
+                if(!delay(visible?4000:6000))return;
+            }
+        }
+    }
+    private static void send(Context context,Session s){
+        long retry=2000;
+        while(active==s){
+            if(!awaitWindow(s))return;
+            var batch=s.packets;
+            try{
+                if(s.relay!=null){
+                    s.relay.send(batch,s.stored,()->{
+                        s.check(context);
+                        if(!permitted()||batch!=s.packets)throw new IOException("Queue replaced");
+                    },android.os.SystemClock.elapsedRealtime());
+                    s.offline=false;
+                    retry=2000;
+                    synchronized(window){
+                        if(active==s&&batch==s.packets)window.wait(s.stored.containsAll(batch.keySet())?0:30000);
+                    }
+                    continue;
+                }
+                for(var item:batch.entrySet()){
+                    if(s.stored.contains(item.getKey()))continue;
+                    BackgroundWire.Current gate=()->{
+                        s.check(context);
+                        if(!permitted()||batch!=s.packets)throw new IOException("Queue replaced");
+                    };
+                    gate.check();
+                    try(Socket raw=s.route.connect(DELIVERY)){
+                        s.sending=raw;
+                        BackgroundWire.send(raw,s.identity,s.scope,item.getValue(),gate);
+                        s.stored.add(item.getKey());
+                        s.offline=false;
+                    }
+                }
+                retry=2000;
+            }catch(Exception unavailable){s.offline=true;retry=Math.min(visible?5000:30000,retry*2);}
+            synchronized(window){
+                try{if(active==s&&batch==s.packets)window.wait(!s.offline&&s.stored.containsAll(batch.keySet())?0:retry);}
+                catch(InterruptedException stop){return;}
+            }
+        }
+    }
+}
