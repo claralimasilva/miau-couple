@@ -1318,7 +1318,7 @@ final class SharedJournal {
         switch (c) {
             case MOOD -> {
                 count(f, 2); date(f.get(0), false);
-                oneOf(f.get(1), "happy", "love", "sad", "angry", "scared", "shocked");
+                oneOf(f.get(1), "happy", "love", "calm", "miss", "tired", "anxious", "sad", "angry", "scared", "shocked");
             }
             case CALENDAR -> {
                 count(f, 3); date(f.get(0), false);

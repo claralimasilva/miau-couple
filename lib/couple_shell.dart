@@ -96,6 +96,8 @@ class CoupleShell extends StatefulWidget {
     required this.vault,
     this.lan,
     this.shared,
+    this.initialTab = 0,
+    this.onTabChanged,
     required this.notify,
     required this.clock,
   });
@@ -106,6 +108,8 @@ class CoupleShell extends StatefulWidget {
   final Vault vault;
   final LanLink? lan;
   final SharedLink? shared;
+  final int initialTab;
+  final ValueChanged<int>? onTabChanged;
   final void Function(String) notify;
   final DateTime Function() clock;
 
@@ -121,7 +125,7 @@ class _CoupleShellState extends State<CoupleShell> {
     ('Memórias', Icons.photo_album_outlined),
     ('Nós', Icons.favorite_border),
   ];
-  int tab = 0;
+  late int tab = widget.initialTab.clamp(0, _tabs.length - 1);
   String? theme;
   String query = '';
   bool history = false;
@@ -158,6 +162,10 @@ class _CoupleShellState extends State<CoupleShell> {
   DateTime? dailyRetryAt;
   int? agendaVersion;
   String? agendaEpoch;
+  static DateTime? _lastAutoUpdateCheck;
+  static RemoteRelease? _cachedUpdate;
+  RemoteRelease? availableUpdate = _cachedUpdate;
+  bool updateNoticeDismissed = false;
 
   CoupleData get data => widget.data;
   SharedDatesPayload? peerDates;
@@ -182,6 +190,29 @@ class _CoupleShellState extends State<CoupleShell> {
     if (widget.lan != null) {
       if (sharedCapabilityKnown) unawaited(refreshLan());
       lanPoll = Timer.periodic(const Duration(seconds: 1), (_) => pollChanges());
+    }
+    if (widget.vault is AndroidVault) unawaited(checkForUpdateSilently());
+  }
+
+  Future<void> checkForUpdateSilently() async {
+    final checkedAt = _lastAutoUpdateCheck;
+    if (checkedAt != null && now.difference(checkedAt) < const Duration(hours: 6)) {
+      return;
+    }
+    try {
+      const client = AppUpdaterClient();
+      final info = await client.info();
+      final remote = await client.check();
+      _lastAutoUpdateCheck = now;
+      if (!mounted) return;
+      final newer = compareSemver(remote.version, info.versionName) > 0;
+      _cachedUpdate = newer ? remote : null;
+      setState(() {
+        availableUpdate = _cachedUpdate;
+        if (newer) updateNoticeDismissed = false;
+      });
+    } catch (_) {
+      // Silent background check: ignore offline or unavailable updater errors.
     }
   }
 
@@ -952,6 +983,7 @@ class _CoupleShellState extends State<CoupleShell> {
     }
     warmTab();
     tab = value;
+    widget.onTabChanged?.call(value);
     if (value == 4) {
       openKind = null;
       returnHome = false;
@@ -1080,6 +1112,49 @@ class _CoupleShellState extends State<CoupleShell> {
               if (widget.saving)
                 const LinearProgressIndicator(
                   semanticsLabel: 'Salvando no aparelho',
+                ),
+              if (availableUpdate case final update?
+                  when !updateNoticeDismissed)
+                Container(
+                  width: double.infinity,
+                  color: colors.primaryContainer,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.system_update_outlined,
+                        color: colors.onPrimaryContainer,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Nova versão disponível (${update.version})',
+                          style: TextStyle(
+                            color: colors.onPrimaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => updateNoticeDismissed = true),
+                        child: const Text('Depois'),
+                      ),
+                      const SizedBox(width: 4),
+                      FilledButton.tonal(
+                        onPressed: () => showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          builder: (_) => const AppUpdateSheet(),
+                        ),
+                        child: const Text('Atualizar'),
+                      ),
+                    ],
+                  ),
                 ),
               Expanded(
                 child: switch (tab) {
@@ -1744,6 +1819,12 @@ class _CoupleShellState extends State<CoupleShell> {
                                   if(special.isNotEmpty)Icon(Icons.favorite,size:36,color:colors.primary.withAlpha(75)),
                                   Text('$day',style:TextStyle(fontWeight:special.isEmpty?null:FontWeight.bold)),
                                 ]),
+                                if(special.isNotEmpty)
+                                  Text(
+                                    special.first.split(' ').take(2).join(' ').replaceFirst(' meses', 'm').replaceFirst(' mês', 'm').replaceFirst(' anos', 'a').replaceFirst(' ano', 'a'),
+                                    maxLines: 1,
+                                    style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: colors.primary, height: 1.0),
+                                  ),
                                 if (marked||peerMarked||hasPeerEvent||hasEvent)
                                   Row(mainAxisSize:MainAxisSize.min,children:[
                                     if(marked)Icon(Icons.favorite,size:10,color:colors.primary),
@@ -1765,7 +1846,22 @@ class _CoupleShellState extends State<CoupleShell> {
               locale.formatFullDate(selectedDay),
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            for(final label in celebrations(selectedDay))Text(label,style:Theme.of(context).textTheme.titleMedium?.copyWith(color:colors.primary)),
+            for(final label in celebrations(selectedDay))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  children: [
+                    Icon(Icons.favorite, size: 18, color: colors.primary),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(color: colors.primary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if(!selectedDay.isAfter(now))Semantics(
               liveRegion: true,
               child: Text(registered ? 'Dia registrado' : 'Dia sem registro'),
@@ -1970,6 +2066,106 @@ class _CoupleShellState extends State<CoupleShell> {
         :'A revelação automática aguarda os dois responderem à mesma pergunta, salvo autorizações individuais anteriores, válidas até revogar Respostas.'));
   }
 
+  Future<void> commentOnPartnerRecord(String key, String label) async {
+    if (localMutationBlocked) return;
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => RecordEditor(
+        heading: 'Comentar $label',
+        label: 'Seu comentário',
+        limit: 400,
+        action: 'Salvar comentário',
+        initial: '',
+        date: '',
+        withDate: false,
+        now: now,
+        commit: (commentText, _, _) => widget.save((d) {
+          final reaction = d.reactions.putIfAbsent(key, () => RecordReaction());
+          reaction.comments.add(
+            RecordComment(d.newId(), commentText, now.toIso8601String()),
+          );
+        }, inlineError: true),
+      ),
+    );
+  }
+
+  Widget partnerReactionControls(String key, String label) {
+    final reaction = data.reactions[key];
+    final liked = reaction?.liked == true;
+    final comments = reaction?.comments ?? const <RecordComment>[];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            TextButton.icon(
+              onPressed: localMutationBlocked
+                  ? null
+                  : () => widget.save((d) {
+                      final r = d.reactions.putIfAbsent(
+                        key,
+                        () => RecordReaction(),
+                      );
+                      r.liked = !r.liked;
+                      if (r.isEmpty) d.reactions.remove(key);
+                    }),
+              icon: Icon(
+                liked ? Icons.favorite : Icons.favorite_border,
+                size: 18,
+                color: liked ? colors.primary : null,
+              ),
+              label: Text(liked ? 'Curtido' : 'Curtir'),
+            ),
+            TextButton.icon(
+              onPressed: localMutationBlocked
+                  ? null
+                  : () => commentOnPartnerRecord(key, label),
+              icon: const Icon(Icons.chat_bubble_outline, size: 18),
+              label: const Text('Comentar'),
+            ),
+          ],
+        ),
+        for (final comment in comments)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: colors.secondaryContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      comment.text,
+                      style: TextStyle(color: colors.onSecondaryContainer),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Remover comentário',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: localMutationBlocked
+                        ? null
+                        : () => widget.save((d) {
+                            final r = d.reactions[key];
+                            if (r == null) return;
+                            r.comments.removeWhere((c) => c.id == comment.id);
+                            if (r.isEmpty) d.reactions.remove(key);
+                          }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget peerAnswerCard(SharedRecord row) {
     final payload=row.payload;
     if(payload is! SharedAnswerPayload)return const SizedBox.shrink();
@@ -1981,6 +2177,7 @@ class _CoupleShellState extends State<CoupleShell> {
         Text(payload.prompt,style:Theme.of(context).textTheme.titleMedium),
         const SizedBox(height:5),Text(payload.response),
         if(when!=null)Text(MaterialLocalizations.of(context).formatShortDate(when),style:Theme.of(context).textTheme.bodySmall),
+        partnerReactionControls('answer:${row.id}', 'resposta do meu par'),
       ])));
   }
 
@@ -2584,7 +2781,11 @@ class _CoupleShellState extends State<CoupleShell> {
                   builder: (_) => const AppUpdateSheet(),
                 ),
                 icon: const Icon(Icons.system_update_outlined),
-                label: const Text('Verificar atualizações'),
+                label: Text(
+                  availableUpdate == null
+                      ? 'Verificar atualizações'
+                      : 'Atualização disponível (${availableUpdate!.version})',
+                ),
               ),
             ],
             const SizedBox(height: 8),
@@ -2612,6 +2813,8 @@ class _CoupleShellState extends State<CoupleShell> {
         if(payload.note.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(payload.note)),
         if(payload.done&&(payload.category==SharedCategory.plan||payload.category==SharedCategory.list))
           const Text('Concluído pelo meu par'),
+        if(payload.category==SharedCategory.memory)
+          partnerReactionControls('memory:${row.id}', 'memória do meu par'),
       ])));
   }
 

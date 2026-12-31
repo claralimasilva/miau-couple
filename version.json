@@ -1,10 +1,10 @@
 {
-  "version": "0.1.3",
-  "versionCode": 4,
-  "tag": "miau-couple-v0.1.3",
-  "apkName": "Miau-Duo-0.1.3.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.3/Miau-Duo-0.1.3.apk",
+  "version": "0.1.4",
+  "versionCode": 5,
+  "tag": "miau-couple-v0.1.4",
+  "apkName": "Miau-Duo-0.1.4.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.4/Miau-Duo-0.1.4.apk",
   "size": 0,
   "sha256": "",
-  "notes": "Corrige o cancelamento prematuro do link de convite ao sair do app para compartilhar no WhatsApp (preservando o bloqueio do cofre) e separa as mensagens de convite expirado vs já usado."
+  "notes": "Novos humores e gatinhos (Tranquilo(a), Com saudade, Com sono e Ansioso(a)), seletor completo de emojis nos campos de texto, curtir e comentar respostas e memórias do par, preservação da última aba aberta, selo de bodas no coração do calendário e aviso automático quando houver nova versão."
 }

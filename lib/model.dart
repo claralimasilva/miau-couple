@@ -22,6 +22,10 @@ enum RelationshipMode {
 enum Mood {
   happy('Feliz'),
   love('Com carinho'),
+  calm('Tranquilo(a)'),
+  miss('Com saudade'),
+  tired('Com sono'),
+  anxious('Ansioso(a)'),
   sad('Triste'),
   angry('Com raiva'),
   scared('Com medo'),
@@ -263,6 +267,43 @@ class SoloDailyAssignment {
   }
 }
 
+class RecordComment {
+  const RecordComment(this.id, this.text, this.when);
+  final String id;
+  final String text;
+  final String when;
+
+  Map<String, String> toJson() => {'id': id, 'text': text, 'when': when};
+
+  factory RecordComment.fromJson(Map<String, dynamic> json) => RecordComment(
+    json['id'] as String,
+    json['text'] as String,
+    json['when'] as String,
+  );
+}
+
+class RecordReaction {
+  RecordReaction({this.liked = false, List<RecordComment>? comments})
+    : comments = comments ?? [];
+  bool liked;
+  final List<RecordComment> comments;
+
+  bool get isEmpty => !liked && comments.isEmpty;
+
+  Map<String, Object> toJson() => {
+    if (liked) 'liked': true,
+    if (comments.isNotEmpty)
+      'comments': comments.map((c) => c.toJson()).toList(),
+  };
+
+  factory RecordReaction.fromJson(Map<String, dynamic> json) => RecordReaction(
+    liked: json['liked'] == true,
+    comments: (json['comments'] as List? ?? const [])
+        .map((e) => RecordComment.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+  );
+}
+
 class CoupleData {
   RelationshipMode mode = RelationshipMode.dating;
   WelcomeStep welcomeStep = WelcomeStep.complete;
@@ -284,6 +325,7 @@ class CoupleData {
   final calendarEvents = <CalendarEvent>[];
   final soloQuestions = <String,SoloDailyAssignment>{};
   final soloCycleUsed = <String>{};
+  final reactions = <String, RecordReaction>{};
   String? soloCycleStart;
 
   String newId() => 'local-${nextId++}';
@@ -440,6 +482,11 @@ class CoupleData {
       'used':soloCycleUsed.toList(),
       'cycleStart':soloCycleStart,
     },
+    if (reactions.values.any((r) => !r.isEmpty))
+      'reactions': {
+        for (final entry in reactions.entries)
+          if (!entry.value.isEmpty) entry.key: entry.value.toJson(),
+      },
   });
 
   factory CoupleData.decode(String raw) {
@@ -493,6 +540,14 @@ class CoupleData {
       ..entries.addAll((json['entries'] as List).map((e) => Entry.fromJson(e)))
       ..calendarEvents.addAll(
         (json['calendarEvents'] as List? ?? const []).map((e) => CalendarEvent.fromJson(e)),
+      )
+      ..reactions.addAll(
+        ((json['reactions'] as Map<String, dynamic>?) ?? const {}).map(
+          (key, value) => MapEntry(
+            key,
+            RecordReaction.fromJson(Map<String, dynamic>.from(value as Map)),
+          ),
+        ),
       )
       .._readSolo(json['soloDaily']);
   }

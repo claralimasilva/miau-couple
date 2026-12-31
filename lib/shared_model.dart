@@ -24,7 +24,18 @@ enum SharedCategory {
           throw const FormatException('Categoria compartilhada inválida'));
 }
 
-enum SharedMood { happy, love, sad, angry, scared, shocked }
+enum SharedMood {
+  happy,
+  love,
+  calm,
+  miss,
+  tired,
+  anxious,
+  sad,
+  angry,
+  scared,
+  shocked,
+}
 
 final _uuidPattern = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
 final _pinPattern = RegExp(r'^[0-9a-f]{64}$');

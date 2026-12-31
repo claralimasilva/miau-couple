@@ -17,7 +17,7 @@ record LanState(String pin, String epoch, long issued, long pending, String mood
              long received, String peerMood, long receivedAt) {
         this(pin, epoch, issued, pending, mood, received, peerMood, receivedAt, SharedPhase.NONE, "");
     }
-    static final Set<String> MOODS = Set.of("happy", "love", "sad", "angry", "scared", "shocked");
+    static final Set<String> MOODS = Set.of("happy", "love", "calm", "miss", "tired", "anxious", "sad", "angry", "scared", "shocked");
     static final LanState EMPTY = new LanState("", "", 0, 0, "", 0, "", 0);
 
     LanState {

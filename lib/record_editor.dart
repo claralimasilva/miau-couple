@@ -40,16 +40,97 @@ class RecordEditor extends StatefulWidget {
 class _RecordEditorState extends State<RecordEditor> {
   late final text = TextEditingController(text: widget.initial);
   late final note = TextEditingController(text: widget.note ?? '');
+  final textFocus = FocusNode();
+  final noteFocus = FocusNode();
   late String date = widget.date;
   bool saving = false;
   bool failed = false;
   final retryKey = GlobalKey();
 
+  static const _quickEmojis = [
+    '❤️',
+    '🥰',
+    '😊',
+    '✨',
+    '🥺',
+    '😂',
+    '😴',
+    '🙏',
+    '🎉',
+    '🫂',
+  ];
+
+  static const _emojiCategories = <(String, List<String>)>[
+    (
+      'Amor',
+      [
+        '❤️', '🧡', '💛', '💚', '💙', '💜', '🩷', '🤍', '🖤', '🤎',
+        '💖', '💗', '💓', '💞', '💕', '💘', '💝', '❣️', '💌', '💋',
+        '🥰', '😍', '😘', '🤗', '🫂', '🫶', '💑', '👩‍❤️‍👨', '🌹', '💐',
+      ],
+    ),
+    (
+      'Carinhas',
+      [
+        '😊', '😁', '😄', '😃', '😀', '😅', '😂', '🤣', '🥹', '🥺',
+        '😌', '😉', '😇', '🙂', '🙃', '😋', '😜', '🤪', '🤩', '🥳',
+        '😴', '🥱', '😪', '😔', '😕', '😟', '😢', '😭', '😤', '😮‍💨',
+        '😰', '😨', '😳', '🤔', '🤭', '🤫', '😬', '🫠', '🫡', '🤒',
+      ],
+    ),
+    (
+      'Gestos e gatos',
+      [
+        '👍', '👎', '🙏', '👏', '🙌', '🤝', '✌️', '🤞', '🫰', '👌',
+        '👋', '🤙', '💪', '👀', '🐾', '🐱', '😺', '😸', '😹', '😻',
+        '😼', '😽', '🙀', '😿', '😾', '🐈', '🐈‍⬛', '🦋', '🐶', '🐻',
+      ],
+    ),
+    (
+      'Momentos e coisas',
+      [
+        '✨', '⭐', '🌟', '🌙', '☀️', '🌈', '🔥', '💫', '🎉', '🎊',
+        '🎂', '🍰', '🍫', '☕', '🍕', '🍔', '🍣', '🍦', '🍷', '🥂',
+        '🏠', '🚗', '✈️', '🏖️', '🎬', '🎵', '📸', '🎁', '💍', '📅',
+      ],
+    ),
+  ];
+
   @override
   void dispose() {
+    textFocus.dispose();
+    noteFocus.dispose();
     text.dispose();
     note.dispose();
     super.dispose();
+  }
+
+  void insertEmoji(String emoji) {
+    final targetNote = widget.note != null && noteFocus.hasFocus;
+    final controller = targetNote ? note : text;
+    final maxLen = targetNote ? 2500 : widget.limit;
+    final value = controller.value;
+    final sel = value.selection;
+    final start = sel.isValid ? sel.start : value.text.length;
+    final end = sel.isValid ? sel.end : value.text.length;
+    final next = value.text.replaceRange(start, end, emoji);
+    if (next.characters.length > maxLen) return;
+    controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+    setState(() {});
+  }
+
+  Future<void> openEmojiPicker() async {
+    if (saving) return;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _EmojiPickerSheet(categories: _emojiCategories),
+    );
+    if (selected != null && mounted) insertEmoji(selected);
   }
 
   Future<void> pickDate() async {
@@ -113,21 +194,54 @@ class _RecordEditorState extends State<RecordEditor> {
                 ],
                 TextField(
                   controller: text,
+                  focusNode: textFocus,
                   enabled: !saving,
                   maxLength: widget.limit,
                   minLines: 1,
                   maxLines: widget.note == null ? 5 : 2,
                   decoration: InputDecoration(labelText: widget.label),
                   textCapitalization: TextCapitalization.sentences,
-                  enableSuggestions: false,
+                  enableSuggestions: true,
                   autocorrect: false,
                   autofillHints: null,
                   enableIMEPersonalizedLearning: false,
                   onChanged: (_) => setState(() {}),
                 ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 4),
+                  child: Wrap(
+                    spacing: 2,
+                    runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      for (final emoji in _quickEmojis)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: saving ? null : () => insertEmoji(emoji),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              emoji,
+                              style: const TextStyle(fontSize: 20),
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        tooltip: 'Mais emojis',
+                        onPressed: saving ? null : openEmojiPicker,
+                        icon: const Icon(Icons.emoji_emotions_outlined),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
+                  ),
+                ),
                 if (widget.note != null)
                   TextField(
                     controller: note,
+                    focusNode: noteFocus,
                     enabled: !saving,
                     maxLength: 2500,
                     maxLines: 3,
@@ -135,7 +249,7 @@ class _RecordEditorState extends State<RecordEditor> {
                     decoration: const InputDecoration(
                       labelText: 'Detalhes (opcional)',
                     ),
-                    enableSuggestions: false,
+                    enableSuggestions: true,
                     autocorrect: false,
                     autofillHints: null,
                     enableIMEPersonalizedLearning: false,
@@ -195,6 +309,60 @@ class _RecordEditorState extends State<RecordEditor> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmojiPickerSheet extends StatelessWidget {
+  const _EmojiPickerSheet({required this.categories});
+
+  final List<(String, List<String>)> categories;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.65,
+        ),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            Text('Escolher emoji', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              'Você também pode tocar no botão de emoji do seu teclado para usar qualquer emoji do celular.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            for (final (title, emojis) in categories) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 6),
+                child: Text(title, style: theme.textTheme.labelLarge),
+              ),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final emoji in emojis)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => Navigator.pop(context, emoji),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Text(
+                          emoji,
+                          style: const TextStyle(fontSize: 24),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
         ),
       ),
     );

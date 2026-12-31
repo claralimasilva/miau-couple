@@ -99,7 +99,7 @@ class LocalProfileFields extends StatelessWidget {
             maxLines: 1,
             textInputAction: TextInputAction.next,
             autocorrect: false,
-            enableSuggestions: false,
+            enableSuggestions: true,
             enableIMEPersonalizedLearning: false,
             decoration: InputDecoration(
               hintText: hint,

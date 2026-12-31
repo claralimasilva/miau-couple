@@ -105,6 +105,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
   bool locking = false;
   bool saving = false;
   ThemePreference themePreference = ThemePreference.system;
+  int lastTab = 0;
   String? lockMessage;
   int generation = 0;
   var messenger = GlobalKey<ScaffoldMessengerState>();
@@ -378,6 +379,8 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
                       ? const AndroidLanLink()
                       : null),
               shared: widget.shared ?? (widget.vault is AndroidVault ? const SharedLink() : null),
+              initialTab: lastTab,
+              onTabChanged: (value) => lastTab = value,
               notify: notify,
               clock: widget.clock ?? DateTime.now,
             ),

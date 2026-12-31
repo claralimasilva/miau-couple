@@ -177,4 +177,25 @@ void main() {
     expect(ThemePreference.dark.next, ThemePreference.system);
     expect(ThemePreference.system.next, ThemePreference.light);
   });
+  test('new moods and emoji reactions/comments round-trip in CoupleData', () {
+    final data = CoupleData()
+      ..moods['2026-12-31'] = Mood.miss
+      ..moods['2026-12-30'] = Mood.calm
+      ..moods['2026-12-29'] = Mood.tired
+      ..moods['2026-12-28'] = Mood.anxious
+      ..reactions['memory:abc'] = RecordReaction(
+        liked: true,
+        comments: [const RecordComment('local-1', 'Amei esse dia ❤️🥰', '2026-12-31T12:00:00Z')],
+      );
+    final restored = CoupleData.decode(data.encode());
+    expect(restored.moods['2026-12-31'], Mood.miss);
+    expect(restored.moods['2026-12-30'], Mood.calm);
+    expect(restored.moods['2026-12-29'], Mood.tired);
+    expect(restored.moods['2026-12-28'], Mood.anxious);
+    expect(restored.reactions['memory:abc']?.liked, isTrue);
+    expect(
+      restored.reactions['memory:abc']?.comments.single.text,
+      'Amei esse dia ❤️🥰',
+    );
+  });
 }
