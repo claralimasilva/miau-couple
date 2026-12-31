@@ -7,3 +7,5 @@ Primeira versão para Android 11 ou posterior. Conecte dois celulares por QR, me
 - Responda à mesma pergunta para ver as respostas de vocês.
 
 A instalação oficial tem cofre próprio. Mantenha o app de teste instalado se precisar consultar registros antigos.
+
+O APK oficial usa a assinatura permanente dos Miau Apps.

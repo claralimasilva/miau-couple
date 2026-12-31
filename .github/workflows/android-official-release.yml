@@ -271,7 +271,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" &&
-             -n "$ANDROID_KEYSTORE_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]
+             -n "$ANDROID_KEY_PASSWORD" ]]
           umask 077
           tools="$ANDROID_HOME/build-tools/36.0.0"
           key="$(mktemp "$RUNNER_TEMP/miau-couple-release.XXXXXX.p12")"
@@ -280,6 +280,21 @@ jobs:
           test -s "$key"
           unset ANDROID_KEYSTORE_BASE64
           export LC_ALL=C
+          if [[ -z "$ANDROID_KEYSTORE_ALIAS" ]]; then
+            # Match a unique private key with the pinned leaf certificate.
+            ANDROID_KEYSTORE_ALIAS="$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -storetype PKCS12 -keystore "$key" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD | awk -v expected="$EXPECTED_CERT_SHA256" '
+                /^Alias name: / { name=substr($0,13); privateKey=0 }
+                /^Entry type: PrivateKeyEntry/ { privateKey=1 }
+                privateKey && /SHA256:/ {
+                  privateKey=0
+                  gsub(/:/,"",$2)
+                  if(tolower($2)==expected){ matched=name; n++ }
+                }
+                END { if(n!=1 || matched=="")exit 1; print matched }
+              ')"
+            echo "::add-mask::$ANDROID_KEYSTORE_ALIAS"
+          fi
           digest="$(keytool -list -v -storetype PKCS12 -keystore "$key" \
             -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEYSTORE_ALIAS" |
             awk '/^[[:space:]]*SHA256:/ {gsub(/:/,"",$2); print tolower($2)}')"
