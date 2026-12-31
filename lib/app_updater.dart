@@ -69,7 +69,9 @@ class RemoteRelease {
 
   factory RemoteRelease.fromMap(Map<Object?, Object?> map) {
     final tag = (map['tag'] as String?) ?? '';
-    final version = parseReleaseVersion(tag) ?? '';
+    final rawVersion = (map['version'] as String?) ?? '';
+    final version =
+        parseReleaseVersion(rawVersion) ?? parseReleaseVersion(tag) ?? '';
     return RemoteRelease(
       tag: tag,
       version: version,

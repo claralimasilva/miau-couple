@@ -104,7 +104,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
   bool backgrounded = false;
   bool locking = false;
   bool saving = false;
-  bool dark = false;
+  ThemePreference themePreference = ThemePreference.system;
   String? lockMessage;
   int generation = 0;
   var messenger = GlobalKey<ScaffoldMessengerState>();
@@ -201,7 +201,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
         messenger = GlobalKey<ScaffoldMessengerState>();
         data = opened;
         savedRaw=raw??'';
-        dark = opened.dark;
+        themePreference = opened.themeMode;
       });
     } on PlatformException catch (error) {
       if (mounted && !backgrounded && revision == generation)
@@ -272,7 +272,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       setState(() {
         data = candidate;
         savedRaw=personal;
-        dark = candidate.dark;
+        themePreference = candidate.themeMode;
       });
       if(pendingIntent)notify('Salvo no aparelho. A fila compartilhada será recuperada ao abrir o vínculo.');
       else if(localOnly)notify('Salvo neste aparelho. A autorização compartilhada não pôde ser confirmada.');
@@ -312,7 +312,11 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       title: appName,
       theme: miauTheme(Brightness.light),
       darkTheme: miauTheme(Brightness.dark),
-      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+      themeMode: switch (themePreference) {
+        ThemePreference.light => ThemeMode.light,
+        ThemePreference.dark => ThemeMode.dark,
+        ThemePreference.system => ThemeMode.system,
+      },
       locale: const Locale('pt', 'BR'),
       supportedLocales: const [Locale('pt', 'BR')],
       // Keep the existing pt-BR Material localization on Flutter 3.50.2.

@@ -121,8 +121,15 @@ void main() {
     await enter(tester, vault);
     expect(find.text('4').hitTestable(), findsOneWidget);
     expect(find.bySemanticsLabel('Bloquear cantinho'), findsOneWidget);
-    await tap(tester, find.byTooltip('Ativar tema escuro'));
+    expect(CoupleData.decode(vault.raw!).themeMode, ThemePreference.system);
+    await tap(tester, find.byTooltip('Tema automático (toque para claro)'));
+    expect(CoupleData.decode(vault.raw!).themeMode, ThemePreference.light);
+    expect(CoupleData.decode(vault.raw!).dark, isFalse);
+    await tap(tester, find.byTooltip('Tema claro (toque para escuro)'));
+    expect(CoupleData.decode(vault.raw!).themeMode, ThemePreference.dark);
     expect(CoupleData.decode(vault.raw!).dark, isTrue);
+    await tap(tester, find.byTooltip('Tema escuro (toque para automático)'));
+    expect(CoupleData.decode(vault.raw!).themeMode, ThemePreference.system);
     await tap(tester, find.bySemanticsLabel('Calendário'));
     expect(find.text('Calendário privado'), findsOneWidget);
     final register = find.text('Registrar dia');

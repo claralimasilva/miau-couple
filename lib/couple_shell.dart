@@ -1044,15 +1044,19 @@ class _CoupleShellState extends State<CoupleShell> {
             pageHelp(),
             const SizedBox(width:8),
             IconButton.outlined(
-              tooltip: data.dark ? 'Ativar tema claro' : 'Ativar tema escuro',
+              tooltip: switch (data.themeMode) {
+                ThemePreference.light => 'Tema claro (toque para escuro)',
+                ThemePreference.dark => 'Tema escuro (toque para automático)',
+                ThemePreference.system => 'Tema automático (toque para claro)',
+              },
               onPressed: widget.saving
                   ? null
-                  : () => widget.save((d) => d.dark = !d.dark),
-              icon: Icon(
-                data.dark
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-              ),
+                  : () => widget.save((d) => d.themeMode = d.themeMode.next),
+              icon: Icon(switch (data.themeMode) {
+                ThemePreference.light => Icons.light_mode_outlined,
+                ThemePreference.dark => Icons.dark_mode_outlined,
+                ThemePreference.system => Icons.brightness_auto_outlined,
+              }),
             ),
             const SizedBox(width:8),
             Tooltip(
@@ -2571,8 +2575,9 @@ class _CoupleShellState extends State<CoupleShell> {
                 icon: const Icon(Icons.qr_code_2),
                 label: Text(sharedEnabled?'Conexão e privacidade':'Meu par · Rede Wi-Fi'),
               ),
-            if (widget.vault is AndroidVault)
-              TextButton.icon(
+            if (widget.vault is AndroidVault) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
                 onPressed: () => showModalBottomSheet<void>(
                   context: context,
                   isScrollControlled: true,
@@ -2581,6 +2586,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 icon: const Icon(Icons.system_update_outlined),
                 label: const Text('Verificar atualizações'),
               ),
+            ],
             const SizedBox(height: 8),
             FilledButton.tonalIcon(
               onPressed: widget.saving ? null : exportBackup,

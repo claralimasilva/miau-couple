@@ -14,15 +14,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Checks GitHub releases, downloads the official APK with SHA-256 verification and progress, and launches install. */
+/** Checks version.json, downloads the official APK with SHA-256 verification and progress, and launches install. */
 final class AppUpdater {
-    private static final String LATEST_URL = "https://api.github.com/repos/claralimasilva/miau-couple/releases/latest";
+    private static final String VERSION_JSON_URL = "https://raw.githubusercontent.com/claralimasilva/miau-couple/main/version.json";
     private static final String DOWNLOAD_PREFIX = "https://github.com/claralimasilva/miau-couple/releases/download/";
     private static final long MAX_APK_BYTES = 200L * 1024L * 1024L;
-    private static final int MAX_API_BYTES = 256 * 1024;
+    private static final int MAX_API_BYTES = 64 * 1024;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
 
     private static volatile String phase = "idle";
@@ -52,47 +51,37 @@ final class AppUpdater {
     }
 
     static Map<String, Object> checkLatest() throws Exception {
-        HttpsURLConnection conn = openGet(LATEST_URL, "application/vnd.github+json", 10000, 15000, false);
+        HttpsURLConnection conn = openGet(VERSION_JSON_URL, "application/json", 10000, 15000, false);
         try {
             int code = conn.getResponseCode();
             if (code != 200) {
-                throw new IOException("GitHub HTTP " + code);
+                throw new IOException("version.json HTTP " + code);
             }
             byte[] body = readBounded(conn.getInputStream(), MAX_API_BYTES);
             JSONObject json = new JSONObject(new String(body, StandardCharsets.UTF_8));
-            String tag = json.optString("tag_name", "");
-            String notes = json.optString("body", "");
-            String htmlUrl = json.optString("html_url", "");
-            JSONArray assets = json.optJSONArray("assets");
-            if (assets == null) {
-                throw new IOException("Missing assets");
+            String version = json.optString("version", "").trim();
+            String tag = json.optString("tag", "miau-couple-v" + version).trim();
+            String notes = json.optString("notes", "");
+            String assetName = json.optString("apkName", "Miau-Duo-" + version + ".apk");
+            String url = json.optString("url", "");
+            long size = json.optLong("size", 0L);
+            String sha256 = json.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+            if (!version.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) {
+                throw new IOException("Invalid version");
             }
-            JSONObject apk = null;
-            for (int i = 0; i < assets.length(); i++) {
-                JSONObject item = assets.optJSONObject(i);
-                if (item == null) continue;
-                String name = item.optString("name", "");
-                String url = item.optString("browser_download_url", "");
-                if (name.endsWith(".apk") && url.startsWith(DOWNLOAD_PREFIX)) {
-                    apk = item;
-                    break;
-                }
+            if (!url.startsWith(DOWNLOAD_PREFIX)) {
+                throw new IOException("Invalid APK URL");
             }
-            if (apk == null) {
-                throw new IOException("No APK asset");
-            }
-            String digest = apk.optString("digest", "");
-            String sha256 = digest.startsWith("sha256:") ? digest.substring("sha256:".length()).toLowerCase(Locale.ROOT) : "";
             if (!sha256.isEmpty() && !sha256.matches("[0-9a-f]{64}")) {
                 sha256 = "";
             }
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("tag", tag);
+            result.put("version", version);
             result.put("notes", notes);
-            result.put("htmlUrl", htmlUrl);
-            result.put("assetName", apk.optString("name", "Miau-Duo.apk"));
-            result.put("url", apk.getString("browser_download_url"));
-            result.put("size", apk.optLong("size", 0L));
+            result.put("assetName", assetName);
+            result.put("url", url);
+            result.put("size", Math.max(0L, size));
             result.put("sha256", sha256);
             return result;
         } finally {

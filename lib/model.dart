@@ -33,6 +33,21 @@ enum Mood {
 
 enum WelcomeStep { intro, profile, relationship, connect, complete }
 
+enum ThemePreference {
+  light('Tema claro'),
+  dark('Tema escuro'),
+  system('Tema automático');
+
+  const ThemePreference(this.label);
+  final String label;
+
+  ThemePreference get next => switch (this) {
+    ThemePreference.light => ThemePreference.dark,
+    ThemePreference.dark => ThemePreference.system,
+    ThemePreference.system => ThemePreference.light,
+  };
+}
+
 /// The person's own optional self-description, saved only inside the local
 /// encrypted vault. This is never passed to LanLink.
 class LocalProfile {
@@ -252,7 +267,10 @@ class CoupleData {
   RelationshipMode mode = RelationshipMode.dating;
   WelcomeStep welcomeStep = WelcomeStep.complete;
   LocalProfile profile = const LocalProfile();
-  bool dark = false;
+  ThemePreference themeMode = ThemePreference.system;
+  bool get dark => themeMode == ThemePreference.dark;
+  set dark(bool value) =>
+      themeMode = value ? ThemePreference.dark : ThemePreference.light;
   String? start;
   String? wedding;
   String? skippedDailyKey;
@@ -401,6 +419,7 @@ class CoupleData {
     if (welcomeStep != WelcomeStep.complete) 'welcomeStep': welcomeStep.name,
     if (!profile.isEmpty) 'profile': profile.toJson(),
     'dark': dark,
+    'themeMode': themeMode.name,
     'start': start,
     'wedding': ?wedding,
     'skippedDailyKey': ?skippedDailyKey,
@@ -430,6 +449,16 @@ class CoupleData {
     if (json['dark'] is! bool) {
       throw const FormatException('Tema salvo inválido');
     }
+    final rawThemeMode = json['themeMode'];
+    final ThemePreference decodedTheme;
+    if (rawThemeMode == null) {
+      decodedTheme =
+          (json['dark'] as bool) ? ThemePreference.dark : ThemePreference.light;
+    } else if (rawThemeMode is String) {
+      decodedTheme = ThemePreference.values.byName(rawThemeMode);
+    } else {
+      throw const FormatException('Tema salvo inválido');
+    }
     final nextId = json['nextId'];
     if (nextId is! int || nextId < 1) {
       throw const FormatException('Identificador local inválido');
@@ -443,7 +472,7 @@ class CoupleData {
       ..profile = json['profile'] == null
           ? const LocalProfile()
           : LocalProfile.fromJson(json['profile'] as Map<String, dynamic>)
-      ..dark = json['dark'] as bool
+      ..themeMode = decodedTheme
       ..start = json['start']
       ..wedding = json['wedding']
       ..skippedDailyKey = json['skippedDailyKey']

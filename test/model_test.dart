@@ -159,4 +159,22 @@ void main() {
     expect(roundtrip.entries.last.category, ListCategory.films);
     expect(roundtrip.entries.map((e) => e.id), ['old', 'new']);
   });
+  test('themeMode defaults to system and preserves legacy dark snapshots', () {
+    final fresh = CoupleData.fresh();
+    expect(fresh.themeMode, ThemePreference.system);
+    expect(fresh.dark, isFalse);
+    expect(CoupleData.decode(fresh.encode()).themeMode, ThemePreference.system);
+    fresh.themeMode = ThemePreference.dark;
+    expect(fresh.dark, isTrue);
+    expect(CoupleData.decode(fresh.encode()).themeMode, ThemePreference.dark);
+    final rawLegacy =
+        fresh.encode().replaceAll('"themeMode":"dark",', '');
+    expect(CoupleData.decode(rawLegacy).themeMode, ThemePreference.dark);
+    final rawLegacyLight =
+        rawLegacy.replaceAll('"dark":true', '"dark":false');
+    expect(CoupleData.decode(rawLegacyLight).themeMode, ThemePreference.light);
+    expect(ThemePreference.light.next, ThemePreference.dark);
+    expect(ThemePreference.dark.next, ThemePreference.system);
+    expect(ThemePreference.system.next, ThemePreference.light);
+  });
 }

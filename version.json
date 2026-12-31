@@ -1,0 +1,10 @@
+{
+  "version": "0.1.2",
+  "versionCode": 3,
+  "tag": "miau-couple-v0.1.2",
+  "apkName": "Miau-Duo-0.1.2.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.2/Miau-Duo-0.1.2.apk",
+  "size": 0,
+  "sha256": "",
+  "notes": "Atualizador via version.json (sem limite da API do GitHub), botão Verificar atualizações em destaque na aba Nós e tema automático (claro / escuro / automático) no mesmo ícone."
+}
