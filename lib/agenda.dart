@@ -4,13 +4,65 @@ import 'package:flutter/services.dart';
 
 import 'model.dart';
 
-List<String> milestones(
+const _monthlyBodas = <int, String>{
+  1: 'Bodas de Beijinho',
+  2: 'Bodas de Sorvete',
+  3: 'Bodas de Algodão-Doce',
+  4: 'Bodas de Pipoca',
+  5: 'Bodas de Chocolate',
+  6: 'Bodas de Plumas',
+  7: 'Bodas de Purpurina',
+  8: 'Bodas de Pompom',
+  9: 'Bodas de Maternidade',
+  10: 'Bodas de Pintinhos',
+  11: 'Bodas de Chiclete',
+};
+
+const _yearlyBodas = <int, String>{
+  1: 'Bodas de Papel',
+  2: 'Bodas de Algodão',
+  3: 'Bodas de Trigo ou Couro',
+  4: 'Bodas de Flores e Frutas',
+  5: 'Bodas de Madeira',
+  6: 'Bodas de Açúcar ou Perfume',
+  7: 'Bodas de Latão ou Lã',
+  8: 'Bodas de Papoula ou Barro',
+  9: 'Bodas de Cerâmica ou Vime',
+  10: 'Bodas de Estanho ou Zinco',
+  11: 'Bodas de Aço',
+  12: 'Bodas de Seda',
+  13: 'Bodas de Linho ou Renda',
+  14: 'Bodas de Marfim',
+  15: 'Bodas de Cristal',
+  20: 'Bodas de Porcelana',
+  25: 'Bodas de Prata',
+  30: 'Bodas de Pérola',
+  35: 'Bodas de Coral',
+  40: 'Bodas de Rubi',
+  45: 'Bodas de Safira',
+  50: 'Bodas de Ouro',
+  55: 'Bodas de Esmeralda',
+  60: 'Bodas de Diamante',
+  65: 'Bodas de Platina',
+  70: 'Bodas de Vinho',
+  75: 'Bodas de Brilhante',
+  80: 'Bodas de Carvalho',
+};
+
+String? bodasName(int months) {
+  if (months <= 0) return null;
+  if (months < 12) return _monthlyBodas[months];
+  if (months % 12 != 0) return null;
+  return _yearlyBodas[months ~/ 12];
+}
+
+List<({String label, String? bodas})> milestoneDetails(
   DateTime day,
   String? start,
   String? wedding,
   RelationshipMode mode,
 ) {
-  final labels = <String>[];
+  final items = <({String label, String? bodas})>[];
   void check(String? raw, String label) {
     if (raw == null) return;
     final from = DateTime.parse(raw);
@@ -19,21 +71,30 @@ List<String> milestones(
     final last = DateUtils.getDaysInMonth(day.year, day.month);
     if (day.day != (from.day > last ? last : from.day)) return;
     final years = months ~/ 12;
-    labels.add(
-      '${years == 0
-          ? months == 1
-                ? "1 mês"
-                : "$months meses"
-          : years == 1
-          ? "1 ano"
-          : "$years anos"} $label',
-    );
+    items.add((
+      label:
+          '${years == 0
+              ? months == 1
+                    ? "1 mês"
+                    : "$months meses"
+              : years == 1
+              ? "1 ano"
+              : "$years anos"} $label',
+      bodas: bodasName(months),
+    ));
   }
 
   check(start, mode == RelationshipMode.dating ? 'de namoro' : 'juntos');
   if (mode == RelationshipMode.marriage) check(wedding, 'de casamento');
-  return labels;
+  return items;
 }
+
+List<String> milestones(
+  DateTime day,
+  String? start,
+  String? wedding,
+  RelationshipMode mode,
+) => [for (final item in milestoneDetails(day, start, wedding, mode)) item.label];
 
 class AgendaController {
   static const channel = MethodChannel('br.com.miauapps.miau_couple/agenda');

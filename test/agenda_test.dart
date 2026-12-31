@@ -25,6 +25,32 @@ void main() {
       ['5 anos juntos', '1 ano de casamento'],
     );
   });
+  test('Retorna nomes de bodas mensais e anuais', () {
+    expect(bodasName(1), 'Bodas de Beijinho');
+    expect(bodasName(3), 'Bodas de Algodão-Doce');
+    expect(bodasName(6), 'Bodas de Plumas');
+    expect(bodasName(9), 'Bodas de Maternidade');
+    expect(bodasName(11), 'Bodas de Chiclete');
+    expect(bodasName(12), 'Bodas de Papel');
+    expect(bodasName(60), 'Bodas de Madeira');
+    expect(bodasName(12 * 15), 'Bodas de Cristal');
+    expect(bodasName(12 * 25), 'Bodas de Prata');
+    expect(bodasName(12 * 50), 'Bodas de Ouro');
+    expect(bodasName(12 * 80), 'Bodas de Carvalho');
+    expect(bodasName(13), isNull);
+    expect(
+      milestoneDetails(
+        DateTime(2025, 2, 28),
+        '2020-02-29',
+        '2024-02-29',
+        RelationshipMode.marriage,
+      ),
+      [
+        (label: '5 anos juntos', bodas: 'Bodas de Madeira'),
+        (label: '1 ano de casamento', bodas: 'Bodas de Papel'),
+      ],
+    );
+  });
   testWidgets('Ajuda acompanha a página e fecha sem mudar de aba', (
     tester,
   ) async {

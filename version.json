@@ -1,10 +1,10 @@
 {
-  "version": "0.1.4",
-  "versionCode": 5,
-  "tag": "miau-couple-v0.1.4",
-  "apkName": "Miau-Duo-0.1.4.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.4/Miau-Duo-0.1.4.apk",
+  "version": "0.1.5",
+  "versionCode": 6,
+  "tag": "miau-couple-v0.1.5",
+  "apkName": "Miau-Duo-0.1.5.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.5/Miau-Duo-0.1.5.apk",
   "size": 0,
   "sha256": "",
-  "notes": "Novos humores e gatinhos (Tranquilo(a), Com saudade, Com sono e Ansioso(a)), seletor completo de emojis nos campos de texto, curtir e comentar respostas e memórias do par, preservação da última aba aberta, selo de bodas no coração do calendário e aviso automático quando houver nova versão."
+  "notes": "Exibe o nome das bodas mensais (1 a 11 meses) e anuais (1 a 80 anos) no card do dia selecionado e na acessibilidade do calendário."
 }

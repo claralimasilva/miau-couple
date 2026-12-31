@@ -1635,7 +1635,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);},visible:()=>mounted&&tab==1,clock:widget.clock);
-  List<String> celebrations(DateTime day)=>milestones(day,relationshipStart,relationshipWedding,relationshipMode);
+  List<({String label, String? bodas})> celebrationDetails(DateTime day)=>milestoneDetails(day,relationshipStart,relationshipWedding,relationshipMode);
   String? get calendarScope {
     if(!canShare(SharedCategory.calendar))return null;
     final state=sharedConnection!;
@@ -1783,7 +1783,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 final day = index - 7 - offset + 1;
                 if (day < 1 || day > days) return const SizedBox.shrink();
                 final date = DateTime(month.year, month.month, day);
-                final special=celebrations(date);
+                final special=celebrationDetails(date);
                 final dateId=dayKey(date);
                 final marked = data.intimateDays.contains(dateId);
                 final peerMarked=peerDays.contains(dateId);
@@ -1792,7 +1792,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 final chosen = DateUtils.isSameDay(selectedDay, date);
                 return Semantics(
                   label:
-                      '${locale.formatFullDate(date)}${special.isEmpty?'':', ${special.join(', ')}'}${hasEvent?', compromisso':''}${marked ? ', meu registro' : ''}${peerMarked?', registro do meu par':''}${hasPeerEvent?', evento do meu par':''}',
+                      '${locale.formatFullDate(date)}${special.isEmpty?'':', ${special.map((s)=>s.bodas==null?s.label:'${s.label} (${s.bodas})').join(', ')}'}${hasEvent?', compromisso':''}${marked ? ', meu registro' : ''}${peerMarked?', registro do meu par':''}${hasPeerEvent?', evento do meu par':''}',
                   selected: chosen,
                   button: true,
 
@@ -1821,7 +1821,7 @@ class _CoupleShellState extends State<CoupleShell> {
                                 ]),
                                 if(special.isNotEmpty)
                                   Text(
-                                    special.first.split(' ').take(2).join(' ').replaceFirst(' meses', 'm').replaceFirst(' mês', 'm').replaceFirst(' anos', 'a').replaceFirst(' ano', 'a'),
+                                    special.first.label.split(' ').take(2).join(' ').replaceFirst(' meses', 'm').replaceFirst(' mês', 'm').replaceFirst(' anos', 'a').replaceFirst(' ano', 'a'),
                                     maxLines: 1,
                                     style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: colors.primary, height: 1.0),
                                   ),
@@ -1846,17 +1846,34 @@ class _CoupleShellState extends State<CoupleShell> {
               locale.formatFullDate(selectedDay),
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            for(final label in celebrations(selectedDay))
+            for(final item in celebrationDetails(selectedDay))
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.favorite, size: 18, color: colors.primary),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(Icons.favorite, size: 18, color: colors.primary),
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        label,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(color: colors.primary),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.label,
+                            style: Theme.of(context).textTheme.titleMedium?.copyWith(color: colors.primary),
+                          ),
+                          if (item.bodas case final bodas?)
+                            Text(
+                              bodas,
+                              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                color: colors.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ],
