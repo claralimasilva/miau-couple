@@ -11,17 +11,31 @@ import javax.net.ssl.*;
  * The invitation UUID is exchanged inside TLS, never as a relay credential. */
 final class PairTunnel {
     static final String PREFIX="miau-duo-v1:";
+    static final String LINK_PREFIX="miau-duo://conectar/";
     record Invite(String pin,String id,String room){
         Invite {
             if(!LanState.validPin(pin)||!LanState.validId(id)||!LanState.validPin(room))
                 throw new IllegalArgumentException("Invalid QR");
         }
         String qr(){return PREFIX+pin+":"+id+":"+room;}
+        String link(){return LINK_PREFIX+pin+"/"+id+"/"+room;}
         static Invite parse(String text){
-            if(text==null||text.length()>200||!text.startsWith(PREFIX))throw new IllegalArgumentException();
-            String[] parts=text.substring(PREFIX.length()).split(":",-1);
-            if(parts.length!=3)throw new IllegalArgumentException();
-            return new Invite(parts[0],parts[1],parts[2]);
+            if(text==null)throw new IllegalArgumentException();
+            String value=text.trim();
+            if(value.length()>200)throw new IllegalArgumentException();
+            if(value.startsWith(PREFIX)){
+                String[] parts=value.substring(PREFIX.length()).split(":",-1);
+                if(parts.length!=3)throw new IllegalArgumentException();
+                return new Invite(parts[0],parts[1],parts[2]);
+            }
+            if(value.startsWith(LINK_PREFIX)){
+                String rest=value.substring(LINK_PREFIX.length());
+                if(rest.endsWith("/"))rest=rest.substring(0,rest.length()-1);
+                String[] parts=rest.split("/",-1);
+                if(parts.length!=3)throw new IllegalArgumentException();
+                return new Invite(parts[0],parts[1],parts[2]);
+            }
+            throw new IllegalArgumentException();
         }
     }
     static String token(){

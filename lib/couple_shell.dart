@@ -212,11 +212,22 @@ class _CoupleShellState extends State<CoupleShell> {
         sharedEnabled = features.enabled;
       });
       await refreshLan();
+      if (mounted && sharedEnabled && widget.vault is AndroidVault) {
+        unawaited(checkPendingInvite());
+      }
     } catch (_) {
       if (mounted) lanStatus.value = unavailableLanStatus;
     } finally {
       probingShared = false;
     }
+  }
+
+  Future<void> checkPendingInvite() async {
+    final link = widget.shared;
+    if (!sharedCurrent || link == null || widget.vault is! AndroidVault || lanPanelOpen || lanBusy) return;
+    final pending = await link.takePendingInvite();
+    if (!sharedCurrent || pending == null || pending.isEmpty || lanPanelOpen || lanBusy) return;
+    await showSharedPanel(initialInvite: pending);
   }
 
   bool get sharedCurrent => mounted && sharedEnabled && widget.shared != null;
@@ -473,18 +484,20 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
-  Future<void> showSharedPanel({LanPanelLaunch? launch}) async {
+  Future<void> showSharedPanel({LanPanelLaunch? launch, String? initialInvite}) async {
     final link=widget.shared;
     final camera=widget.lan;
     if(!sharedCurrent||link==null||camera==null||lanBusy||lanPanelOpen) return;
-    final onboarding=data.welcomeStep==WelcomeStep.connect;
+    final startStep=data.welcomeStep;
+    final onboarding=startStep!=WelcomeStep.complete;
     ++lanRevision;
     lanReading=false;
     setState((){lanPanelOpen=true;peerCalendar=null;calendarReadAt=null;autoAnswerChoice=null;peerDisplayName=null;});
     try {
       final skip=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>SharedPairPanel(
         link:link,camera:camera,current:()=>sharedCurrent&&lanPanelOpen,
-        onboarding:onboarding,launch:launch,currentProfile:currentProfileSeed,
+        onboarding:onboarding,launch:launch,initialInvite:initialInvite,
+        currentProfile:currentProfileSeed,
       )));
       if(!sharedCurrent) return;
       var latest=await link.connection();
@@ -494,8 +507,15 @@ class _CoupleShellState extends State<CoupleShell> {
         if(!sharedCurrent) return;
         latest=await link.connection();
       }
-      if(skip==true&&onboarding&&sharedCurrent&&data.welcomeStep==WelcomeStep.connect) {
-        await widget.save((d)=>d.welcomeStep=WelcomeStep.complete);
+      if(onboarding&&sharedCurrent) {
+        if(latest.ready&&(startStep==WelcomeStep.intro||data.welcomeStep==WelcomeStep.intro||
+            (data.welcomeStep==WelcomeStep.connect&&data.profile.name.isEmpty))) {
+          await widget.save((d)=>d.welcomeStep=WelcomeStep.profile);
+        } else if(latest.ready&&skip==true&&data.welcomeStep==WelcomeStep.connect) {
+          await widget.save((d)=>d.welcomeStep=WelcomeStep.complete);
+        } else if(skip==true&&data.welcomeStep==WelcomeStep.connect) {
+          await widget.save((d)=>d.welcomeStep=WelcomeStep.complete);
+        }
       }
       if(sharedCurrent) await refreshShared(afterAction:true);
     } catch (_) {
@@ -874,11 +894,33 @@ class _CoupleShellState extends State<CoupleShell> {
 
   int? stamp;
   int quiet=0;
+  int probeRetryTick=0;
   bool checking=false;
   Future<void> pollChanges() async {
     if(lanPanelOpen&&sharedEnabled)return;
+    if(!sharedCapabilityKnown&&widget.shared!=null&&!probingShared){
+      if(++probeRetryTick>=5){
+        probeRetryTick=0;
+        unawaited(probeShared());
+      }
+      return;
+    }
     if(!Platform.isAndroid||widget.vault is! AndroidVault){await refreshLan();return;}
-    if(!sharedCurrent||sharedConnection?.ready!=true){await refreshLan();return;}
+    if(!sharedCurrent||sharedConnection?.ready!=true){
+      if(sharedCurrent&&!lanPanelOpen&&!lanBusy){
+        try{
+          final version=await widget.shared!.changeVersion();
+          if(version!=stamp){
+            stamp=version;
+            unawaited(checkPendingInvite());
+            if(lanPanelOpen)return;
+          }
+        }on MissingPluginException { /* Legacy transport */ }
+        on PlatformException {stamp=null;}
+      }
+      await refreshLan();
+      return;
+    }
     if(checking||lanBusy||lanReading)return;
     checking=true;
     try{
@@ -889,13 +931,17 @@ class _CoupleShellState extends State<CoupleShell> {
           if(!visibleResourceCategories.any((c)=>sharedConnection?.grants[c]?.mutual==true&&peerResources[c]==null))return;
         }
       }
-      if(version!=stamp){peerReadAt.clear();calendarReadAt=null;}
+      if(version!=stamp){
+        peerReadAt.clear();
+        calendarReadAt=null;
+        unawaited(checkPendingInvite());
+      }
       quiet=0;
       stamp=version;
     }on MissingPluginException { /* Legacy transport */ }
     on PlatformException {stamp=null;}
     finally{checking=false;}
-    if(mounted)await refreshLan();
+    if(mounted&&!lanPanelOpen)await refreshLan();
   }
 
   void go(int value) => setState(() {
@@ -1508,7 +1554,7 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
-  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);},visible:()=>mounted&&tab==1);
+  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);},visible:()=>mounted&&tab==1,clock:widget.clock);
   List<String> celebrations(DateTime day)=>milestones(day,relationshipStart,relationshipWedding,relationshipMode);
   String? get calendarScope {
     if(!canShare(SharedCategory.calendar))return null;

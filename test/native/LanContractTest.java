@@ -381,7 +381,11 @@ public final class LanContractTest {
         String pin=LanTls.fingerprint(a.certificate()),other=LanTls.fingerprint(b.certificate());
         var invite=new PairTunnel.Invite(pin,EPOCH,PairTunnel.token());
         check(invite.equals(PairTunnel.Invite.parse(invite.qr())));
+        check(invite.equals(PairTunnel.Invite.parse(invite.link())));
+        check(invite.equals(PairTunnel.Invite.parse(invite.link()+"/")));
+        check(invite.link().startsWith("miau-duo://conectar/"));
         rejects(()->PairTunnel.Invite.parse("miau-couple-lan-v2:127.0.0.1"));
+        rejects(()->PairTunnel.Invite.parse("miau-duo://conectar/bad/id/room"));
         var packets=new java.util.concurrent.ConcurrentHashMap<String,String>();
         AtomicReference<String> server=new AtomicReference<>(),guest=new AtomicReference<>();
         InternetRelay.Rpc rpc=(op,box,actor,body)->{

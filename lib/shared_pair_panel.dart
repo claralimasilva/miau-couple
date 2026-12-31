@@ -37,6 +37,7 @@ class SharedPairPanel extends StatefulWidget {
     required this.camera,
     required this.current,
     this.launch,
+    this.initialInvite,
     this.onboarding = false,
     this.currentProfile,
   });
@@ -45,6 +46,7 @@ class SharedPairPanel extends StatefulWidget {
   final LanLink camera;
   final bool Function() current;
   final LanPanelLaunch? launch;
+  final String? initialInvite;
   final bool onboarding;
   // Typed local singleton values only, never a CoupleData/profile object.
   final Map<SharedCategory,SharedPayload> Function()? currentProfile;
@@ -70,6 +72,7 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
   static const background = MethodChannel('br.com.miauapps.miau_couple/background');
   String? transport;
   bool starting = false;
+  bool linkCopied = false;
   String? transportError;
 
   Future<void> changeTransport(SharedConnection displayed, bool active) async {
@@ -147,10 +150,22 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       await refresh();
       if (!current || state == null || state!.ready ||
           state!.pairingPhase != 'NONE' || state!.scope != null) return;
+      final incoming = widget.initialInvite;
+      if (incoming != null && incoming.isNotEmpty) {
+        final normalized = normalizeInviteInput(incoming);
+        if (normalized != null) {
+          await connectInvite(normalized);
+        } else if (current) {
+          setState(() => pairingError = 'Link de convite inválido. Peça um novo link ao seu par.');
+        }
+        return;
+      }
       if (widget.launch == LanPanelLaunch.invite) {
         await run(() => widget.link.invite(stillCurrent: () => current));
       } else if (widget.launch == LanPanelLaunch.scan) {
         await scan();
+      } else if (widget.launch == LanPanelLaunch.paste) {
+        await pasteLink();
       }
     });
     poll = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -300,6 +315,38 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
     }
     if (scanned != null && current) {
       await connectInvite(scanned);
+    }
+  }
+
+  Future<void> copyInviteLink(String inviteLink) async {
+    await Clipboard.setData(ClipboardData(text: inviteLink));
+    if (!current) return;
+    setState(() => linkCopied = true);
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Link copiado! Envie para seu par em até 2 minutos.'),
+        ),
+      );
+  }
+
+  Future<void> shareLink(String inviteLink) async {
+    final shared = await widget.link.shareInviteLink(inviteLink);
+    if (!shared && current) {
+      await copyInviteLink(inviteLink);
+    }
+  }
+
+  Future<void> pasteLink() async {
+    if (!current || busy || connecting) return;
+    final invited = await showDialog<String>(
+      context: context,
+      builder: (_) => const _PasteInviteDialog(),
+    );
+    if (invited != null && current) {
+      await connectInvite(invited);
     }
   }
 
@@ -572,6 +619,8 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                 const SizedBox(height:20),
                 FilledButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Ler novo QR')),
                 const SizedBox(height:12),
+                OutlinedButton.icon(onPressed:busy?null:pasteLink,icon:const Icon(Icons.link),label:const Text('Colar novo link')),
+                const SizedBox(height:12),
                 OutlinedButton(onPressed:busy?null:()=>setState(()=>pairingError=null),child:const Text('Outras opções')),
               ]else if(connecting||leavingScanner)...[
                 const SizedBox(height:24),
@@ -613,6 +662,48 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                       child:Semantics(label:'QR de conexão válido por dois minutos',image:true,
                         child:CustomPaint(painter:LanQrPainter(displayed.matrix)))));
                   }),
+                  if(inviteLinkFromQr(displayed.qr) case final String inviteLink)...[
+                    const SizedBox(height:16),
+                    Text('Ou envie este link',style:Theme.of(context).textTheme.titleMedium,textAlign:TextAlign.center),
+                    const SizedBox(height:4),
+                    const Text(
+                      'Ideal para casais que moram longe. Válido por 2 minutos.',
+                      textAlign:TextAlign.center,
+                    ),
+                    const SizedBox(height:10),
+                    Container(
+                      padding:const EdgeInsets.all(12),
+                      decoration:BoxDecoration(
+                        color:colors.secondaryContainer,
+                        border:Border.all(color:colors.outlineVariant),
+                        borderRadius:BorderRadius.circular(14),
+                      ),
+                      child:SelectableText(
+                        inviteLink,
+                        key:const ValueKey('shared-invite-link'),
+                        textAlign:TextAlign.center,
+                        style:TextStyle(fontSize:12,color:colors.onSecondaryContainer),
+                      ),
+                    ),
+                    const SizedBox(height:10),
+                    Wrap(
+                      alignment:WrapAlignment.center,
+                      spacing:10,
+                      runSpacing:10,
+                      children:[
+                        FilledButton.tonalIcon(
+                          onPressed:busy?null:()=>copyInviteLink(inviteLink),
+                          icon:Icon(linkCopied?Icons.check:Icons.copy),
+                          label:Text(linkCopied?'Link copiado':'Copiar link'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed:busy?null:()=>shareLink(inviteLink),
+                          icon:const Icon(Icons.share),
+                          label:const Text('Enviar link'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ] else if(displayed.phase=='confirm'||displayed.phase=='waiting') ...[
                   const SizedBox(height:12),
                   Text('Os códigos são iguais?',style:Theme.of(context).textTheme.titleLarge),
@@ -626,10 +717,13 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                 ] else if(!active&&(displayed.pairingPhase=='NONE'||displayed.pairingPhase=='READY'||displayed.pairingPhase=='PENDING')) ...[
                   const SizedBox(height:12),
                   FilledButton.icon(onPressed:busy?null:()=>run(()=>widget.link.invite(stillCurrent:()=>current)),
-                    icon:const Icon(Icons.qr_code_2),label:const Text('Mostrar meu QR')),
+                    icon:const Icon(Icons.qr_code_2),label:const Text('Mostrar QR ou link')),
                   const SizedBox(height:12),
                   OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),
                     label:const Text('Ler QR do meu par')),
+                  const SizedBox(height:12),
+                  OutlinedButton.icon(onPressed:busy?null:pasteLink,icon:const Icon(Icons.link),
+                    label:const Text('Entrar com link de convite')),
                 ],
                 if(active)const SizedBox(height:12),
                 if(active)
@@ -667,4 +761,87 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       ),
     );
   }
+}
+
+class _PasteInviteDialog extends StatefulWidget {
+  const _PasteInviteDialog();
+
+  @override
+  State<_PasteInviteDialog> createState() => _PasteInviteDialogState();
+}
+
+class _PasteInviteDialogState extends State<_PasteInviteDialog> {
+  final controller = TextEditingController();
+  String? dialogError;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('Entrar com link'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Cole o link de conexão (ou a mensagem) que seu par enviou. O convite vale por 2 minutos.',
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const ValueKey('shared-invite-link-input'),
+          controller: controller,
+          maxLines: 3,
+          minLines: 1,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            hintText: 'miau-duo://conectar/...',
+            errorText: dialogError,
+            suffixIcon: IconButton(
+              tooltip: 'Colar',
+              icon: const Icon(Icons.content_paste),
+              onPressed: () async {
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final text = data?.text;
+                if (mounted && text != null && text.isNotEmpty) {
+                  setState(() {
+                    controller.text = text;
+                    dialogError = null;
+                  });
+                }
+              },
+            ),
+          ),
+          onChanged: (_) {
+            if (dialogError != null) setState(() => dialogError = null);
+          },
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(
+        onPressed: () {
+          final normalized = normalizeInviteInput(controller.text);
+          if (normalized == null) {
+            setState(
+              () => dialogError =
+                  'Link inválido. Confira o convite enviado pelo seu par.',
+            );
+            return;
+          }
+          Navigator.pop(context, normalized);
+        },
+        child: const Text('Conectar'),
+      ),
+    ],
+  );
 }

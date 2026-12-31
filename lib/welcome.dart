@@ -350,6 +350,16 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
   bool get blocked => busy || widget.saving || widget.lanBusy;
 
   @override
+  void didUpdateWidget(covariant WelcomeFlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.data.welcomeStep != widget.data.welcomeStep &&
+        widget.data.welcomeStep != step) {
+      step = widget.data.welcomeStep;
+      error = null;
+    }
+  }
+
+  @override
   void dispose() {
     draft.dispose();
     super.dispose();
@@ -496,6 +506,19 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
 
   List<Widget> profile() => [
     heading('Como devemos te chamar?'),
+    if (widget.sharedMode)
+      ValueListenableBuilder<LanStatus>(
+        valueListenable: widget.lanStatus,
+        builder: (context, status, _) => status.paired
+            ? const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: PrivacyNote(
+                  text:
+                      'Vínculo confirmado! Crie seu perfil abaixo para entrar no $appName.',
+                ),
+              )
+            : const SizedBox.shrink(),
+      ),
     const SizedBox(height: 20),
     LocalProfileFields(draft: draft, enabled: !blocked),
   ];
@@ -672,8 +695,10 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
               onPressed: blocked
                   ? null
                   : () => widget.openLan(LanPanelLaunch.invite),
-              child: const Text(
-                'Gerar QR neste celular',
+              child: Text(
+                widget.sharedMode
+                    ? 'Gerar QR ou link neste celular'
+                    : 'Gerar QR neste celular',
                 textAlign: TextAlign.center,
               ),
             ),
@@ -687,6 +712,19 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
                 textAlign: TextAlign.center,
               ),
             ),
+            if (widget.sharedMode) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: blocked
+                    ? null
+                    : () => widget.openLan(LanPanelLaunch.paste),
+                icon: const Icon(Icons.link),
+                label: const Text(
+                  'Entrar com link de convite',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -708,15 +746,107 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
     });
   }
 
+  Future<void> joinByLink() async {
+    if(blocked)return;
+    await advance(WelcomeStep.connect);
+    if(!mounted||step!=WelcomeStep.connect)return;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&step==WelcomeStep.connect&&!blocked)widget.openLan(LanPanelLaunch.paste);
+    });
+  }
+
+  Future<void> joinFromIntro() async {
+    if(blocked)return;
+    final choice = await showModalBottomSheet<LanPanelLaunch>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Entrar com o convite do meu par',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Depois de conectar, você vai criar seu perfil antes de entrar no $appName.',
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(context, LanPanelLaunch.scan),
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Escanear QR Code'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(context, LanPanelLaunch.paste),
+                icon: const Icon(Icons.link),
+                label: const Text('Colar link de convite'),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancelar'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (choice != null && mounted && !blocked) {
+      await widget.openLan(choice);
+    }
+  }
+
   Widget primaryAction() {
+    if (step == WelcomeStep.intro && widget.sharedMode && widget.lanAvailable) {
+      return ValueListenableBuilder<LanStatus>(
+        valueListenable: widget.lanStatus,
+        builder: (context, status, _) => status.paired
+            ? FilledButton(
+                onPressed: blocked ? null : () => advance(WelcomeStep.profile),
+                child: const Text('Criar meu perfil'),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton(
+                    onPressed:
+                        blocked ? null : () => advance(WelcomeStep.profile),
+                    child: const Text('Começar'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: blocked ? null : joinFromIntro,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('Entrar com QR ou link'),
+                  ),
+                ],
+              ),
+      );
+    }
     if(step==WelcomeStep.profile&&widget.sharedMode&&widget.lanAvailable){
-      return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        FilledButton(onPressed:blocked?null:()=>advance(WelcomeStep.relationship),
-          child:const Text('Criar nosso espaço')),
-        const SizedBox(height:12),
-        OutlinedButton.icon(onPressed:blocked?null:joinByQr,
-          icon:const Icon(Icons.qr_code_scanner),label:const Text('Entrar com o QR do meu par')),
-      ]);
+      return ValueListenableBuilder<LanStatus>(
+        valueListenable: widget.lanStatus,
+        builder: (context, status, _) => status.paired
+            ? FilledButton(
+                onPressed: blocked ? null : () => advance(WelcomeStep.complete),
+                child: const Text('Salvar perfil e entrar'),
+              )
+            : Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                FilledButton(onPressed:blocked?null:()=>advance(WelcomeStep.relationship),
+                  child:const Text('Criar nosso espaço')),
+                const SizedBox(height:12),
+                OutlinedButton.icon(onPressed:blocked?null:joinByQr,
+                  icon:const Icon(Icons.qr_code_scanner),label:const Text('Entrar com o QR do meu par')),
+                const SizedBox(height:6),
+                TextButton.icon(onPressed:blocked?null:joinByLink,
+                  icon:const Icon(Icons.link),label:const Text('Entrar com link do meu par')),
+              ]),
+      );
     }
     if (step == WelcomeStep.connect) {
       return ValueListenableBuilder<LanStatus>(
@@ -798,10 +928,10 @@ class _WelcomeFlowState extends State<WelcomeFlow> {
               : progress(),
           actions: [
             switch(step){
-              WelcomeStep.intro=>const PageHelp('Boas-vindas',['Toque em Começar para criar seu perfil e escolher as datas do relacionamento.','Você pode conectar o celular do seu par agora ou depois, na aba Nós.']),
-              WelcomeStep.profile=>const PageHelp('Seu perfil',['Cada pessoa preenche o próprio perfil. Escolha como quer aparecer no app.','Se seu par já cadastrou as datas, escolha Entrar com o QR do meu par. Você só precisa preencher seu perfil.']),
+              WelcomeStep.intro=>const PageHelp('Boas-vindas',['Toque em Começar para criar seu perfil e escolher as datas do relacionamento.','Se seu par já criou o espaço, toque em Entrar com QR ou link. Depois de conectar, você cria seu perfil antes de entrar.']),
+              WelcomeStep.profile=>const PageHelp('Seu perfil',['Cada pessoa preenche o próprio perfil. Escolha como quer aparecer no app.','Se seu par já cadastrou as datas, escolha Entrar com o QR do meu par ou Entrar com link do meu par.']),
               WelcomeStep.relationship=>PageHelp('A história de vocês',['Escolha como vocês definem a relação. Use Alterar para mudar de opção.',mode.description,'Informe o início da relação para ver a contagem de dias. Em Casamento, você também pode indicar a data da cerimônia.']),
-              _=>const PageHelp('Conexão',['Com os dois celulares conectados à internet, mostre o QR em um e leia no outro.','Compare os códigos nos dois celulares e confirme apenas se forem iguais.']),
+              _=>const PageHelp('Conexão',['Com os dois celulares conectados à internet, mostre o QR ou envie o link para seu par clicar e conectar.','Compare os códigos nos dois celulares e confirme apenas se forem iguais.']),
             },
             const SizedBox(width:8),
             IconButton(

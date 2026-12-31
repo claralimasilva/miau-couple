@@ -44,6 +44,20 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
   }
 
   @override
+  void didUpdateWidget(covariant SharedPeerPanel oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.category!=widget.category||
+       oldWidget.recordId!=widget.recordId||
+       oldWidget.listCategory!=widget.listCategory||
+       !oldWidget.scope.same(widget.scope)){
+      stamp=null;
+      rows=null;
+      error=null;
+      unawaited(refresh());
+    }
+  }
+
+  @override
   void dispose(){poll?.cancel();rows=null;super.dispose();}
 
   Future<void> refresh() async {
@@ -86,6 +100,10 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
 
   String date(String day) {
     if(day.isEmpty)return 'Sem data';
+    if(day.length>=10&&isCivilDate(day.substring(0,10))){
+      final civil=DateTime.tryParse(day.substring(0,10));
+      if(civil!=null)return MaterialLocalizations.of(context).formatShortDate(civil);
+    }
     final parsed=DateTime.tryParse(day);
     return parsed==null?'Data indisponível':MaterialLocalizations.of(context).formatShortDate(parsed.toLocal());
   }
@@ -98,7 +116,7 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
       SharedIntimacyPayload p => ('Dia registrado pelo meu par',date(p.day)),
       SharedAnswerPayload p => (p.prompt,p.response),
       SharedEntryPayload p => (p.title,'${p.day.isEmpty?'':date(p.day)}${p.done?' · Concluído':''}\n${p.note}'),
-      SharedDatesPayload p => ('Datas propostas pelo meu par','Juntos desde: ${date(p.start)}\n${p.wedding.isEmpty?'': 'Casamento: ${date(p.wedding)}'}'),
+      SharedDatesPayload p => ('Datas informadas pelo meu par','Juntos desde: ${date(p.start)}\n${p.wedding.isEmpty?'': 'Casamento: ${date(p.wedding)}'}'),
       SharedNamePayload p => ('Nome exibido',p.displayName),
       SharedDailyPayload _ => ('Pergunta do dia','Consulte a pergunta verificada na tela de Perguntas.'),
       SharedQuestionPayload p => ('Pergunta personalizada',p.prompt),

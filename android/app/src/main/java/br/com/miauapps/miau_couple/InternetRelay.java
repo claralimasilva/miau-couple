@@ -43,7 +43,7 @@ final class InternetRelay {
         // Values are internally generated ASCII tokens, UUIDs or unwrapped Base64.
         String json="{\"op\":\""+op+"\",\"cap\":\""+cap+"\",\"mid\":\""+id+"\",\"body\":\""+body+"\"}";
         byte[] bytes=json.getBytes(StandardCharsets.US_ASCII);
-        HttpsURLConnection connection=(HttpsURLConnection)new URL(endpoint).openConnection();
+        HttpsURLConnection connection=(HttpsURLConnection)java.net.URI.create(endpoint).toURL().openConnection();
         try{
             connection.setConnectTimeout(8000);connection.setReadTimeout(12000);
             connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);

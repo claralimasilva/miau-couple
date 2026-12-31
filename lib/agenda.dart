@@ -37,7 +37,8 @@ List<String> milestones(
 
 class AgendaController {
   static const channel = MethodChannel('br.com.miauapps.miau_couple/agenda');
-  AgendaController(this.repaint, this.notify,{this.visible}) {
+  AgendaController(this.repaint, this.notify,{this.visible, DateTime Function()? clock})
+      : _clock = clock ?? DateTime.now {
     channel.setMethodCallHandler((call) async {
       if(call.method!='changed'||disposed)return;
       if(!busy)await sync();
@@ -47,6 +48,7 @@ class AgendaController {
     });
   }
   final bool Function()? visible;
+  final DateTime Function() _clock;
   int? id;
   String? scope,incoming;
   Future<void> shareGoogle(bool enabled,String grant,DateTime month)=>action(()async{
@@ -99,7 +101,7 @@ class AgendaController {
     if (!force &&
         key == day &&
         loaded != null &&
-        DateTime.now().difference(loaded!).inSeconds < 60)
+        _clock().difference(loaded!).inSeconds < 60)
       return;
     final token = ++serial;
     if (key != day) {
@@ -116,7 +118,7 @@ class AgendaController {
       name = map?['name'];
       write = map?['write'] == true;
       events = (map?['events'] as List? ?? []).cast<Map>();
-      loaded = DateTime.now();
+      loaded = _clock();
       failed = false;
     } on MissingPluginException {
       return;

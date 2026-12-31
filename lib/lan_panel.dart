@@ -12,7 +12,7 @@ import 'lan_link.dart';
 
 typedef LanAction = Future<bool> Function(String method, [String? value]);
 
-enum LanPanelLaunch { invite, scan }
+enum LanPanelLaunch { invite, scan, paste }
 
 class LanPairPanel extends StatefulWidget {
   const LanPairPanel({

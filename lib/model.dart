@@ -185,17 +185,21 @@ class Entry {
   final bool done;
   final ListCategory category;
 
-  factory Entry.fromJson(Map<String, dynamic> json) => Entry(
-    json['id'],
-    ItemKind.values.byName(json['kind']),
-    json['title'],
-    json['note'],
-    json['date'],
-    done: json['done'],
-    category: json['category'] == null
-        ? ListCategory.general
-        : ListCategory.values.byName(json['category']),
-  );
+  factory Entry.fromJson(Map<String, dynamic> json) {
+    final done = json['done'];
+    if (done is! bool) throw const FormatException('Estado do item inválido');
+    return Entry(
+      json['id'],
+      ItemKind.values.byName(json['kind']),
+      json['title'],
+      json['note'],
+      json['date'],
+      done: done,
+      category: json['category'] == null
+          ? ListCategory.general
+          : ListCategory.values.byName(json['category']),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -299,7 +303,11 @@ class CoupleData {
     final day=dayKey(now);
     final existing=soloQuestions[day];
     if(existing!=null)return existing.question;
-    if(soloQuestions.length>=3650||soloQuestions.keys.any((d)=>d.compareTo(day)>0)) {
+    if(soloQuestions.keys.any((d)=>d.compareTo(day)>0)) {
+      final latest=soloQuestions.keys.reduce((a,b)=>a.compareTo(b)>=0?a:b);
+      return soloQuestions[latest]!.question;
+    }
+    if(soloQuestions.length>=3650) {
       throw const FormatException('Histórico de perguntas indisponível para esta data');
     }
     final eligible=[
@@ -419,6 +427,13 @@ class CoupleData {
     final json = jsonDecode(raw) as Map<String, dynamic>;
     if (json['version'] != 1)
       throw const FormatException('Versão de dados desconhecida');
+    if (json['dark'] is! bool) {
+      throw const FormatException('Tema salvo inválido');
+    }
+    final nextId = json['nextId'];
+    if (nextId is! int || nextId < 1) {
+      throw const FormatException('Identificador local inválido');
+    }
     return CoupleData()
       ..mode = RelationshipMode.values.byName(json['mode'])
       // Old encrypted snapshots have no welcome marker: keep them usable.
@@ -428,12 +443,12 @@ class CoupleData {
       ..profile = json['profile'] == null
           ? const LocalProfile()
           : LocalProfile.fromJson(json['profile'] as Map<String, dynamic>)
-      ..dark = json['dark']
+      ..dark = json['dark'] as bool
       ..start = json['start']
       ..wedding = json['wedding']
       ..skippedDailyKey = json['skippedDailyKey']
       ..cats = json['cats']
-      ..nextId = json['nextId']
+      ..nextId = nextId
       ..moods.addAll(
         (json['moods'] as Map<String, dynamic>).map(
           (key, value) => MapEntry(key, Mood.values.byName(value)),

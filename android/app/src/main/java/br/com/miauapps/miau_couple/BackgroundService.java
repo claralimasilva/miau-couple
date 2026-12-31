@@ -142,11 +142,12 @@ public final class BackgroundService extends JobService {
         Session old=active;
         active=null;
         wake();
+        long endToken=generation;
         if(old!=null){
             old.retire();
-            if(old.relay!=null)new Thread(()->{
-                try{if(active==null)old.relay.withdraw();}catch(Exception ignored){}
-            },"couple-withdraw").start();
+            if(old.relay!=null)pool.execute(()->{
+                try{if(active==null&&generation==endToken)old.relay.withdraw();}catch(Exception ignored){}
+            });
         }
 
         context.getSystemService(NotificationManager.class).cancel(902);
@@ -221,6 +222,8 @@ public final class BackgroundService extends JobService {
                               packet->store(this,s,packet,gate),gate,()->{}))break;
                     }
                 }
+            }catch(java.security.GeneralSecurityException|EOFException|IllegalArgumentException permanent){
+                retry=false;
             }catch(Exception unavailable){retry=true;}
             if(job==params){job=null;jobFinished(params,retry);}
         });

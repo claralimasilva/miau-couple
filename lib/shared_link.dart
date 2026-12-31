@@ -2,6 +2,46 @@ import 'package:flutter/services.dart';
 
 import 'shared_model.dart';
 
+const inviteQrPrefix = 'miau-duo-v1:';
+const inviteLinkPrefix = 'miau-duo://conectar/';
+
+final _inviteQrPattern = RegExp(
+  r'miau-duo-v1:([0-9a-fA-F]{64}):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}):([0-9a-fA-F]{64})',
+);
+final _inviteLinkPattern = RegExp(
+  r'miau-duo://conectar/([0-9a-fA-F]{64})/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/([0-9a-fA-F]{64})',
+);
+
+String? inviteLinkFromQr(String raw) {
+  final trimmed = raw.trim();
+  final qrMatch = _inviteQrPattern.firstMatch(trimmed);
+  if (qrMatch != null && qrMatch.start == 0 && qrMatch.end == trimmed.length) {
+    return '$inviteLinkPrefix${qrMatch.group(1)!.toLowerCase()}/${qrMatch.group(2)!.toLowerCase()}/${qrMatch.group(3)!.toLowerCase()}';
+  }
+  final linkMatch = _inviteLinkPattern.firstMatch(trimmed);
+  if (linkMatch != null &&
+      linkMatch.start == 0 &&
+      (linkMatch.end == trimmed.length ||
+          (linkMatch.end == trimmed.length - 1 && trimmed.endsWith('/')))) {
+    return '$inviteLinkPrefix${linkMatch.group(1)!.toLowerCase()}/${linkMatch.group(2)!.toLowerCase()}/${linkMatch.group(3)!.toLowerCase()}';
+  }
+  return null;
+}
+
+String? normalizeInviteInput(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final linkMatch = _inviteLinkPattern.firstMatch(trimmed);
+  if (linkMatch != null) {
+    return '$inviteLinkPrefix${linkMatch.group(1)!.toLowerCase()}/${linkMatch.group(2)!.toLowerCase()}/${linkMatch.group(3)!.toLowerCase()}';
+  }
+  final qrMatch = _inviteQrPattern.firstMatch(trimmed);
+  if (qrMatch != null) {
+    return '$inviteQrPrefix${qrMatch.group(1)!.toLowerCase()}:${qrMatch.group(2)!.toLowerCase()}:${qrMatch.group(3)!.toLowerCase()}';
+  }
+  return null;
+}
+
 class SharedCapabilities {
   const SharedCapabilities(this.enabled,this.resources);
   final bool enabled;
@@ -312,6 +352,27 @@ class SharedLink {
   }
   Future<void> invite({bool Function()? stillCurrent}) async { await _enabled('invite',null,stillCurrent); }
   Future<void> connect(String qr,{bool Function()? stillCurrent}) async { await _enabled('connect',{'qr':qr},stillCurrent); }
+  Future<String?> takePendingInvite() async {
+    try{
+      final raw=await _channel.invokeMethod<String>('takePendingInvite');
+      return raw==null?null:normalizeInviteInput(raw);
+    }on MissingPluginException{
+      return null;
+    }on PlatformException{
+      return null;
+    }
+  }
+  Future<bool> shareInviteLink(String link) async {
+    final normalized=inviteLinkFromQr(link);
+    if(normalized==null)return false;
+    try{
+      return await _channel.invokeMethod<bool>('shareInviteLink',{'link':normalized})==true;
+    }on MissingPluginException{
+      return false;
+    }on PlatformException{
+      return false;
+    }
+  }
   Future<void> confirm(SharedConnection displayed,{bool Function()? stillCurrent}) async {
     final proof=displayed.displayedProof;
     if(proof==null) throw const FormatException('Confirme o código exibido');

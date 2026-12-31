@@ -67,8 +67,20 @@ public class MainActivity extends FlutterActivity {
     private boolean permissionsChecked,returningFromSettings;
     private long seenArrivals=-1;
     private String tapped;
+    private String pendingInviteLink;
     private void captureTap(Intent intent){
-        if(intent==null||!"br.com.miauapps.OPEN_UPDATE".equals(intent.getAction()))return;
+        if(intent==null)return;
+        if(Intent.ACTION_VIEW.equals(intent.getAction())&&intent.getData()!=null){
+            String raw=intent.getDataString();
+            intent.setData(null);
+            try{
+                PairTunnel.Invite parsed=PairTunnel.Invite.parse(raw);
+                pendingInviteLink=parsed.link();
+                vault.sharedVersion++;
+            }catch(IllegalArgumentException ignored){}
+            return;
+        }
+        if(!"br.com.miauapps.OPEN_UPDATE".equals(intent.getAction()))return;
         String id=intent.getStringExtra("envelope");
         intent.removeExtra("envelope");
         if(id!=null&&LanState.validId(id)&&id.equals(BackgroundService.latest(this))){tapped=id;vault.sharedVersion++;}
@@ -270,6 +282,24 @@ public class MainActivity extends FlutterActivity {
                     return;
                 }
                 if("version".equals(call.method)){result.success(vault.sharedVersion);return;}
+                if("takePendingInvite".equals(call.method)){
+                    String invite=pendingInviteLink;
+                    pendingInviteLink=null;
+                    result.success(invite);
+                    return;
+                }
+                if("shareInviteLink".equals(call.method)){
+                    String raw=call.argument("link");
+                    PairTunnel.Invite parsed=PairTunnel.Invite.parse(raw);
+                    Intent send=new Intent(Intent.ACTION_SEND);
+                    send.setType("text/plain");
+                    String appTitle=BuildConfig.MIAU_COUPLE_OFFICIAL ? "Miau Duo" : "Miau Couple";
+                    send.putExtra(Intent.EXTRA_TEXT,
+                        "Clique neste link para conectar comigo no "+appTitle+" (válido por 2 minutos):\n"+parsed.link());
+                    startActivity(Intent.createChooser(send,"Enviar link de conexão"));
+                    result.success(true);
+                    return;
+                }
                 result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SYNC, call.method, call.arguments(), lan));
             } catch (LanSession.InvalidInvite invalid) {
                 result.error("INVITE",invalid.getMessage(),null);

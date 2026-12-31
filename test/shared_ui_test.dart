@@ -471,4 +471,108 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('inviteLinkFromQr and normalizeInviteInput support QR, deep link, and pasted messages',(){
+    const qr='miau-duo-v1:$peer:$token:$own';
+    const expectedLink='miau-duo://conectar/$peer/$token/$own';
+    expect(inviteLinkFromQr(qr),expectedLink);
+    expect(inviteLinkFromQr(expectedLink),expectedLink);
+    expect(inviteLinkFromQr('$expectedLink/'),expectedLink);
+    expect(inviteLinkFromQr('invalid'),isNull);
+    expect(normalizeInviteInput('Oi! Clique: $expectedLink agora'),expectedLink);
+    expect(normalizeInviteInput('  $qr  '),qr);
+    expect(normalizeInviteInput('miau-duo://conectar/curto/demais'),isNull);
+  });
+
+  testWidgets('SharedPairPanel shows clickable link alongside QR and triggers shareInviteLink',(tester)async{
+    screen(tester,const Size(360,800));
+    const qr='miau-duo-v1:$peer:$token:$own';
+    const expectedLink='miau-duo://conectar/$peer/$token/$own';
+    String? sharedArg;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return {
+        ...status(confirm:true),
+        'phase':'offering',
+        'qr':qr,
+        'matrix':List.filled(21*21,'0').join(),
+        'code':'',
+        'confirmationToken':'',
+      };
+      if(call.method=='shareInviteLink'){
+        sharedArg=(call.arguments as Map)['link'] as String?;
+        return true;
+      }
+      throw StateError('Unexpected action ${call.method}');
+    });
+    await tester.pumpWidget(MaterialApp(home:SharedPairPanel(
+      link:link,camera:TestLan(),current:()=>true,onboarding:true)));
+    await tester.pumpAndSettle();
+    expect(find.text('Mostre este QR'),findsOneWidget);
+    expect(find.text('Ou envie este link'),findsOneWidget);
+    expect(find.text(expectedLink),findsOneWidget);
+    expect(find.text('Copiar link'),findsOneWidget);
+    await tap(tester,find.text('Enviar link'));
+    expect(sharedArg,expectedLink);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('welcome intro lets second person join by link, then create profile before entering app',(tester)async{
+    screen(tester,const Size(360,800));
+    const expectedLink='miau-duo://conectar/$peer/$token/$own';
+    final vault=TestVault()..raw=CoupleData.fresh().encode();
+    final calls=<Object?>[];
+    var paired=false;
+    var phase='offline';
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection'){
+        if(paired)return status();
+        if(phase=='confirm')return status(confirm:true);
+        return {...status(confirm:true),'phase':phase,'code':'','confirmationToken':''};
+      }
+      if(call.method=='connect'){
+        calls.add(call.arguments);
+        phase='confirm';
+        return null;
+      }
+      if(call.method=='confirm'){
+        paired=true;
+        phase='offline';
+        return null;
+      }
+      if(call.method=='records'){
+        return {'token':peer,'nextOffset':-1,'records':<Object>[]};
+      }
+      throw StateError('Unexpected action ${call.method}');
+    });
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:link));
+    await tester.pumpAndSettle();
+    expect(find.text('Um cantinho só de vocês.'),findsOneWidget);
+    expect(find.text('Entrar com QR ou link'),findsOneWidget);
+    await tap(tester,find.text('Entrar com QR ou link'));
+    expect(find.text('Colar link de convite'),findsOneWidget);
+    await tap(tester,find.text('Colar link de convite'));
+    await tester.enterText(find.byKey(const ValueKey('shared-invite-link-input')),expectedLink);
+    await tap(tester,find.widgetWithText(FilledButton,'Conectar'));
+    expect(calls,[{'qr':expectedLink}]);
+    expect(find.text('Os códigos são iguais?'),findsOneWidget);
+    await tap(tester,find.widgetWithText(FilledButton,'Os códigos são iguais'));
+    await tester.pumpAndSettle();
+    await tap(tester,find.widgetWithText(FilledButton,'Continuar'));
+    // Must land on profile creation step, NOT directly inside the app!
+    expect(find.text('Como devemos te chamar?'),findsOneWidget);
+    expect(find.textContaining('Vínculo confirmado!'),findsOneWidget);
+    expect(find.bySemanticsLabel('Início'),findsNothing);
+    expect(CoupleData.decode(vault.raw!).welcomeStep,WelcomeStep.profile);
+    await tester.enterText(find.byKey(const ValueKey('local-profile:name')),'Bia');
+    await tap(tester,find.widgetWithText(FilledButton,'Salvar perfil e entrar'));
+    expect(find.bySemanticsLabel('Início'),findsOneWidget);
+    final saved=CoupleData.decode(vault.raw!);
+    expect(saved.welcomeStep,WelcomeStep.complete);
+    expect(saved.profile.name,'Bia');
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
 }
