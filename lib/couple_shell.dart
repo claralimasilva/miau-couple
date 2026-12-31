@@ -23,6 +23,7 @@ import 'shared_model.dart';
 import 'shared_resource_adapter.dart';
 import 'shared_pair_panel.dart';
 import 'shared_peer_panel.dart';
+import 'app_updater.dart';
 
 const _catChoices = {
   'rosa-lilas': 'Rosa e lilás',
@@ -2569,6 +2570,16 @@ class _CoupleShellState extends State<CoupleShell> {
                 onPressed: lanBusy || lanPanelOpen ? null : showLanPanel,
                 icon: const Icon(Icons.qr_code_2),
                 label: Text(sharedEnabled?'Conexão e privacidade':'Meu par · Rede Wi-Fi'),
+              ),
+            if (widget.vault is AndroidVault)
+              TextButton.icon(
+                onPressed: () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => const AppUpdateSheet(),
+                ),
+                icon: const Icon(Icons.system_update_outlined),
+                label: const Text('Verificar atualizações'),
               ),
             const SizedBox(height: 8),
             FilledButton.tonalIcon(

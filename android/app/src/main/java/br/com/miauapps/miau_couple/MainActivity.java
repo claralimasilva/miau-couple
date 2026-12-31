@@ -308,6 +308,40 @@ public class MainActivity extends FlutterActivity {
             }
         });
         if(BuildConfig.MIAU_COUPLE_SYNC)new MethodChannel(
+            engine.getDartExecutor().getBinaryMessenger(),"br.com.miauapps.miau_couple/updater")
+            .setMethodCallHandler((call,result)->{
+                try{
+                    switch(call.method){
+                        case "info" -> result.success(java.util.Map.of(
+                            "versionName", BuildConfig.VERSION_NAME,
+                            "versionCode", BuildConfig.VERSION_CODE,
+                            "official", BuildConfig.MIAU_COUPLE_OFFICIAL));
+                        case "status" -> result.success(AppUpdater.status());
+                        case "cancel" -> { AppUpdater.cancel(); result.success(null); }
+                        case "check" -> setup.execute(()->{
+                            try{
+                                var info=AppUpdater.checkLatest();
+                                runOnUiThread(()->result.success(info));
+                            }catch(Exception failure){
+                                runOnUiThread(()->result.error("UPDATER","Não foi possível verificar atualizações agora.",null));
+                            }
+                        });
+                        case "startDownload" -> {
+                            String url=call.argument("url");
+                            Number size=call.argument("size");
+                            String sha=call.argument("sha256");
+                            String version=call.argument("version");
+                            AppUpdater.startDownload(this,url,size==null?0L:size.longValue(),sha,version);
+                            result.success(AppUpdater.status());
+                        }
+                        case "install" -> result.success(AppUpdater.install(this));
+                        default -> result.notImplemented();
+                    }
+                }catch(Exception failure){
+                    result.error("UPDATER","Não foi possível concluir a atualização.",null);
+                }
+            });
+        if(BuildConfig.MIAU_COUPLE_SYNC)new MethodChannel(
             engine.getDartExecutor().getBinaryMessenger(),"br.com.miauapps.miau_couple/background")
             .setMethodCallHandler((call,result)->{
                 try{

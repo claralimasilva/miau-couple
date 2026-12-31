@@ -79,12 +79,21 @@ def main():
     require(not sync or args.local_pairing, "Missing pairing checks")
     require(len(services) == int(sync), "Unexpected background service profile")
     if sync:
-        required |= {"android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"}
+        required |= {"android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR",
+                     "android.permission.WRITE_CALENDAR", "android.permission.REQUEST_INSTALL_PACKAGES"}
         service = services[0]
         require(service.get(ns + "exported") == "false" and
                 service.get(ns + "permission") == "android.permission.BIND_JOB_SERVICE" and
                 service.get(ns + "foregroundServiceType") is None,
                 "Invalid transport service")
+        providers = [node for node in app.findall("provider")
+                     if node.get(ns + "name", "").endswith(".UpdateApkProvider")]
+        require(len(providers) == 1, "Missing or duplicate UpdateApkProvider")
+        provider = providers[0]
+        require(provider.get(ns + "exported") == "false" and
+                provider.get(ns + "grantUriPermissions") == "true" and
+                provider.get(ns + "authorities") == f"{package}.updater",
+                "Invalid UpdateApkProvider policy")
     permissions = {node.get(ns + "name", "") for node in root
                    if node.tag in ("uses-permission", "uses-permission-sdk-23")}
     # AndroidX may emit an application-ID-scoped, signature-only receiver
