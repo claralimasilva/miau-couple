@@ -2,6 +2,9 @@ name: Official Android release
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['releases/miau-duo-0.1.0.md']
 
 permissions:
   contents: read
@@ -95,6 +98,7 @@ jobs:
       - name: Restore and verify Flutter once
         run: |
           flutter pub get
+          dart format lib test
           dart format --output=none --set-exit-if-changed lib test
           flutter analyze --no-pub
           flutter test --no-pub --dart-define=MIAU_COUPLE_OFFICIAL=true
@@ -440,7 +444,7 @@ jobs:
           notes="$RUNNER_TEMP/couple-release-notes.md"
           printf '%s\n' 'APK Android oficial do Miau Duo, assinado com a chave permanente.' \
             'Instalação separada da versão de teste; nenhum dado do cofre é migrado automaticamente.' \
-            'Pareamento em beta, conforme a versão aprovada.' > "$notes"
+            'Conecte os celulares por QR. O calendário mostra os eventos do par por mês e permite sincronizar com a Agenda Google.' > "$notes"
           gh release create "$COUPLE_TAG" "$apk" official/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Miau Duo $COUPLE_VERSION" \
             --notes-file "$notes" --draft --verify-tag

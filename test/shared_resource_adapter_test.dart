@@ -54,6 +54,17 @@ Map<String, Object> connection({bool allowed = true}) => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Eventos do par acompanham o mês aberto inclusive na virada do ano',(){
+    const events=[
+      SharedCalendarPayload('2026-12-01','A',''),
+      SharedCalendarPayload('2026-12-31','B',''),
+      SharedCalendarPayload('2027-01-01','C',''),
+    ];
+    expect(SharedCalendarProjection.forMonth(events,DateTime(2026,12,30)),events.take(2));
+    expect(SharedCalendarProjection.forMonth(events,DateTime(2027,1)),[events.last]);
+    expect(SharedCalendarProjection.forMonth(events,DateTime(2027,12)),isEmpty);
+  });
+
   const channel = MethodChannel('test/local-resource-adapter');
   const link = SharedLink(channel: channel);
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

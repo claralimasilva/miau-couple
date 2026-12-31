@@ -1581,7 +1581,7 @@ class _CoupleShellState extends State<CoupleShell> {
     final dateKey = dayKey(selectedDay);
     final registered = data.intimateDays.contains(dateKey);
     final projection=peerCalendar;
-    final peerEvents=projection?.visibleEvents(sharedConnection)??const <SharedCalendarPayload>[];
+    final peerEvents=SharedCalendarProjection.forMonth(projection?.visibleEvents(sharedConnection)??const <SharedCalendarPayload>[],month);
     final peerDays=projection?.visibleIntimateDays(sharedConnection)??const <String>{};
     final eventDays=peerEvents.map((e)=>e.day).toSet();
     final selectedPeerDay=peerDays.contains(dateKey);
@@ -1812,7 +1812,7 @@ class _CoupleShellState extends State<CoupleShell> {
                 PopupMenuItem(value:'remove',child:Text('Remover',style:TextStyle(color:colors.error))),
               ]),
           ))),
-        for(final event in peerEvents.where((e)=>e.day==dateKey||e.day.compareTo(dayKey(now))>=0))
+        for(final event in peerEvents)
           Padding(padding:const EdgeInsets.only(top:8),child:Panel(child:ListTile(
             contentPadding:EdgeInsets.zero,
             leading:const Icon(Icons.event_outlined),

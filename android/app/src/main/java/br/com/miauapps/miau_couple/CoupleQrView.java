@@ -36,7 +36,7 @@ final class CoupleQrView implements PlatformView {
                 if (disposed || barcode == null) return;
                 String value = result.getText();
                 if (value == null || value.length() > 200) return;
-                String prefix=BuildConfig.MIAU_COUPLE_SHARED_TEST?PairTunnel.PREFIX:LanPairing.VERSION+":";
+                String prefix=BuildConfig.MIAU_COUPLE_SYNC?PairTunnel.PREFIX:LanPairing.VERSION+":";
                 if (!value.startsWith(prefix)) {
                     found.accept("");
                     return;

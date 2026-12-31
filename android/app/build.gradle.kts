@@ -37,7 +37,7 @@ android {
     buildToolsVersion = "36.0.0"
     ndkVersion = flutter.ndkVersion
 
-    if (sharedTest) {
+    if (sharedTest || officialRelease) {
         sourceSets.getByName("release").manifest.srcFile("src/sharedTest/AndroidManifest.xml")
     }
 
@@ -65,7 +65,7 @@ android {
             else -> "Miau Couple (Teste)"
         }
         buildConfigField("boolean", "MIAU_COUPLE_OFFICIAL", officialRelease.toString())
-        buildConfigField("boolean", "MIAU_COUPLE_SHARED_TEST", sharedTest.toString())
+        buildConfigField("boolean", "MIAU_COUPLE_SYNC", (sharedTest || officialRelease).toString())
         minSdk = 30
         targetSdk = 36
         versionCode = flutter.versionCode

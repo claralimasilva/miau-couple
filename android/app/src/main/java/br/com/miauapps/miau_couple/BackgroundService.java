@@ -152,7 +152,7 @@ public final class BackgroundService extends JobService {
         context.getSystemService(NotificationManager.class).cancel(902);
     }
     static synchronized void begin(Context context,Session session)throws Exception{
-        if(active!=null||!BuildConfig.MIAU_COUPLE_SHARED_TEST)throw new IllegalStateException("Session unavailable");
+        if(active!=null||!BuildConfig.MIAU_COUPLE_SYNC)throw new IllegalStateException("Session unavailable");
         Context app=context.getApplicationContext();
         generation++;
         active=session;
@@ -193,7 +193,7 @@ public final class BackgroundService extends JobService {
         return result;
     }
     @Override public boolean onStartJob(JobParameters params){
-        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||visible)return false;
+        if(!BuildConfig.MIAU_COUPLE_SYNC||visible)return false;
         job=params;
         long token=generation;
         until=SystemClock.elapsedRealtime()+20000;

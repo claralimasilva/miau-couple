@@ -332,6 +332,11 @@ class SharedVisibleProjection {
 /// are checked again after loading both categories; a failed/obsolete category
 /// never substitutes or alters any local record or metric.
 class SharedCalendarProjection {
+  static List<SharedCalendarPayload> forMonth(Iterable<SharedCalendarPayload> events,DateTime month) {
+    final prefix=dayKey(month).substring(0,7);
+    return events.where((event)=>event.day.startsWith('$prefix-')).toList(growable:false);
+  }
+
   SharedCalendarProjection._(this.scope, this._grants, this.events,
       this.intimateDays, this.unavailable);
   final SharedScope scope;

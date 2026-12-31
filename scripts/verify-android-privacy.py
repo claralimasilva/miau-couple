@@ -75,8 +75,10 @@ def main():
                      "android.permission.CAMERA"}
     services = [node for node in app.findall("service")
                 if node.get(ns + "name", "").endswith(".BackgroundService")]
-    require(len(services) == int(args.shared_test), "Unexpected background service profile")
-    if args.shared_test:
+    sync = args.shared_test or package == "br.com.miauapps.miau_couple"
+    require(not sync or args.local_pairing, "Missing pairing checks")
+    require(len(services) == int(sync), "Unexpected background service profile")
+    if sync:
         required |= {"android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"}
         service = services[0]
         require(service.get(ns + "exported") == "false" and

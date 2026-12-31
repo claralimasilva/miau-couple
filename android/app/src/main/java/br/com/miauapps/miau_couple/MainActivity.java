@@ -79,7 +79,7 @@ public class MainActivity extends FlutterActivity {
     }
 
     private void checkPermissions(){
-        if(!BuildConfig.MIAU_COUPLE_SHARED_TEST||!lanForeground||permissionsChecked||
+        if(!BuildConfig.MIAU_COUPLE_SYNC||!lanForeground||permissionsChecked||
             !vault.isUnlocked()||isFinishing()||isDestroyed())return;
         permissionsChecked=true;
         var pending=new java.util.ArrayList<String>();
@@ -165,7 +165,7 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
-        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)agendaChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
+        if(BuildConfig.MIAU_COUPLE_SYNC)agendaChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
             "br.com.miauapps.miau_couple/agenda");
         if(agendaChannel!=null)agendaChannel.setMethodCallHandler((call,result)->{
             if(!vault.isUnlocked()||!lanForeground){result.error("LOCKED","Bloqueado",null);return;}
@@ -212,7 +212,7 @@ public class MainActivity extends FlutterActivity {
                         result.success(null);
                     }
                     case "save" -> {
-                        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)lan.drainAutomatic();
+                        if(BuildConfig.MIAU_COUPLE_SYNC)lan.drainAutomatic();
                         vault.save(call.arguments());
                         result.success(null);
                     }
@@ -232,7 +232,7 @@ public class MainActivity extends FlutterActivity {
             "br.com.miauapps.miau_couple/lan").setMethodCallHandler((call, result) -> {
             try {
                 if (!vault.isUnlocked() || !lanForeground) throw new IllegalStateException("Locked");
-                if (!SharedBridge.legacyMethodAllowed(BuildConfig.MIAU_COUPLE_SHARED_TEST,call.method))
+                if (!SharedBridge.legacyMethodAllowed(BuildConfig.MIAU_COUPLE_SYNC,call.method))
                     throw new IllegalStateException("Legacy LAN disabled in shared test");
                 switch (call.method) {
                     case "status" -> result.success(lan.status());
@@ -261,7 +261,7 @@ public class MainActivity extends FlutterActivity {
             "br.com.miauapps.miau_couple/shared-v2").setMethodCallHandler((call, result) -> {
             try {
                 if (!call.method.equals("capabilities") &&
-                    (!BuildConfig.MIAU_COUPLE_SHARED_TEST || !vault.isUnlocked() || !lanForeground))
+                    (!BuildConfig.MIAU_COUPLE_SYNC || !vault.isUnlocked() || !lanForeground))
                     throw new IllegalStateException("Shared channel unavailable");
                 if("refreshInbox".equals(call.method)){
                     BackgroundService.wake();
@@ -270,14 +270,14 @@ public class MainActivity extends FlutterActivity {
                     return;
                 }
                 if("version".equals(call.method)){result.success(vault.sharedVersion);return;}
-                result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SHARED_TEST, call.method, call.arguments(), lan));
+                result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SYNC, call.method, call.arguments(), lan));
             } catch (LanSession.InvalidInvite invalid) {
                 result.error("INVITE",invalid.getMessage(),null);
             } catch (Exception failure) {
                 result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
             }
         });
-        if(BuildConfig.MIAU_COUPLE_SHARED_TEST)new MethodChannel(
+        if(BuildConfig.MIAU_COUPLE_SYNC)new MethodChannel(
             engine.getDartExecutor().getBinaryMessenger(),"br.com.miauapps.miau_couple/background")
             .setMethodCallHandler((call,result)->{
                 try{
@@ -415,7 +415,7 @@ public class MainActivity extends FlutterActivity {
                                 throw new IllegalStateException("Authentication unavailable");
                             }
                             String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
-                            if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+                            if(BuildConfig.MIAU_COUPLE_SYNC){
                                 getWindow().getDecorView().post(checkInbox);
                                 disk.execute(()->{lan.importBackground();lan.resumeInternet();lan.maybeAutoReconnect();});
                             }
@@ -520,7 +520,7 @@ public class MainActivity extends FlutterActivity {
         lanForeground = true;
         lan.foreground(true);
         BackgroundService.visible(true);
-        if(BuildConfig.MIAU_COUPLE_SHARED_TEST){
+        if(BuildConfig.MIAU_COUPLE_SYNC){
             agenda.invalidate();
             if(vault.isUnlocked()&&agenda.selected()>=0){watchAgenda(true);agendaHandler.post(changed);}
             BackgroundService.onArrival=arrival;
