@@ -187,10 +187,28 @@ final class LanSession implements SharedBridge.Session {
         return Map.of();
     }
 
+    synchronized boolean hasActiveHostOffer() {
+        return activeProtocol == LanPairing.Protocol.SHARED &&
+            "offering".equals(phase) &&
+            activeInvitation != null &&
+            SystemClock.elapsedRealtime() < activeInvitation.deadline();
+    }
+
     synchronized void foreground(boolean value) {
         if(value&&!foreground){reconnectRetry.reset();reconcileNeeded=true;}
         foreground = value;
-        if (!value) { setupTicket++; stop(); }
+        if (!value) {
+            setupTicket++;
+            if (!hasActiveHostOffer()) stop();
+        }
+        notifyAll();
+    }
+
+    synchronized void pauseForLock() {
+        if (!hasActiveHostOffer()) {
+            stop();
+        }
+        notifyAll();
     }
 
     synchronized void stop() {
@@ -210,6 +228,7 @@ final class LanSession implements SharedBridge.Session {
         close(activeListener);
         activeSocket = null;
         activeListener = null;
+        notifyAll();
     }
 
     synchronized void destroy() {
@@ -392,7 +411,11 @@ final class LanSession implements SharedBridge.Session {
             long deadline=SystemClock.elapsedRealtime()+INVITE_MS;
             tunnel=new PairTunnel(host,invite,identity,host?(initial.paired()?initial.pin():null):invite.pin(),
                 InternetRelay::pairing,()->{
-                    current(generation);
+                    if(host){
+                        awaitHostForeground(generation,deadline);
+                    }else{
+                        current(generation);
+                    }
                     if(SystemClock.elapsedRealtime()>=deadline)throw new IOException("Expired QR");
                 },host?600:350);
             tunnel.open();
@@ -405,6 +428,7 @@ final class LanSession implements SharedBridge.Session {
             String peer=LanTls.fingerprint(cert);
             var in=tunnel.input();
             var out=tunnel.output();
+            if(host)awaitHostForeground(generation,deadline);
             synchronized(this){
                 current(generation);
                 qr="";matrix="";
@@ -449,7 +473,9 @@ final class LanSession implements SharedBridge.Session {
                     String reason=String.valueOf(failure.getMessage());
                     message=switch(reason){
                         case "Expired QR","Confirmation closed","Pairing expired","Invitation closed" ->
-                            "O QR expirou ou já foi usado. Gere um novo convite.";
+                            "O convite expirou. Peça um novo QR ou link ao seu par.";
+                        case "Used QR" ->
+                            "Este convite já foi usado ou cancelado. Peça um novo QR ou link ao seu par.";
                         case "Old pairing","Wrong peer identity","Wrong epoch" ->
                             "Os vínculos não correspondem. Confira Conexão e privacidade nos dois celulares.";
                         default -> "Não foi possível concluir o vínculo pela internet. Confira a conexão dos dois celulares e gere outro QR.";
@@ -459,6 +485,18 @@ final class LanSession implements SharedBridge.Session {
         }finally{
             if(!complete&&tunnel!=null)tunnel.cancel();
         }
+    }
+
+    private synchronized void awaitHostForeground(long generation,long deadline) throws IOException {
+        while(generation==serial){
+            long remaining=deadline-SystemClock.elapsedRealtime();
+            if(remaining<=0)throw new IOException("Expired QR");
+            if(foreground&&vault.isUnlocked())return;
+            if(!"offering".equals(phase))throw new IOException("Session closed");
+            try{wait(Math.min(remaining,500));}
+            catch(InterruptedException stop){Thread.currentThread().interrupt();throw new IOException("Session closed");}
+        }
+        throw new IOException("Session closed");
     }
 
     static final class InvalidInvite extends IOException {

@@ -70,7 +70,8 @@ final class PairTunnel {
             check.run();
             String reply=rpc.call(op,room,actor,payload);
             check.run();
-            if("expired".equals(reply)||"used".equals(reply))throw new IOException("Expired QR");
+            if("expired".equals(reply))throw new IOException("Expired QR");
+            if("used".equals(reply))throw new IOException("Used QR");
             return reply;
         }catch(IOException e){throw e;}
         catch(Exception e){throw new IOException("Pairing interrupted",e);}

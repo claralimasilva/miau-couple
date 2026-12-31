@@ -565,7 +565,12 @@ public class MainActivity extends FlutterActivity {
     }
 
     private void lock() {
-        lan.stop();
+        lock(false);
+    }
+
+    private void lock(boolean forceStop) {
+        if (forceStop) lan.stop();
+        else lan.pauseForLock();
         stopScanner();
         if (scanPermission != null) { scanPermission.success(false); scanPermission = null; }
         vault.lock();
@@ -609,14 +614,14 @@ public class MainActivity extends FlutterActivity {
         visible = false;
         permissionsChecked=returningFromSettings;
         returningFromSettings=false;
-        lock();
+        lock(false);
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
         if (authentication != null) authentication.cancel();
-        lock();
+        lock(true);
         if (export != null) {
             Arrays.fill(export.archive(), (byte) 0);
             export = null;
