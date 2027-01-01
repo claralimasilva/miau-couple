@@ -282,7 +282,50 @@ final class SharedAutomaticTest {
         check(removed.calendarProjection().isEmpty()&&removed.pending().stream().anyMatch(c->c.id().equals(imported.id())&&c.deleted()),"propagate Google deletion");
         reject(()->edited.allow(cal,false).reconcileGoogle(google),"Google needs mutual calendar grant");
     }
+    static void explicitCurrentMood()throws Exception {
+        var c=SharedJournal.Category.MOOD;
+        String day="2027-01-01",source="mood:"+day;
+        var a=allowed(c);
+        var b=new SharedJournal(EPOCH,PEER,OWN).allow(c,true)
+            .accept(new SharedJournal.Consent(EPOCH,OWN,c,new SharedJournal.Version(1,true)));
+        // The day's mood was saved privately before the bilateral grant.
+        a=a.reserveSource(c,source,"").next();
+        var oldEdit=batch(a,SharedJournal.AutoKind.UPDATE,c,source,"",List.of(day,"happy"));
+        var ignored=a.applyAutomatic(oldEdit);
+        check(ignored.privateCount()==1&&ignored.next().pending().isEmpty(),"ordinary historical edit remains private");
+        a=ignored.next();
+        var fields=List.of(day,"happy","calm","Synthetic note","talk");
+        var explicit=batch(a,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",fields);
+        AutoSnapshot.verifyMoodPublication(explicit,day,fields);checks++;
+        reject(()->AutoSnapshot.verifyMoodPublication(explicit,"2027-01-02",fields),"past day must not publish on new save");
+        reject(()->AutoSnapshot.verifyMoodPublication(explicit,day,List.of(day,"sad")),"different local payload rejected");
+        var mixed=new SharedJournal.AutoBatch(UUID.randomUUID().toString(),EPOCH,OWN,PEER,
+            List.of(explicit.changes().get(0),new SharedJournal.AutoChange(SharedJournal.AutoKind.UPDATE,c,"mood:2026-12-31","",List.of("2026-12-31","sad"),a.currentProof(c,""))));
+        reject(()->AutoSnapshot.verifyMoodPublication(mixed,day,fields),"no additional historical changes in explicit save");
+        var payload=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State("{\"moods\":{}}",explicit)));
+        var recovered=AutoSnapshot.recover(a,payload.pending());
+        a=reopen(recovered.next());
+        check(a.pending().size()==1&&a.pending().get(0).fields().equals(fields),"previously private current-day mood queued durably");
+        var id=a.pending().get(0).id();
+        var incoming=BackgroundBatch.apply(b,BackgroundBatch.encode(a,a.pending().get(0)));
+        b=SharedJournal.decode(incoming.next().encode(),EPOCH,PEER,OWN);
+        check(b.peerProjection().size()==1&&b.peerProjection().get(0).fields().equals(fields),"partner receives mood and details");
+        a=BackgroundBatch.apply(a,BackgroundBatch.encode(b,incoming.receipt())).next();
+        check(a.pending().isEmpty(),"partner receipt clears queue");
+        var same=batch(a,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",fields);
+        check(a.applyAutomatic(same).queued()==0,"same Save after confirmed delivery is idempotent");
+        var edit=batch(a,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",List.of(day,"sad"));
+        a=a.applyAutomatic(edit).next();
+        check(a.pending().size()==1&&a.pending().get(0).id().equals(id)&&a.pending().get(0).revision()==2,"same day's changed mood uses same record");
+        b=BackgroundBatch.apply(b,BackgroundBatch.encode(a,a.pending().get(0))).next();
+        check(b.peerProjection().size()==1&&b.peerProjection().get(0).fields().equals(List.of(day,"sad")),"same-count edit reaches partner");
+        final var stale=a.allow(c,false).allow(c,true);
+        var staleNew=batch(a,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",List.of(day,"love"));
+        check(AutoSnapshot.recover(stale,staleNew).discarded()&&stale.pending().isEmpty(),"revoked proof cannot replay");
+        reject(()->new SharedJournal.AutoChange(SharedJournal.AutoKind.PUBLISH_MOOD,SharedJournal.Category.MEMORY,"mood:"+day,"",List.of("Memory","","","0","general"),explicit.changes().get(0).proof()),"explicit mood kind cannot share another category");
+    }
+
     public static void main(String[] args)throws Exception{
-        phones();crashBoundaries();privacy();waitingAtomic();currentProfileSeed();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
+        phones();crashBoundaries();privacy();waitingAtomic();currentProfileSeed();explicitCurrentMood();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
     }
 }

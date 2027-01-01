@@ -161,6 +161,28 @@ final class LanSession implements SharedBridge.Session {
         }catch(Exception unavailable){queuePending=true;}
     }
 
+    /** Re-enter an existing, explicitly enabled internet session after
+     * unlock/resume. Retry durable local intents and preparation, independently
+     * of receiving. Never re-pair or renew a revoked authorization. */
+    synchronized void refreshBackground(){
+        if(!BuildConfig.MIAU_COUPLE_SYNC||!foreground||!vault.isUnlocked())return;
+        try{drainAutomatic();}catch(Exception preserved){/* Retry on the next refresh. */}
+        resumeInternet();
+        if(queuePending){
+            try{
+                var j=localShared();
+                var s=BackgroundService.active;
+                if(s!=null&&!j.reconnectPaused()&&
+                   s.scope.equals(new BackgroundEnvelope.Scope(j.epoch(),j.own(),j.peer()))){
+                    new BackgroundSync(context,vault,j,s.identity).prepare(s,j,null);
+                    queuePending=false;
+                }
+            }catch(Exception preserved){/* Durable journal remains authoritative. */}
+        }
+        importBackground(); // A failed send/preparation must not block receive.
+        BackgroundService.wake();
+    }
+
     synchronized void importBackground(){
         if(!BuildConfig.MIAU_COUPLE_SYNC||!foreground||!vault.isUnlocked())return;
         try{
@@ -844,6 +866,32 @@ final class LanSession implements SharedBridge.Session {
         return rows;
     }
 
+    static java.util.List<String> moodFields(String personal,String day)throws Exception{
+        var snapshot=new org.json.JSONObject(personal);
+        if(snapshot.getInt("version")!=1)throw new IOException("Unexpected personal snapshot version");
+        String primary=snapshot.getJSONObject("moods").getString(day);
+        var detailMap=snapshot.optJSONObject("moodDetails");
+        var detail=detailMap==null?null:detailMap.optJSONObject(day);
+        String extras="",note="",needs="";
+        if(detail!=null){
+            note=answerString(detail,"note",true);
+            extras=moodList(detail.optJSONArray("extras"));
+            needs=moodList(detail.optJSONArray("needs"));
+        }
+        return extras.isEmpty()&&note.isEmpty()&&needs.isEmpty()
+            ?java.util.List.of(day,primary):java.util.List.of(day,primary,extras,note,needs);
+    }
+    private static String moodList(org.json.JSONArray array)throws Exception{
+        if(array==null)return "";
+        var values=new java.util.ArrayList<String>();
+        for(int i=0;i<array.length();i++){
+            Object value=array.get(i);
+            if(!(value instanceof String text))throw new IOException("Invalid mood field");
+            values.add(text);
+        }
+        return String.join(",",values);
+    }
+
     @Override public synchronized Map<String,Object> saveAutomatic(String expected,String personal,
             SharedJournal.AutoBatch batch) throws Exception {
         requireAccess();
@@ -860,6 +908,10 @@ final class LanSession implements SharedBridge.Session {
             AutoSnapshot.verifyAnswerChanges(batch,answerRows(expected),answerRows(personal));
         // Validate all fields, current fence, historical exclusion and bounds
         // before the atomic personal+intent commit. No outbound write here.
+        if(batch.changes().stream().anyMatch(item->item.kind()==SharedJournal.AutoKind.PUBLISH_MOOD)){
+            String today=java.time.LocalDate.now().toString();
+            AutoSnapshot.verifyMoodPublication(batch,today,moodFields(personal,today));
+        }
         current.applyAutomatic(batch);
         vault.writeAutoSnapshot(new AutoSnapshot.State(personal,batch));
         EventReminders.personal(context,personal);

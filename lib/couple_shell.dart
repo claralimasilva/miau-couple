@@ -136,6 +136,7 @@ class CoupleShell extends StatefulWidget {
     required this.data,
     required this.saving,
     required this.save,
+    this.saveMood,
     required this.lock,
     required this.vault,
     this.lan,
@@ -148,6 +149,7 @@ class CoupleShell extends StatefulWidget {
   final CoupleData data;
   final bool saving;
   final SaveData save;
+  final Future<bool> Function(void Function(CoupleData), String day)? saveMood;
   final Future<void> Function() lock;
   final Vault vault;
   final LanLink? lan;
@@ -309,6 +311,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if (sharedEnabled && agendaVisible) unawaited(agenda.load(month));
       await refreshLan();
       if (mounted && sharedEnabled && widget.vault is AndroidVault) {
+        if (sharedConnection?.ready==true) unawaited(link.refreshInbox());
         unawaited(checkPendingInvite());
       }
     } catch (_) {
@@ -508,7 +511,8 @@ class _CoupleShellState extends State<CoupleShell> {
         } catch (_) { /* unavailable stays hidden until a verified retry */ }
       }
       if(!sharedCurrent||revision!=lanRevision)return;
-      final newPartnerNotice=hasNewPartnerNotice(sharedConnection,next);
+      final newPartnerNotice=hasNewPartnerNotice(sharedConnection,next)||
+          hasChangedPartnerMood(sharedConnection,next,peerSharedMood,mood);
       setState(() {
         peerResources
           ..addEntries(projections.entries.where((e)=>visibleResourceCategories.contains(e.key)));
@@ -1147,7 +1151,7 @@ class _CoupleShellState extends State<CoupleShell> {
 
   void go(int value) => setState(() {
     if((value==1||value==4)&&sharedEnabled)unawaited(agenda.load(month));
-    if((value==1||value==2)&&sharedCurrent&&widget.vault is AndroidVault&&sharedConnection?.ready==true){
+    if((value==0||value==1||value==2)&&sharedCurrent&&widget.vault is AndroidVault&&sharedConnection?.ready==true){
       unawaited(widget.shared!.refreshInbox());
     }
     warmTab();
@@ -1735,21 +1739,21 @@ class _CoupleShellState extends State<CoupleShell> {
         initialNeeds: currentDetails?.needs ?? const [],
       ),
     );
-    if (result != null && result.moods.isNotEmpty && mounted) {
-      if (!await reserveForLocalSave(SharedCategory.mood, 'mood:$day')) return;
-    }
-    if (result != null &&
-        result.moods.isNotEmpty &&
-        mounted &&
-        await widget.save(
-          (d) => d.setMoodEntry(
-            day,
-            result.moods,
-            note: result.note,
-            needs: result.needs,
-          ),
-        ) &&
-        mounted) {
+    if (result == null || result.moods.isEmpty || !mounted) return;
+    if (!await reserveForLocalSave(SharedCategory.mood, 'mood:$day') ||
+        !mounted)
+      return;
+    void update(CoupleData d) => d.setMoodEntry(
+      day,
+      result.moods,
+      note: result.note,
+      needs: result.needs,
+    );
+    final saveMood = widget.saveMood;
+    if (saveMood != null) {
+      await saveMood(update, day);
+      // The save callback owns the local-only / pending / shared feedback.
+    } else if (await widget.save(update) && mounted) {
       widget.notify('Humor salvo neste aparelho.');
     }
   }

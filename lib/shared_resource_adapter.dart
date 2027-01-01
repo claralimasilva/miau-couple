@@ -521,7 +521,7 @@ class SharedRetirementPlan {
   }
 }
 
-enum AutomaticKind { create, update, delete }
+enum AutomaticKind { create, update, delete, publishMood }
 
 class AutomaticItem {
   const AutomaticItem(this.kind,this.selection);
@@ -529,7 +529,7 @@ class AutomaticItem {
   final LocalShareSelection selection;
 
   Map<String,Object> wire(SharedShareProof proof)=> {
-    'kind':kind.name.toUpperCase(),
+    'kind':kind==AutomaticKind.publishMood?'PUBLISH_MOOD':kind.name.toUpperCase(),
     'category':selection.category.wire,
     'source':selection.source,
     'question':selection.question?.fields??<String,Object>{},
@@ -546,6 +546,55 @@ class AutomaticItem {
     'waitingPolicy':choice.revision,'waitingBinding':waiting.binding,
     'waitingLocalReveal':waiting.localReveal,'waitingPeerReveal':waiting.peerReveal,
   };
+}
+
+/// A same-day edit is a new mood event even when the number of received
+/// records stays constant. Do not announce an initial/regranted projection.
+bool hasChangedPartnerMood(
+  SharedConnection? before,
+  SharedConnection after,
+  SharedMoodPayload? previous,
+  SharedMoodPayload? current,
+) {
+  if (before == null ||
+      previous == null ||
+      current == null ||
+      !before.ready ||
+      !after.ready ||
+      before.own != after.own ||
+      before.scope == null ||
+      after.scope?.same(before.scope!) != true)
+    return false;
+  final oldGrant = before.grants[SharedCategory.mood],
+      nextGrant = after.grants[SharedCategory.mood];
+  return oldGrant?.mutual == true &&
+      nextGrant?.mutual == true &&
+      oldGrant!.localRevision == nextGrant!.localRevision &&
+      oldGrant.peerRevision == nextGrant.peerRevision &&
+      previous.day == current.day &&
+      jsonEncode(previous.fields) != jsonEncode(current.fields);
+}
+
+/// Only called from the explicit "Salvar humor" action, never from loading,
+/// importing, restoring backups, granting consent or an unrelated save.
+List<AutomaticItem> explicitMoodPublication(
+  CoupleData data,
+  SharedConnection state,
+  String day,
+  DateTime now,
+) {
+  if (!state.ready ||
+      state.scope == null ||
+      state.grants[SharedCategory.mood]?.mutual != true ||
+      day != dayKey(now) ||
+      !data.moods.containsKey(day))
+    return const [];
+  return [
+    AutomaticItem(
+      AutomaticKind.publishMood,
+      LocalShareSelection.mood(data, day),
+    ),
+  ];
 }
 
 /// Compare only local model incarnations. It never takes a peer projection

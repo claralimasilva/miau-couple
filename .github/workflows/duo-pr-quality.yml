@@ -1,0 +1,52 @@
+name: Miau Duo PR quality
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+      - name: Validate Dart and Flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          dart format lib test
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --no-pub
+          flutter test --no-pub --dart-define=MIAU_COUPLE_OFFICIAL=true
+      - name: Synthetic two-peer Java tests
+        run: bash scripts/test-native-lan.sh
+      - name: Compile Android sources only (no APK)
+        env:
+          MIAU_COUPLE_OFFICIAL: 'false'
+          MIAU_COUPLE_SHARED_TEST: 'false'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdk=/usr/local/lib/android/sdk
+            sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          test -x "$sdkmanager"
+          if [[ ! -s "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/36.0.0/aapt2" ]]; then
+            "$sdkmanager" --sdk_root="$sdk" --install "platforms;android-36" "build-tools;36.0.0"
+          fi
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          flutter_sdk="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$sdk" "$flutter_sdk" > android/local.properties
+          cd android
+          ./gradlew :app:compileDebugJavaWithJavac --no-daemon

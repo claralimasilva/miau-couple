@@ -87,6 +87,98 @@ void main() {
   final scope = SharedScope(epoch, peer);
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  test(
+    'explicit current mood save publishes even if the day already existed privately',
+    () async {
+      final before = CoupleData()
+        ..moods[day] = Mood.happy
+        ..moods['2026-12-29'] = Mood.scared;
+      final after = CoupleData.decode(before.encode())
+        ..setMoodEntry(
+          day,
+          [Mood.calm, Mood.love],
+          note: 'Teste',
+          needs: [MoodNeed.hug],
+        );
+      final state = SharedConnection.decode(connection());
+      final now = DateTime(2026, 12, 30, 14);
+      expect(
+        automaticDiff(before, after, state, now).single.kind,
+        AutomaticKind.update,
+      );
+      final explicit = explicitMoodPublication(after, state, day, now);
+      expect(explicit.single.kind, AutomaticKind.publishMood);
+      expect(explicit.single.selection.source, 'mood:$day');
+      expect(explicit.single.selection.payload.fields, {
+        'day': day,
+        'mood': 'calm',
+        'extras': 'love',
+        'note': 'Teste',
+        'needs': 'hug',
+      });
+      expect(explicitMoodPublication(after, state, day, now).length, 1);
+      expect(explicitMoodPublication(after, state, '2026-12-29', now), isEmpty);
+      expect(
+        explicitMoodPublication(
+          after,
+          SharedConnection.decode(connection(allowed: false)),
+          day,
+          now,
+        ),
+        isEmpty,
+      );
+      expect(explicitMoodPublication(CoupleData(), state, day, now), isEmpty);
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'capabilities') return capabilities();
+        if (call.method == 'recordProof') return proofFields;
+        throw StateError('Unexpected ${call.method}');
+      });
+      final wire = await prepareAutomaticItems(
+        link,
+        state,
+        explicit,
+        current: () => true,
+      );
+      expect(wire.single['kind'], 'PUBLISH_MOOD');
+      expect(wire.single['source'], 'mood:$day');
+      expect(wire.single['payload'], explicit.single.selection.payload.fields);
+    },
+  );
+
+  test('same-day changed mood notifies under unchanged mutual grant only', () {
+    final state = SharedConnection.decode(connection());
+    const previous = SharedMoodPayload(day, SharedMood.happy);
+    const edited = SharedMoodPayload(day, SharedMood.calm);
+    expect(hasChangedPartnerMood(state, state, previous, edited), isTrue);
+    expect(hasChangedPartnerMood(state, state, previous, previous), isFalse);
+    expect(hasChangedPartnerMood(null, state, previous, edited), isFalse);
+    expect(hasChangedPartnerMood(state, state, null, edited), isFalse);
+    final revoked = SharedConnection.decode(connection(allowed: false));
+    expect(hasChangedPartnerMood(state, revoked, previous, edited), isFalse);
+    final regrant = connection();
+    regrant['grants'] = [
+      for (final c in SharedCategory.values)
+        {
+          'category': c.wire,
+          'localAllowed': true,
+          'peerAllowed': true,
+          'localRevision': 2,
+          'peerRevision': 2,
+          'pending': 0,
+          'received': 0,
+        },
+    ];
+    expect(
+      hasChangedPartnerMood(
+        state,
+        SharedConnection.decode(regrant),
+        previous,
+        edited,
+      ),
+      isFalse,
+    );
+  });
+
   test('partner notices only signal new records under unchanged mutual grants', () {
     SharedConnection state({
       int mood = 0,
