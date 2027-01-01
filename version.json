@@ -1,10 +1,10 @@
 {
-  "version": "0.1.10",
-  "versionCode": 11,
-  "tag": "miau-couple-v0.1.10",
-  "apkName": "Miau-Duo-0.1.10.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.10/Miau-Duo-0.1.10.apk",
+  "version": "0.1.11",
+  "versionCode": 12,
+  "tag": "miau-couple-v0.1.11",
+  "apkName": "Miau-Duo-0.1.11.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.11/Miau-Duo-0.1.11.apk",
   "size": 0,
   "sha256": "",
-  "notes": "35 emoções com ilustrações exclusivas dos gatinhos em grade organizada por categorias, seleção de até 3 emoções simultâneas, campo opcional para explicar o sentimento, seção 'O que preciso agora?' compartilhável com o par e suporte a notificações push em tempo real."
+  "notes": "Atualização do Miau Duo 0.1.11."
 }
