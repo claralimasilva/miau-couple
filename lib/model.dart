@@ -19,20 +19,112 @@ enum RelationshipMode {
   final String description;
 }
 
-enum Mood {
-  happy('Feliz'),
-  love('Com carinho'),
-  calm('Tranquilo(a)'),
-  miss('Com saudade'),
-  tired('Com sono'),
-  anxious('Ansioso(a)'),
-  sad('Triste'),
-  angry('Com raiva'),
-  scared('Com medo'),
-  shocked('De surpresa');
+enum MoodCategory {
+  love('Amor e conexão'),
+  energy('Energia e leveza'),
+  reflection('Reflexão e cansaço'),
+  difficult('Momentos difíceis');
 
-  const Mood(this.label);
+  const MoodCategory(this.label);
   final String label;
+}
+
+enum Mood {
+  // Amor e conexão (9)
+  happy('Feliz', MoodCategory.love),
+  love('Com carinho', MoodCategory.love),
+  inLove('Apaixonado(a)', MoodCategory.love, 'in_love'),
+  cherished('Acolhido(a)', MoodCategory.love),
+  grateful('Grato(a)', MoodCategory.love),
+  miss('Com saudade', MoodCategory.love),
+  needAffection('Precisando de carinho', MoodCategory.love, 'need_affection'),
+  desire('Com desejo', MoodCategory.love),
+  touched('Emocionado(a)', MoodCategory.love),
+  // Energia e leveza (7)
+  calm('Tranquilo(a)', MoodCategory.energy),
+  excited('Animado(a)', MoodCategory.energy),
+  confident('Confiante', MoodCategory.energy),
+  playful('Brincalhão(ona)', MoodCategory.energy),
+  proud('Orgulhoso(a)', MoodCategory.energy),
+  relieved('Aliviado(a)', MoodCategory.energy),
+  shocked('De surpresa', MoodCategory.energy),
+  // Reflexão e cansaço (7)
+  thoughtful('Pensativo(a)', MoodCategory.reflection),
+  neutral('Neutro(a)', MoodCategory.reflection),
+  confused('Confuso(a)', MoodCategory.reflection),
+  tired('Com sono', MoodCategory.reflection),
+  exhausted('Exausto(a)', MoodCategory.reflection),
+  bored('Entediado(a)', MoodCategory.reflection),
+  sensitive('Sensível', MoodCategory.reflection),
+  // Momentos difíceis (12)
+  anxious('Ansioso(a)', MoodCategory.difficult),
+  stressed('Estressado(a)', MoodCategory.difficult),
+  overwhelmed('Sobrecarregado(a)', MoodCategory.difficult),
+  sad('Triste', MoodCategory.difficult),
+  discouraged('Desanimado(a)', MoodCategory.difficult),
+  hurt('Magoado(a)', MoodCategory.difficult),
+  lonely('Solitário(a)', MoodCategory.difficult),
+  angry('Com raiva', MoodCategory.difficult),
+  frustrated('Frustrado(a)', MoodCategory.difficult),
+  jealous('Com ciúmes', MoodCategory.difficult),
+  scared('Com medo', MoodCategory.difficult),
+  embarrassed('Com vergonha', MoodCategory.difficult);
+
+  const Mood(this.label, this.category, [this.fileKey]);
+  final String label;
+  final MoodCategory category;
+  final String? fileKey;
+
+  String get asset => 'assets/emotions/emotion_${fileKey ?? name}.png';
+
+  static List<Mood> byCategory(MoodCategory category) =>
+      values.where((m) => m.category == category).toList(growable: false);
+}
+
+enum MoodNeed {
+  hug('Quero um abraço'),
+  talk('Preciso conversar'),
+  alone('Quero ficar um pouco sozinho(a)'),
+  support('Preciso de apoio'),
+  qualityTime('Quero passar tempo com você'),
+  vent('Preciso desabafar'),
+  affection('Quero receber carinho'),
+  celebrate('Quero comemorar algo com você'),
+  listen('Só quero que você me escute');
+
+  const MoodNeed(this.label);
+  final String label;
+}
+
+class MoodDetails {
+  const MoodDetails({
+    this.extras = const [],
+    this.note = '',
+    this.needs = const [],
+  });
+
+  final List<Mood> extras;
+  final String note;
+  final List<MoodNeed> needs;
+
+  bool get isEmpty => extras.isEmpty && note.isEmpty && needs.isEmpty;
+
+  Map<String, dynamic> toJson() => {
+    if (extras.isNotEmpty) 'extras': [for (final m in extras) m.name],
+    if (note.isNotEmpty) 'note': note,
+    if (needs.isNotEmpty) 'needs': [for (final n in needs) n.name],
+  };
+
+  factory MoodDetails.fromJson(Map<String, dynamic> json) => MoodDetails(
+    extras: ((json['extras'] as List?) ?? const [])
+        .map((e) => Mood.values.byName(e as String))
+        .take(2)
+        .toList(),
+    note: (json['note'] as String?) ?? '',
+    needs: ((json['needs'] as List?) ?? const [])
+        .map((e) => MoodNeed.values.byName(e as String))
+        .toList(),
+  );
 }
 
 enum WelcomeStep { intro, profile, relationship, connect, complete }
@@ -318,6 +410,47 @@ class CoupleData {
   String cats = 'rosa-lilas';
   int nextId = 1;
   final moods = <String, Mood>{};
+  final moodDetails = <String, MoodDetails>{};
+
+  List<Mood> moodsFor(String day) {
+    final primary = moods[day];
+    if (primary == null) return const [];
+    final extras = moodDetails[day]?.extras ?? const [];
+    return [primary, for (final m in extras) if (m != primary) m].take(3).toList();
+  }
+
+  void setMoodEntry(
+    String day,
+    List<Mood> selected, {
+    String note = '',
+    List<MoodNeed> needs = const [],
+  }) {
+    if (selected.isEmpty) {
+      moods.remove(day);
+      moodDetails.remove(day);
+      return;
+    }
+    final unique = <Mood>[];
+    for (final m in selected) {
+      if (!unique.contains(m) && unique.length < 3) unique.add(m);
+    }
+    moods[day] = unique.first;
+    final cleanNote = note.trim();
+    final uniqueNeeds = <MoodNeed>[];
+    for (final n in needs) {
+      if (!uniqueNeeds.contains(n)) uniqueNeeds.add(n);
+    }
+    final details = MoodDetails(
+      extras: unique.skip(1).toList(),
+      note: cleanNote.length > 500 ? cleanNote.substring(0, 500) : cleanNote,
+      needs: uniqueNeeds,
+    );
+    if (details.isEmpty) {
+      moodDetails.remove(day);
+    } else {
+      moodDetails[day] = details;
+    }
+  }
   final intimateDays = <String>{};
   final customQuestions = <Question>[];
   final answers = <Answer>[];
@@ -468,6 +601,11 @@ class CoupleData {
     'cats': cats,
     'nextId': nextId,
     'moods': moods.map((key, value) => MapEntry(key, value.name)),
+    if (moodDetails.values.any((d) => !d.isEmpty))
+      'moodDetails': {
+        for (final entry in moodDetails.entries)
+          if (!entry.value.isEmpty) entry.key: entry.value.toJson(),
+      },
     'intimateDays': intimateDays.toList(),
     'questions': [
       for (final q in customQuestions)
@@ -528,6 +666,14 @@ class CoupleData {
       ..moods.addAll(
         (json['moods'] as Map<String, dynamic>).map(
           (key, value) => MapEntry(key, Mood.values.byName(value)),
+        ),
+      )
+      ..moodDetails.addAll(
+        ((json['moodDetails'] as Map<String, dynamic>?) ?? const {}).map(
+          (key, value) => MapEntry(
+            key,
+            MoodDetails.fromJson(Map<String, dynamic>.from(value as Map)),
+          ),
         ),
       )
       ..intimateDays.addAll((json['intimateDays'] as List).cast<String>())

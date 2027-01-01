@@ -22,8 +22,20 @@ class LocalShareSelection {
     if (!isCivilDate(day) || mood == null) {
       throw const FormatException('Humor local não encontrado');
     }
-    return LocalShareSelection._('mood:$day',
-      SharedMoodPayload(day, SharedMood.values.byName(mood.name)));
+    final details = data.moodDetails[day];
+    return LocalShareSelection._(
+      'mood:$day',
+      SharedMoodPayload(
+        day,
+        SharedMood.values.byName(mood.name),
+        extras: [
+          for (final extra in details?.extras ?? const <Mood>[])
+            if (extra != mood) SharedMood.values.byName(extra.name),
+        ].take(2).toList(),
+        note: details?.note ?? '',
+        needs: [for (final n in details?.needs ?? const <MoodNeed>[]) n.name],
+      ),
+    );
   }
 
   static LocalShareSelection intimacy(CoupleData data, String day) {

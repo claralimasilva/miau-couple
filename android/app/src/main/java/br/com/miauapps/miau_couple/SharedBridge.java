@@ -358,7 +358,18 @@ final class SharedBridge {
     private static List<String> typedFields(SharedJournal.Category c,Object raw) {
         return switch(c) {
             case QUESTION -> {var x=exact(raw,"questionId","prompt");yield List.of(text(x,"questionId",160),text(x,"prompt",1600));}
-            case MOOD -> { var x=exact(raw,"day","mood");yield List.of(text(x,"day",10),text(x,"mood",16)); }
+            case MOOD -> {
+                if (raw instanceof Map<?,?> m && m.size() == 2) {
+                    var x = exact(raw, "day", "mood");
+                    yield List.of(text(x, "day", 10), text(x, "mood", 24));
+                }
+                var x = exact(raw, "day", "mood", "extras", "note", "needs");
+                String day = text(x, "day", 10), mood = text(x, "mood", 24);
+                String extras = text(x, "extras", 64), note = text(x, "note", 500), needs = text(x, "needs", 160);
+                yield (extras.isEmpty() && note.isEmpty() && needs.isEmpty())
+                    ? List.of(day, mood)
+                    : List.of(day, mood, extras, note, needs);
+            }
             case CALENDAR -> { var x=exact(raw,"day","title","note");yield List.of(text(x,"day",10),text(x,"title",640),text(x,"note",4000)); }
             case INTIMACY -> { var x=exact(raw,"day");yield List.of(text(x,"day",10)); }
             case MEMORY,PLAN,LIST,GIFT -> {
@@ -374,7 +385,9 @@ final class SharedBridge {
         var f=r.fields();
         return switch(r.category()) {
             case QUESTION -> Map.of("questionId",f.get(0),"prompt",f.get(1));
-            case MOOD -> Map.of("day",f.get(0),"mood",f.get(1));
+            case MOOD -> f.size()==5
+                ? Map.of("day",f.get(0),"mood",f.get(1),"extras",f.get(2),"note",f.get(3),"needs",f.get(4))
+                : Map.of("day",f.get(0),"mood",f.get(1));
             case CALENDAR -> Map.of("day",f.get(0),"title",f.get(1),"note",f.get(2));
             case INTIMACY -> Map.of("day",f.get(0));
             case ANSWER -> Map.of("prompt",f.get(0),"response",f.get(1),"when",f.get(2));

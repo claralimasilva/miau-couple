@@ -59,6 +59,7 @@ void main() {
       await tester.scrollUntilVisible(find.text('Registrar humor'), 160);
       await tap(tester, find.text('Registrar humor'));
       await tap(tester, find.text('Feliz'));
+      await tap(tester, find.text('Salvar humor'));
       expect(link.calls, isEmpty);
       expect(CoupleData.decode(vault.raw!).moods[dayKey(date)], Mood.happy);
       await tester.scrollUntilVisible(find.text('Meu par'), 150);

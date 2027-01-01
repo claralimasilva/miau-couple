@@ -27,14 +27,39 @@ enum SharedCategory {
 enum SharedMood {
   happy,
   love,
-  calm,
+  inLove,
+  cherished,
+  grateful,
   miss,
-  tired,
-  anxious,
-  sad,
-  angry,
-  scared,
+  needAffection,
+  desire,
+  touched,
+  calm,
+  excited,
+  confident,
+  playful,
+  proud,
+  relieved,
   shocked,
+  thoughtful,
+  neutral,
+  confused,
+  tired,
+  exhausted,
+  bored,
+  sensitive,
+  anxious,
+  stressed,
+  overwhelmed,
+  sad,
+  discouraged,
+  hurt,
+  lonely,
+  angry,
+  frustrated,
+  jealous,
+  scared,
+  embarrassed,
 }
 
 final _uuidPattern = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
@@ -127,9 +152,23 @@ sealed class SharedPayload {
   static SharedPayload decode(SharedCategory c, Object? raw) {
     switch (c) {
       case SharedCategory.mood:
-        final m = sharedExact(raw, {'day', 'mood'});
-        return SharedMoodPayload(sharedText(m,'day',10),
-          SharedMood.values.byName(sharedText(m,'mood',16)));
+        if (raw is Map && raw.length == 2) {
+          final m = sharedExact(raw, {'day', 'mood'});
+          return SharedMoodPayload(sharedText(m,'day',10),
+            SharedMood.values.byName(sharedText(m,'mood',24)));
+        }
+        final m = sharedExact(raw, {'day', 'mood', 'extras', 'note', 'needs'});
+        final extrasRaw = sharedText(m, 'extras', 64);
+        final needsRaw = sharedText(m, 'needs', 160);
+        return SharedMoodPayload(
+          sharedText(m, 'day', 10),
+          SharedMood.values.byName(sharedText(m, 'mood', 24)),
+          extras: extrasRaw.isEmpty
+              ? const []
+              : extrasRaw.split(',').map(SharedMood.values.byName).take(2).toList(),
+          note: sharedText(m, 'note', 500),
+          needs: needsRaw.isEmpty ? const [] : needsRaw.split(',').toList(),
+        );
       case SharedCategory.calendar:
         final m = sharedExact(raw, {'day','title','note'});
         return SharedCalendarPayload(sharedText(m,'day',10),
@@ -162,11 +201,29 @@ sealed class SharedPayload {
 }
 
 class SharedMoodPayload extends SharedPayload {
-  const SharedMoodPayload(this.day,this.mood);
+  const SharedMoodPayload(
+    this.day,
+    this.mood, {
+    this.extras = const [],
+    this.note = '',
+    this.needs = const [],
+  });
   final String day;
   final SharedMood mood;
+  final List<SharedMood> extras;
+  final String note;
+  final List<String> needs;
+  List<SharedMood> get allMoods => [mood, ...extras];
   @override SharedCategory get category => SharedCategory.mood;
-  @override Map<String,Object> get fields => {'day':day,'mood':mood.name};
+  @override Map<String,Object> get fields => (extras.isEmpty && note.isEmpty && needs.isEmpty)
+      ? {'day': day, 'mood': mood.name}
+      : {
+          'day': day,
+          'mood': mood.name,
+          'extras': extras.map((m) => m.name).join(','),
+          'note': note,
+          'needs': needs.join(','),
+        };
 }
 class SharedCalendarPayload extends SharedPayload {
   const SharedCalendarPayload(this.day,this.title,this.note);

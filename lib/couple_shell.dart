@@ -26,6 +26,7 @@ import 'shared_resource_adapter.dart';
 import 'shared_pair_panel.dart';
 import 'shared_peer_panel.dart';
 import 'app_updater.dart';
+import 'mood_picker.dart';
 
 const _catChoices = {
   'rosa-lilas': 'Rosa e lilás',
@@ -681,8 +682,10 @@ class _CoupleShellState extends State<CoupleShell> {
 
   Widget moodCard(
     String title,
-    Mood? mood,
+    List<Mood> moods,
     String detail, {
+    String note = '',
+    List<MoodNeed> needs = const [],
     VoidCallback? action,
     bool local = false,
   }) => Panel(
@@ -698,8 +701,19 @@ class _CoupleShellState extends State<CoupleShell> {
           children: [
             Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),
-            if (mood != null)
-              Center(child: moodIcon(mood, size: 72))
+            if (moods.length == 1)
+              Center(child: moodIcon(moods.first, size: 72))
+            else if (moods.isNotEmpty)
+              Center(
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final m in moods) moodIcon(m, size: 48),
+                  ],
+                ),
+              )
             else
               const SizedBox(
                 height: 72,
@@ -707,10 +721,53 @@ class _CoupleShellState extends State<CoupleShell> {
               ),
             const SizedBox(height: 6),
             Text(
-              mood?.label ?? (local ? 'Registrar humor' : 'Sem humor recebido'),
+              moods.isEmpty
+                  ? (local ? 'Registrar humor' : 'Sem humor recebido')
+                  : moods.map((m) => m.label).join(' · '),
               textAlign: TextAlign.center,
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
+            if (note.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                note,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+            if (needs.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                local ? 'O que preciso agora:' : 'O que precisa agora:',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colors.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final need in needs)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHighest.withAlpha(180),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        need.label,
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 4),
             Text(detail, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
           ],
@@ -754,6 +811,9 @@ class _CoupleShellState extends State<CoupleShell> {
 
   Widget moodPair(Mood? local) {
     if(sharedEnabled) return sharedMoodPair(local);
+    final todayKey = dayKey(now);
+    final localMoods = data.moodsFor(todayKey);
+    final localDetails = data.moodDetails[todayKey];
     return ValueListenableBuilder<LanStatus>(
     valueListenable: lanStatus,
     builder: (context, status, _) {
@@ -767,14 +827,16 @@ class _CoupleShellState extends State<CoupleShell> {
           responsivePair(
             moodCard(
               'Meu humor',
-              local,
-              local == null ? 'Toque para registrar' : 'Toque para alterar',
+              localMoods,
+              localMoods.isEmpty ? 'Toque para registrar' : 'Toque para alterar',
+              note: localDetails?.note ?? '',
+              needs: localDetails?.needs ?? const [],
               action: widget.saving ? null : selectMood,
               local: true,
             ),
             moodCard(
               'Meu par',
-              status.peerMood,
+              status.peerMood == null ? const [] : [status.peerMood!],
               last == null
                   ? (status.phase == 'unavailable'
                         ? 'Conexão indisponível'
@@ -937,14 +999,40 @@ class _CoupleShellState extends State<CoupleShell> {
     final state=sharedConnection;
     final received=peerSharedMood;
     final grant=state?.grants[SharedCategory.mood];
+    final todayKey = dayKey(now);
+    final localMoods = data.moodsFor(todayKey);
+    final localDetails = data.moodDetails[todayKey];
+    final peerMoods = received == null
+        ? const <Mood>[]
+        : [for (final m in received.allMoods) Mood.values.byName(m.name)];
+    final peerNeeds = received == null
+        ? const <MoodNeed>[]
+        : [
+            for (final key in received.needs)
+              ...MoodNeed.values.where((n) => n.name == key),
+          ];
     final detail=peerMoodConflict?'Há humores diferentes no mesmo dia':received!=null
         ?MaterialLocalizations.of(context).formatCompactDate(DateTime.parse(received.day))
         :state?.ready!=true?'Conecte seu par':grant?.mutual!=true?'Aguardando autorização dos dois':'Sem humor recebido';
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       responsivePair(
-        moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:localMutationBlocked?null:selectMood,local:true),
-        moodCard(peerDisplayName??'Meu par',received==null?null:Mood.values.byName(received.mood.name),
-          peerDisplayName==null?detail:'Meu par • $detail',action:showLanPanel),
+        moodCard(
+          'Meu humor',
+          localMoods,
+          localMoods.isEmpty ? 'Toque para registrar' : 'Toque para alterar',
+          note: localDetails?.note ?? '',
+          needs: localDetails?.needs ?? const [],
+          action: localMutationBlocked ? null : selectMood,
+          local: true,
+        ),
+        moodCard(
+          peerDisplayName ?? 'Meu par',
+          peerMoods,
+          peerDisplayName == null ? detail : 'Meu par • $detail',
+          note: received?.note ?? '',
+          needs: peerNeeds,
+          action: showLanPanel,
+        ),
         matchHeight: true,
       ),
       moodActions(
@@ -1595,7 +1683,7 @@ class _CoupleShellState extends State<CoupleShell> {
   );
 
   Widget moodIcon(Mood mood, {double size = 44}) => Image.asset(
-    'assets/emotions/emotion_${mood.name}.png',
+    mood.asset,
     width: size,
     height: size,
     fit: BoxFit.contain,
@@ -1605,36 +1693,31 @@ class _CoupleShellState extends State<CoupleShell> {
   Future<void> selectMood() async {
     if(localMutationBlocked)return;
     final day = dayKey(now);
-    final selected = await showModalBottomSheet<Mood>(
+    final currentDetails = data.moodDetails[day];
+    final result = await showModalBottomSheet<MoodSelectionResult>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-          shrinkWrap: true,
-          children: [
-            const Section('Seu humor hoje'),
-            for (final value in Mood.values)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: moodIcon(value),
-                title: Text(value.label),
-                selected: data.moods[day] == value,
-                trailing: data.moods[day] == value
-                    ? const Icon(Icons.check)
-                    : null,
-                onTap: () => Navigator.pop(context, value),
-              ),
-          ],
-        ),
+      builder: (_) => MoodPickerSheet(
+        initialMoods: data.moodsFor(day),
+        initialNote: currentDetails?.note ?? '',
+        initialNeeds: currentDetails?.needs ?? const [],
       ),
     );
-    if(selected!=null&&mounted) {
-      if(!await reserveForLocalSave(SharedCategory.mood,'mood:$day'))return;
+    if (result != null && result.moods.isNotEmpty && mounted) {
+      if (!await reserveForLocalSave(SharedCategory.mood, 'mood:$day')) return;
     }
-    if (selected != null &&
+    if (result != null &&
+        result.moods.isNotEmpty &&
         mounted &&
-        await widget.save((d) => d.moods[day] = selected) &&
+        await widget.save(
+          (d) => d.setMoodEntry(
+            day,
+            result.moods,
+            note: result.note,
+            needs: result.needs,
+          ),
+        ) &&
         mounted) {
       widget.notify('Humor salvo neste aparelho.');
     }

@@ -198,4 +198,27 @@ void main() {
       'Amei esse dia ❤️🥰',
     );
   });
+  test('all 35 moods, categories, 3-mood selection, note and needs round-trip', () {
+    expect(Mood.values.length, 35);
+    final categorizedCount = MoodCategory.values
+        .expand(Mood.byCategory)
+        .toSet()
+        .length;
+    expect(categorizedCount, 35);
+    expect(Mood.thoughtful.label, 'Pensativo(a)');
+    expect(Mood.inLove.asset, 'assets/emotions/emotion_in_love.png');
+    expect(Mood.needAffection.asset, 'assets/emotions/emotion_need_affection.png');
+
+    final data = CoupleData()
+      ..setMoodEntry(
+        '2027-01-01',
+        [Mood.miss, Mood.happy, Mood.anxious, Mood.thoughtful],
+        note: 'Dia corrido mas pensando em você ❤️',
+        needs: [MoodNeed.hug, MoodNeed.listen, MoodNeed.hug],
+      );
+    final restored = CoupleData.decode(data.encode());
+    expect(restored.moodsFor('2027-01-01'), [Mood.miss, Mood.happy, Mood.anxious]);
+    expect(restored.moodDetails['2027-01-01']?.note, 'Dia corrido mas pensando em você ❤️');
+    expect(restored.moodDetails['2027-01-01']?.needs, [MoodNeed.hug, MoodNeed.listen]);
+  });
 }

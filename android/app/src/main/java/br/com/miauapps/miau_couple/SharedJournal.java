@@ -1321,8 +1321,33 @@ final class SharedJournal {
         }
         switch (c) {
             case MOOD -> {
-                count(f, 2); date(f.get(0), false);
-                oneOf(f.get(1), "happy", "love", "calm", "miss", "tired", "anxious", "sad", "angry", "scared", "shocked");
+                if (f.size() != 2 && f.size() != 5) throw invalid("Payload field count");
+                date(f.get(0), false);
+                if (!LanState.MOODS.contains(f.get(1))) throw invalid("Payload enum");
+                if (f.size() == 5) {
+                    String extrasRaw = f.get(2);
+                    if (!extrasRaw.isEmpty()) {
+                        String[] extras = extrasRaw.split(",", -1);
+                        if (extras.length > 2) throw invalid("Too many extra moods");
+                        Set<String> seen = new HashSet<>();
+                        seen.add(f.get(1));
+                        for (String m : extras) {
+                            if (!LanState.MOODS.contains(m) || !seen.add(m))
+                                throw invalid("Invalid extra mood");
+                        }
+                    }
+                    string(f.get(3), 500, true, true);
+                    String needsRaw = f.get(4);
+                    if (!needsRaw.isEmpty()) {
+                        String[] needs = needsRaw.split(",", -1);
+                        if (needs.length > 9) throw invalid("Too many mood needs");
+                        Set<String> seenNeeds = new HashSet<>();
+                        for (String n : needs) {
+                            oneOf(n, "hug", "talk", "alone", "support", "qualityTime", "vent", "affection", "celebrate", "listen");
+                            if (!seenNeeds.add(n)) throw invalid("Duplicate mood need");
+                        }
+                    }
+                }
             }
             case CALENDAR -> {
                 count(f, 3); date(f.get(0), false);
