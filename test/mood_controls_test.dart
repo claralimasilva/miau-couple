@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:miau_couple/couple_shell.dart' show Panel;
 import 'package:miau_couple/main.dart';
 import 'package:miau_couple/model.dart';
 import 'package:miau_couple/shared_link.dart';
@@ -13,6 +14,29 @@ import 'widget_test.dart' show TestVault, date, screen;
 import 'shared_ui_test.dart' show capability, status, revealOnPage;
 
 void main() {
+  testWidgets('Cartões de humor lado a lado têm o mesmo tamanho', (
+    tester,
+  ) async {
+    screen(tester, const Size(320, 711));
+    final vault = TestVault()
+      ..raw = (CoupleData()..moods[dayKey(date)] = Mood.happy).encode();
+    await tester.pumpWidget(
+      MiauCouple(vault: vault, clock: () => date, lan: TestLan()),
+    );
+    await tester.pumpAndSettle();
+    Rect card(String title) => tester.getRect(
+      find.ancestor(of: find.text(title), matching: find.byType(Panel)).first,
+    );
+
+    final mine = card('Meu humor');
+    final peer = card('Meu par');
+    expect(mine.right, lessThan(peer.left));
+    expect(mine.top, peer.top);
+    expect(mine.size, peer.size);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final dark in [false, true]) {
     testWidgets('V2 mood uses compact privacy control: dark=$dark', (
       tester,
@@ -53,7 +77,12 @@ void main() {
                   ..moods[dayKey(date)] = Mood.happy)
                 .encode();
       await tester.pumpWidget(
-        MiauCouple(vault: vault, clock: () => date, lan: TestLan(), shared: link),
+        MiauCouple(
+          vault: vault,
+          clock: () => date,
+          lan: TestLan(),
+          shared: link,
+        ),
       );
       await tester.pumpAndSettle();
       final privacy = find.byTooltip('Conexão e privacidade');

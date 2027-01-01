@@ -739,6 +739,7 @@ class _CoupleShellState extends State<CoupleShell> {
                   : 'Recebido em ${locale.formatShortDate(last)} às ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(last))}',
               action: widget.lan == null ? null : showLanPanel,
             ),
+            matchHeight: true,
           ),
           if (widget.lan != null)
             moodActions(
@@ -899,6 +900,7 @@ class _CoupleShellState extends State<CoupleShell> {
         moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:localMutationBlocked?null:selectMood,local:true),
         moodCard(peerDisplayName??'Meu par',received==null?null:Mood.values.byName(received.mood.name),
           peerDisplayName==null?detail:'Meu par · $detail',action:showLanPanel),
+        matchHeight: true,
       ),
       moodActions(
         status: state?.ready != true
@@ -1246,7 +1248,11 @@ class _CoupleShellState extends State<CoupleShell> {
     );
   }
 
-  Widget responsivePair(Widget first, Widget second) => LayoutBuilder(
+  Widget responsivePair(
+    Widget first,
+    Widget second, {
+    bool matchHeight = false,
+  }) => LayoutBuilder(
     builder: (context, constraints) {
       if (constraints.maxWidth < 250 ||
           MediaQuery.textScalerOf(context).scale(14) > 20) {
@@ -1255,14 +1261,17 @@ class _CoupleShellState extends State<CoupleShell> {
           children: [first, const SizedBox(height: 8), second],
         );
       }
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      final row = Row(
+        crossAxisAlignment: matchHeight
+            ? CrossAxisAlignment.stretch
+            : CrossAxisAlignment.start,
         children: [
           Expanded(child: first),
           const SizedBox(width: 8),
           Expanded(child: second),
         ],
       );
+      return matchHeight ? IntrinsicHeight(child: row) : row;
     },
   );
 
