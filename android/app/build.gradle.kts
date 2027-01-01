@@ -37,7 +37,10 @@ android {
     buildToolsVersion = "36.0.0"
     ndkVersion = flutter.ndkVersion
 
-    if (sharedTest || officialRelease) {
+    if (officialRelease) {
+        sourceSets.getByName("release").java.srcDir("src/fcm/java")
+        sourceSets.getByName("release").manifest.srcFile("src/fcm/AndroidManifest.xml")
+    } else if (sharedTest) {
         sourceSets.getByName("release").manifest.srcFile("src/sharedTest/AndroidManifest.xml")
     }
 
@@ -93,6 +96,13 @@ androidComponents {
 dependencies {
     implementation("net.lingala.zip4j:zip4j:2.11.5")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    if (officialRelease) {
+        implementation("com.google.firebase:firebase-messaging:24.1.0")
+    }
+}
+
+if (officialRelease) {
+    apply(plugin = "com.google.gms.google-services")
 }
 
 flutter {

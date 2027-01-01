@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "913202929549",
+    "project_id": "miauboxd",
+    "storage_bucket": "miauboxd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:913202929549:android:715d195f4dc3cedad1e7c4",
+        "android_client_info": {
+          "package_name": "br.com.miauapps.miau_couple"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA8kTA_Ajx7RgY-e-iBIGyf9gfKNHtP6jI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

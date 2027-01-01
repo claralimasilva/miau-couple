@@ -10,6 +10,8 @@ import javax.net.ssl.HttpsURLConnection;
 /** No plaintext messages, profile, vault keys or login credentials cross this API. */
 final class InternetRelay {
     private static final String URL_RPC="https://gpdlrimrskohvgcanuod.supabase.co/rest/v1/rpc/couple_mail_v1";
+    private static final String URL_PUSH="https://gpdlrimrskohvgcanuod.supabase.co/rest/v1/rpc/couple_push_v1";
+    private static final String URL_PUSH_NOTIFY="https://gpdlrimrskohvgcanuod.supabase.co/functions/v1/push-notify";
     // Supabase public project identifier. Mailbox access requires a separate random capability.
     private static final String PUBLISHABLE="sb_publishable_s_rss8MaInl5RhnhbaltRQ_ey0oqBMM";
     interface Rpc { String call(String operation,String capability,String id,String body)throws Exception; }
@@ -25,6 +27,7 @@ final class InternetRelay {
         if(incoming.equals(outgoing))throw new IOException("Reflected mailbox");
         this.rpc=rpc;
     }
+    String incomingCap(){return incoming;}
     static byte[] exchange(DataInputStream in,DataOutputStream out,byte[] local)throws Exception{
         if(local.length!=32)throw new IOException("Mailbox length");
         out.writeInt(0x4d435231);out.write(local);out.flush();
@@ -38,6 +41,37 @@ final class InternetRelay {
     }
     static String pairing(String op,String cap,String actor,String body)throws Exception{
         return request(URL_RPC.replace("couple_mail_v1","couple_pair_v1"),op,cap,actor,body);
+    }
+    static void registerPushToken(String cap,String token){
+        if(cap==null||token==null||token.isEmpty())return;
+        try{
+            postJson(URL_PUSH,"{\"op\":\"register\",\"cap\":\""+cap+"\",\"token\":\""+token+"\"}");
+        }catch(Exception ignored){/* Best-effort push registration. */}
+    }
+    static void clearPushToken(String cap){
+        if(cap==null)return;
+        try{
+            postJson(URL_PUSH,"{\"op\":\"clear\",\"cap\":\""+cap+"\",\"token\":\"\"}");
+        }catch(Exception ignored){/* Best-effort push cleanup. */}
+    }
+    private static void notifyPush(String cap,String mid){
+        try{
+            postJson(URL_PUSH_NOTIFY,"{\"cap\":\""+cap+"\",\"mid\":\""+mid+"\"}");
+        }catch(Exception ignored){/* Delivery already succeeded; periodic sync remains active. */}
+    }
+    private static void postJson(String endpoint,String json)throws Exception{
+        byte[] bytes=json.getBytes(StandardCharsets.US_ASCII);
+        HttpsURLConnection connection=(HttpsURLConnection)java.net.URI.create(endpoint).toURL().openConnection();
+        try{
+            connection.setConnectTimeout(5000);connection.setReadTimeout(5000);
+            connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);
+            connection.setRequestMethod("POST");connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type","application/json");
+            connection.setRequestProperty("apikey",PUBLISHABLE);
+            connection.setFixedLengthStreamingMode(bytes.length);
+            try(OutputStream out=connection.getOutputStream()){out.write(bytes);}
+            connection.getResponseCode();
+        }finally{connection.disconnect();}
     }
     private static String request(String endpoint,String op,String cap,String id,String body)throws Exception{
         // Values are internally generated ASCII tokens, UUIDs or unwrapped Base64.
@@ -82,7 +116,10 @@ final class InternetRelay {
             String result=rpc.call("put",outgoing,id,Base64.getEncoder().encodeToString(entry.getValue()));
             gate.check();
             if("stored".equals(result))stored.add(id);
-            else if("queued".equals(result))retryAt.put(id,now+120000);
+            else if("queued".equals(result)){
+                retryAt.put(id,now+120000);
+                if(UUID.fromString(id).version()==4)notifyPush(outgoing,id);
+            }
             else throw new IOException("Upload deferred");
         }
     }

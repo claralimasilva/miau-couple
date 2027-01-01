@@ -595,6 +595,13 @@ public class MainActivity extends FlutterActivity {
             if(vault.isUnlocked()&&agenda.selected()>=0){watchAgenda(true);agendaHandler.post(changed);}
             BackgroundService.onArrival=arrival;
             getWindow().getDecorView().post(checkInbox);
+            if (BuildConfig.MIAU_COUPLE_OFFICIAL) {
+                try {
+                    Class.forName("br.com.miauapps.miau_couple.MiauMessagingService")
+                        .getDeclaredMethod("refreshToken", android.content.Context.class)
+                        .invoke(null, this);
+                } catch (ReflectiveOperationException ignored) {}
+            }
         }
     }
 

@@ -18,7 +18,7 @@ public final class BackgroundService extends JobService {
     static final String ALERT="couple.arrival";
     static volatile Session active;
     static final java.util.concurrent.atomic.AtomicLong arrivals=new java.util.concurrent.atomic.AtomicLong();
-    private static final int JOB=49302;
+    private static final int JOB=49302, JOB_NOW=49303;
     private static final ExecutorService pool=Executors.newCachedThreadPool();
     private static volatile boolean visible;
     private static volatile long until;
@@ -28,6 +28,24 @@ public final class BackgroundService extends JobService {
     private static final Object window=new Object();
     static volatile Runnable onArrival;
     static void wake(){synchronized(window){window.notifyAll();}}
+    static void scheduleNow(Context context){
+        if(!BuildConfig.MIAU_COUPLE_SYNC)return;
+        try{
+            Context app=context.getApplicationContext();
+            var info=new JobInfo.Builder(JOB_NOW,new ComponentName(app,BackgroundService.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setMinimumLatency(0).setOverrideDeadline(5000).build();
+            app.getSystemService(JobScheduler.class).schedule(info);
+        }catch(RuntimeException ignored){}
+    }
+    static void syncPushToken(Context context,String token){
+        if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;
+        Session s=active;
+        if(s!=null&&s.relay!=null){
+            String cap=s.relay.incomingCap();
+            pool.execute(()->InternetRelay.registerPushToken(cap,token));
+        }
+    }
     private static boolean awaitWindow(Session session){
         synchronized(window){
             try{
@@ -137,8 +155,10 @@ public final class BackgroundService extends JobService {
     static synchronized void end(Context context){
         remember(context,"");
         invalidate(context);
-        context.getSystemService(JobScheduler.class).cancel(JOB);
-        context.getSharedPreferences("delivery",MODE_PRIVATE).edit().clear().apply();
+        var scheduler=context.getSystemService(JobScheduler.class);
+        scheduler.cancel(JOB);
+        scheduler.cancel(JOB_NOW);
+        context.getSharedPreferences("delivery",MODE_PRIVATE).edit().remove("latest").apply();
         Session old=active;
         active=null;
         wake();
@@ -146,6 +166,7 @@ public final class BackgroundService extends JobService {
         if(old!=null){
             old.retire();
             if(old.relay!=null)pool.execute(()->{
+                InternetRelay.clearPushToken(old.relay.incomingCap());
                 try{if(active==null&&generation==endToken)old.relay.withdraw();}catch(Exception ignored){}
             });
         }
@@ -163,6 +184,8 @@ public final class BackgroundService extends JobService {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(JobInfo.getMinPeriodMillis()).build();
             if(app.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)
                 throw new IOException("Cannot schedule transport");
+            String cachedToken=app.getSharedPreferences("delivery",MODE_PRIVATE).getString("fcm_token","");
+            if(session.relay!=null&&!cachedToken.isEmpty())syncPushToken(app,cachedToken);
             pool.execute(()->receive(app,session));
             pool.execute(()->send(app,session));
         }catch(Exception e){active=null;session.retire();invalidate(app);throw e;}

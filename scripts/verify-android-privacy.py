@@ -55,9 +55,17 @@ def main():
                 "Unused external scanner activity is present")
         exported = component.get(ns + "exported")
         if exported == "true":
-            require(component.tag == "activity" and name in
-                    (".MainActivity", "br.com.miauapps.miau_couple.MainActivity"),
-                    f"Unexpected exported component: {name}")
+            fcm_receiver = (
+                package == "br.com.miauapps.miau_couple"
+                and component.tag == "receiver"
+                and name == "com.google.firebase.iid.FirebaseInstanceIdReceiver"
+                and component.get(ns + "permission") == "com.google.android.c2dm.permission.SEND"
+            )
+            require(
+                fcm_receiver or (component.tag == "activity" and name in
+                    (".MainActivity", "br.com.miauapps.miau_couple.MainActivity")),
+                f"Unexpected exported component: {name}",
+            )
         else:
             require(exported == "false" or component.find("intent-filter") is None,
                     f"Component with unresolved export policy: {name}")
@@ -81,6 +89,8 @@ def main():
     if sync:
         required |= {"android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR",
                      "android.permission.WRITE_CALENDAR", "android.permission.REQUEST_INSTALL_PACKAGES"}
+        if package == "br.com.miauapps.miau_couple":
+            required |= {"android.permission.WAKE_LOCK", "com.google.android.c2dm.permission.RECEIVE"}
         service = services[0]
         require(service.get(ns + "exported") == "false" and
                 service.get(ns + "permission") == "android.permission.BIND_JOB_SERVICE" and
