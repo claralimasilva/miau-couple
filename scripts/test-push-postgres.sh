@@ -15,13 +15,13 @@ trap cleanup EXIT
 echo "Starting ephemeral postgres:16-alpine container ($CONTAINER)..."
 docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD=postgres postgres:16-alpine >/dev/null
 
-for _ in $(seq 1 30); do
-  if docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+for _ in $(seq 1 40); do
+  if docker exec "$CONTAINER" psql -U postgres -d postgres -tAc 'select 1' >/dev/null 2>&1; then
     break
   fi
   sleep 0.5
 done
-docker exec "$CONTAINER" pg_isready -U postgres >/dev/null
+docker exec "$CONTAINER" psql -U postgres -d postgres -tAc 'select 1' >/dev/null
 
 run_sql() {
   docker exec -i "$CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"
