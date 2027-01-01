@@ -112,6 +112,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // The ListView builds the pair lazily at 320 dp with 2x text.
+      final privacy = find.byTooltip('Conexão e privacidade');
+      await revealOnPage(tester, privacy, delta: 130);
       final name = find.text('Nome comprido do par');
       expect(name, findsOneWidget);
       final formatted = MaterialLocalizations.of(tester.element(name))
@@ -124,8 +127,6 @@ void main() {
       final partner = panel(name);
       expect(partner.top, greaterThan(mine.bottom));
       expect(mine.size, partner.size);
-      final privacy = find.byTooltip('Conexão e privacidade');
-      await revealOnPage(tester, privacy, delta: 130);
       expect(
         find.text('Humor autorizado · Wi-Fi desconectado'),
         findsOneWidget,
