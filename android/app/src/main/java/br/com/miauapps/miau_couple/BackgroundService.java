@@ -38,12 +38,23 @@ public final class BackgroundService extends JobService {
             app.getSystemService(JobScheduler.class).schedule(info);
         }catch(RuntimeException ignored){}
     }
+    private static String pushAuth(Context context){
+        var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
+        String existing=prefs.getString("push_auth","");
+        if(existing.matches("[a-f0-9]{64}"))return existing;
+        byte[] bytes=new byte[32];
+        new java.security.SecureRandom().nextBytes(bytes);
+        String generated=LanState.hex(bytes,32);
+        prefs.edit().putString("push_auth",generated).apply();
+        return generated;
+    }
     static void syncPushToken(Context context,String token){
         if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;
         Session s=active;
         if(s!=null&&s.relay!=null){
             String cap=s.relay.incomingCap();
-            pool.execute(()->InternetRelay.registerPushToken(cap,token));
+            String auth=pushAuth(context);
+            pool.execute(()->InternetRelay.registerPushToken(cap,auth,token));
         }
     }
     private static boolean awaitWindow(Session session){
@@ -158,15 +169,22 @@ public final class BackgroundService extends JobService {
         var scheduler=context.getSystemService(JobScheduler.class);
         scheduler.cancel(JOB);
         scheduler.cancel(JOB_NOW);
-        context.getSharedPreferences("delivery",MODE_PRIVATE).edit().remove("latest").apply();
+        var deliveryPrefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
+        String savedAuth=deliveryPrefs.getString("push_auth","");
+        deliveryPrefs.edit().remove("latest").remove("push_auth").apply();
         Session old=active;
         active=null;
         wake();
         long endToken=generation;
         if(old!=null){
             old.retire();
-            if(old.relay!=null)pool.execute(()->{
-                InternetRelay.clearPushToken(old.relay.incomingCap());
+            if(old.relay!=null&&!savedAuth.isEmpty()){
+                String cap=old.relay.incomingCap();
+                pool.execute(()->{
+                    InternetRelay.clearPushToken(cap,savedAuth);
+                    try{if(active==null&&generation==endToken)old.relay.withdraw();}catch(Exception ignored){}
+                });
+            }else if(old.relay!=null)pool.execute(()->{
                 try{if(active==null&&generation==endToken)old.relay.withdraw();}catch(Exception ignored){}
             });
         }

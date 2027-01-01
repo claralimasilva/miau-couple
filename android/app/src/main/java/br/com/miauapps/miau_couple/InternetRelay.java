@@ -42,16 +42,16 @@ final class InternetRelay {
     static String pairing(String op,String cap,String actor,String body)throws Exception{
         return request(URL_RPC.replace("couple_mail_v1","couple_pair_v1"),op,cap,actor,body);
     }
-    static void registerPushToken(String cap,String token){
-        if(cap==null||token==null||token.isEmpty())return;
+    static void registerPushToken(String cap,String auth,String token){
+        if(cap==null||auth==null||token==null||auth.equals(cap)||!token.matches("[A-Za-z0-9_.:-]{32,4096}"))return;
         try{
-            postJson(URL_PUSH,"{\"op\":\"register\",\"cap\":\""+cap+"\",\"token\":\""+token+"\"}");
+            postJson(URL_PUSH,"{\"op\":\"register\",\"cap\":\""+cap+"\",\"auth\":\""+auth+"\",\"token\":\""+token+"\"}");
         }catch(Exception ignored){/* Best-effort push registration. */}
     }
-    static void clearPushToken(String cap){
-        if(cap==null)return;
+    static void clearPushToken(String cap,String auth){
+        if(cap==null||auth==null||auth.equals(cap))return;
         try{
-            postJson(URL_PUSH,"{\"op\":\"clear\",\"cap\":\""+cap+"\",\"token\":\"\"}");
+            postJson(URL_PUSH,"{\"op\":\"clear\",\"cap\":\""+cap+"\",\"auth\":\""+auth+"\",\"token\":\"\"}");
         }catch(Exception ignored){/* Best-effort push cleanup. */}
     }
     private static void notifyPush(String cap,String mid){
