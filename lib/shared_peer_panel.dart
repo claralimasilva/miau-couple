@@ -1,4 +1,5 @@
 import 'event_schedule.dart';
+import 'gift_card.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -128,7 +129,9 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text('Meu par',style:Theme.of(context).textTheme.labelMedium),
           Text(title,style:Theme.of(context).textTheme.titleMedium),
-          if(detail.trim().isNotEmpty) Text(detail.trim()),
+          if(payload is SharedEntryPayload && payload.category==SharedCategory.gift)
+            GiftDetails(note:payload.note,title:payload.title,fromPeer:true,received:payload.done)
+          else if(detail.trim().isNotEmpty) Text(detail.trim()),
         ]),
       ),
     );

@@ -178,6 +178,23 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "miau_duo/gift")
+            .setMethodCallHandler((call, result) -> {
+                if (!"open".equals(call.method)) { result.notImplemented(); return; }
+                if (!(call.arguments instanceof String link)) { result.success(false); return; }
+                try {
+                    android.net.Uri target = android.net.Uri.parse(link);
+                    if (!("https".equals(target.getScheme()) || "http".equals(target.getScheme()))
+                            || target.getHost() == null || target.getUserInfo() != null) {
+                        result.success(false);
+                        return;
+                    }
+                    startActivity(new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE));
+                    result.success(true);
+                } catch (RuntimeException unavailable) {
+                    result.success(false);
+                }
+            });
         if(BuildConfig.MIAU_COUPLE_SYNC)agendaChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
             "br.com.miauapps.miau_couple/agenda");
         if(agendaChannel!=null)agendaChannel.setMethodCallHandler((call,result)->{

@@ -1,4 +1,5 @@
 import 'event_schedule.dart';
+import 'gift_card.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
@@ -1141,7 +1142,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
       3=>('Memórias',['Toque em Adicionar memória, dê um título e escolha a data. Inclua os detalhes que quiser lembrar.',
       'Abra as opções da sua memória para editar ou remover. As lembranças recebidas ficam identificadas com “Do meu par”.']),
-      _ when openKind==ItemKind.gift=>('Presentes desejados',['Adicione o que gostaria de ganhar. Use a nota para indicar cor, tamanho ou um link.', 'Use as opções do presente para editar ou remover.']),
+      _ when openKind==ItemKind.gift=>('Presentes desejados',['Adicione o que gostaria de ganhar. Cole o link do produto, serviço ou site e use os detalhes para indicar cor ou tamanho.', 'Toque na prévia para abrir o site. Marque o círculo à direita quando receber o presente. Toque de novo para desfazer.']),
       _ when openKind!=null=>('Planos e listas',['Adicione um plano com data para ver a contagem em Nós.', 'Escolha uma categoria para adicionar itens à lista e marque o que já fizeram.']),
       _=>('Nós',['Escolha o tipo de relacionamento e informe as datas para ver as comemorações no calendário.',relationshipMode.description,
       'Em Planos e listas, organize o que querem fazer. Em Presentes desejados, anote ideias de presentes.',
@@ -2998,7 +2999,9 @@ class _CoupleShellState extends State<CoupleShell> {
         const SizedBox(height:4),
         Text(payload.title,style:Theme.of(context).textTheme.titleMedium),
         if(day!=null)Text(MaterialLocalizations.of(context).formatShortDate(day)),
-        if(payload.note.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(payload.note)),
+        if(payload.category==SharedCategory.gift)
+          GiftDetails(note:payload.note,title:payload.title,fromPeer:true,received:payload.done)
+        else if(payload.note.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(payload.note)),
         if(payload.done&&(payload.category==SharedCategory.plan||payload.category==SharedCategory.list))
           const Text('Concluído pelo meu par'),
         if(payload.category==SharedCategory.memory)
@@ -3125,6 +3128,9 @@ class _CoupleShellState extends State<CoupleShell> {
                           ),
                         ],
                       ),
+                      if(kind == ItemKind.gift)
+                        GiftCheck(done:entry.done,title:entry.title,
+                          onTap:localMutationBlocked?null:()=>toggleEntry(entry,!entry.done)),
                     ],
                   ),
                   if (entry.date.isNotEmpty)
@@ -3133,7 +3139,9 @@ class _CoupleShellState extends State<CoupleShell> {
                         context,
                       ).formatShortDate(DateTime.parse(entry.date)),
                     ),
-                  if (entry.note.isNotEmpty)
+                  if (kind == ItemKind.gift)
+                    GiftDetails(note:entry.note,title:entry.title,received:entry.done)
+                  else if (entry.note.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(entry.note),
@@ -3174,6 +3182,7 @@ class _CoupleShellState extends State<CoupleShell> {
       action: 'Salvar',
       initial: entry?.title ?? '',
       note: entry?.note ?? '',
+      isGift: kind == ItemKind.gift,
       date: entry?.date ?? (kind == ItemKind.memory ? dayKey(now) : ''),
       withDate: kind == ItemKind.goal || kind == ItemKind.memory,
       commit: (title, note, date) async {
@@ -3328,6 +3337,7 @@ class _CoupleShellState extends State<CoupleShell> {
     String date = '',
     EventSchedule? schedule,
     bool withDate = false,
+    bool isGift = false,
   }) async {
     ScaffoldMessenger.of(context).clearSnackBars();
     final saved = await showDialog<bool>(
@@ -3344,6 +3354,7 @@ class _CoupleShellState extends State<CoupleShell> {
         date: date,
         schedule:schedule,
         withDate: withDate,
+        isGift: isGift,
         now: now,
         commit: commit,
       ),
