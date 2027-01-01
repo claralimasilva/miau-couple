@@ -6,6 +6,7 @@ import 'dart:math' as math;
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ListBodyParentData, RenderListBody;
 import 'brand.dart';
 import 'page_help.dart';
 import 'package:flutter/services.dart';
@@ -47,6 +48,46 @@ class Cats extends StatelessWidget {
     excludeFromSemantics: true,
     cacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
   );
+}
+
+// With large text the cards stack. Measure both at the available width
+// before assigning equal heights, so neither needs a line limit.
+class _StackedMoods extends MultiChildRenderObjectWidget {
+  _StackedMoods(Widget first, Widget second) : super(children: [first, second]);
+
+  @override
+  _RenderStackedMoods createRenderObject(BuildContext context) =>
+      _RenderStackedMoods();
+}
+
+class _RenderStackedMoods extends RenderListBody {
+  static const gap = 8.0;
+
+  double _height(double width) => math.max(
+    firstChild!.getMaxIntrinsicHeight(width),
+    lastChild!.getMaxIntrinsicHeight(width),
+  );
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => 2 * _height(width) + gap;
+
+  @override
+  double computeMinIntrinsicHeight(double width) => computeMaxIntrinsicHeight(width);
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.constrain(
+    Size(constraints.maxWidth, computeMaxIntrinsicHeight(constraints.maxWidth)),
+  );
+
+  @override
+  void performLayout() {
+    size = computeDryLayout(constraints);
+    final height = (size.height - gap) / 2;
+    final bounds = BoxConstraints.tightFor(width: size.width, height: height);
+    firstChild!.layout(bounds);
+    lastChild!.layout(bounds);
+    (lastChild!.parentData! as ListBodyParentData).offset = Offset(0, height + gap);
+  }
 }
 
 class Panel extends StatelessWidget {
@@ -653,21 +694,25 @@ class _CoupleShellState extends State<CoupleShell> {
         constraints: const BoxConstraints(minHeight: 128),
         padding: const EdgeInsets.all(12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),
             if (mood != null)
-              moodIcon(mood)
+              Center(child: moodIcon(mood, size: 72))
             else
-              const Icon(Icons.sentiment_satisfied_alt, size: 44),
+              const SizedBox(
+                height: 72,
+                child: Center(child: Icon(Icons.sentiment_satisfied_alt, size: 44)),
+              ),
             const SizedBox(height: 6),
             Text(
               mood?.label ?? (local ? 'Registrar humor' : 'Sem humor recebido'),
+              textAlign: TextAlign.center,
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
-            Text(detail, style: Theme.of(context).textTheme.bodySmall),
+            Text(detail, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
           ],
         ),
       ),
@@ -893,13 +938,13 @@ class _CoupleShellState extends State<CoupleShell> {
     final received=peerSharedMood;
     final grant=state?.grants[SharedCategory.mood];
     final detail=peerMoodConflict?'Há humores diferentes no mesmo dia':received!=null
-        ?'Humor de ${MaterialLocalizations.of(context).formatCompactDate(DateTime.parse(received.day))}'
+        ?MaterialLocalizations.of(context).formatCompactDate(DateTime.parse(received.day))
         :state?.ready!=true?'Conecte seu par':grant?.mutual!=true?'Aguardando autorização dos dois':'Sem humor recebido';
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       responsivePair(
         moodCard('Meu humor',local,local==null?'Toque para registrar':'Toque para alterar',action:localMutationBlocked?null:selectMood,local:true),
         moodCard(peerDisplayName??'Meu par',received==null?null:Mood.values.byName(received.mood.name),
-          peerDisplayName==null?detail:'Meu par · $detail',action:showLanPanel),
+          peerDisplayName==null?detail:'Meu par • $detail',action:showLanPanel),
         matchHeight: true,
       ),
       moodActions(
@@ -1256,6 +1301,7 @@ class _CoupleShellState extends State<CoupleShell> {
     builder: (context, constraints) {
       if (constraints.maxWidth < 250 ||
           MediaQuery.textScalerOf(context).scale(14) > 20) {
+        if (matchHeight) return _StackedMoods(first, second);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [first, const SizedBox(height: 8), second],
@@ -1548,10 +1594,11 @@ class _CoupleShellState extends State<CoupleShell> {
     onTap: open,
   );
 
-  Widget moodIcon(Mood mood) => Image.asset(
+  Widget moodIcon(Mood mood, {double size = 44}) => Image.asset(
     'assets/emotions/emotion_${mood.name}.png',
-    width: 44,
-    height: 44,
+    width: size,
+    height: size,
+    fit: BoxFit.contain,
     excludeFromSemantics: true,
   );
 
