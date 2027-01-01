@@ -81,8 +81,92 @@ public final class BackgroundService extends JobService {
             return md.digest();
         }catch(Exception ignored){return null;}
     }
+    private static final int MAX_BIND_ATTEMPTS=5;
+    private static final long BIND_TTL_MS=120_000L;
+    private static final java.util.concurrent.atomic.AtomicBoolean bindInFlight=new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static boolean transientBindStatus(int status){
+        return status==0||status==429||status>=500;
+    }
+    private static void clearPendingBind(Context context){
+        context.getSharedPreferences("delivery",MODE_PRIVATE).edit()
+            .remove("pending_bind_pair_cap")
+            .remove("pending_bind_pair_actor")
+            .remove("pending_bind_cap")
+            .remove("pending_bind_auth_hash")
+            .remove("pending_bind_nonce")
+            .remove("pending_bind_attempts")
+            .remove("pending_bind_next_ms")
+            .remove("pending_bind_expires_ms")
+            .apply();
+    }
+    static void bindPushWithRetry(Context context,String pairCap,String pairActor,
+            String cap,String authHash,String boxNonce){
+        int status=InternetRelay.bindPush(pairCap,pairActor,cap,authHash,boxNonce);
+        if(status==200){
+            clearPendingBind(context);
+            String cachedToken=context.getSharedPreferences("delivery",MODE_PRIVATE).getString("fcm_token","");
+            if(!cachedToken.isEmpty())syncPushToken(context,cachedToken);
+            return;
+        }
+        if(!transientBindStatus(status)){
+            clearPendingBind(context);
+            return;
+        }
+        long now=System.currentTimeMillis();
+        context.getSharedPreferences("delivery",MODE_PRIVATE).edit()
+            .putString("pending_bind_pair_cap",pairCap)
+            .putString("pending_bind_pair_actor",pairActor)
+            .putString("pending_bind_cap",cap)
+            .putString("pending_bind_auth_hash",authHash)
+            .putString("pending_bind_nonce",boxNonce)
+            .putInt("pending_bind_attempts",1)
+            .putLong("pending_bind_next_ms",now+10_000L)
+            .putLong("pending_bind_expires_ms",now+BIND_TTL_MS)
+            .apply();
+    }
+    static void retryPendingBind(Context context){
+        if(!BuildConfig.MIAU_COUPLE_OFFICIAL)return;
+        var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
+        String cap=prefs.getString("pending_bind_cap","");
+        if(cap.isEmpty())return;
+        int attempts=prefs.getInt("pending_bind_attempts",0);
+        long now=System.currentTimeMillis();
+        long expiresAt=prefs.getLong("pending_bind_expires_ms",0L);
+        if(attempts>=MAX_BIND_ATTEMPTS||now>=expiresAt){
+            clearPendingBind(context);
+            return;
+        }
+        if(now<prefs.getLong("pending_bind_next_ms",0L)||!bindInFlight.compareAndSet(false,true))return;
+        String pairCap=prefs.getString("pending_bind_pair_cap","");
+        String pairActor=prefs.getString("pending_bind_pair_actor","");
+        String authHash=prefs.getString("pending_bind_auth_hash","");
+        String nonce=prefs.getString("pending_bind_nonce","");
+        pool.execute(()->{
+            try{
+                int status=InternetRelay.bindPush(pairCap,pairActor,cap,authHash,nonce);
+                if(status==200){
+                    clearPendingBind(context);
+                    String cachedToken=prefs.getString("fcm_token","");
+                    if(!cachedToken.isEmpty())syncPushToken(context,cachedToken);
+                    return;
+                }
+                if(!transientBindStatus(status)||attempts+1>=MAX_BIND_ATTEMPTS){
+                    clearPendingBind(context);
+                    return;
+                }
+                long delayMs=Math.min(60_000L,10_000L<<(attempts-1));
+                prefs.edit()
+                    .putInt("pending_bind_attempts",attempts+1)
+                    .putLong("pending_bind_next_ms",System.currentTimeMillis()+delayMs)
+                    .apply();
+            }finally{
+                bindInFlight.set(false);
+            }
+        });
+    }
     static void syncPushToken(Context context,String token){
         if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;
+        retryPendingBind(context);
         Session s=active;
         if(s!=null&&s.relay!=null){
             String cap=s.relay.incomingCap();
@@ -202,6 +286,7 @@ public final class BackgroundService extends JobService {
         var scheduler=context.getSystemService(JobScheduler.class);
         scheduler.cancel(JOB);
         scheduler.cancel(JOB_NOW);
+        clearPendingBind(context);
         var deliveryPrefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
         String savedAuth=deliveryPrefs.getString("push_auth","");
         deliveryPrefs.edit().remove("latest").remove("push_auth").remove("box_nonce").apply();
@@ -235,6 +320,7 @@ public final class BackgroundService extends JobService {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(JobInfo.getMinPeriodMillis()).build();
             if(app.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)
                 throw new IOException("Cannot schedule transport");
+            if(session.relay!=null)retryPendingBind(app);
             String cachedToken=app.getSharedPreferences("delivery",MODE_PRIVATE).getString("fcm_token","");
             if(session.relay!=null&&!cachedToken.isEmpty())syncPushToken(app,cachedToken);
             pool.execute(()->receive(app,session));

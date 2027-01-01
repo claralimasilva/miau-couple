@@ -43,18 +43,18 @@ final class InternetRelay {
     static String pairing(String op,String cap,String actor,String body)throws Exception{
         return request(URL_RPC.replace("couple_mail_v1","couple_pair_v1"),op,cap,actor,body);
     }
-    static boolean bindPush(String pairCap,String pairActor,String cap,String authHash,String boxNonce){
+    static int bindPush(String pairCap,String pairActor,String cap,String authHash,String boxNonce){
         if(pairCap==null||pairActor==null||cap==null||authHash==null||boxNonce==null
             ||!pairCap.matches("[a-f0-9]{64}")||!pairActor.matches("[a-f0-9]{64}")
             ||!cap.matches("[a-f0-9]{64}")||!authHash.matches("[a-f0-9]{64}")
             ||!boxNonce.matches("[a-f0-9]{64}")
-            ||pairCap.equals(pairActor))return false;
+            ||pairCap.equals(pairActor))return -1;
         try{
             return postJson(URL_PUSH_BIND,
                 "{\"pair_cap\":\""+pairCap+"\",\"pair_actor\":\""+pairActor
                 +"\",\"cap\":\""+cap+"\",\"auth_hash\":\""+authHash
-                +"\",\"box_nonce\":\""+boxNonce+"\"}")==200;
-        }catch(Exception ignored){return false;}
+                +"\",\"box_nonce\":\""+boxNonce+"\"}");
+        }catch(Exception ignored){return 0;}
     }
     static void registerPushToken(String cap,String auth,String token){
         if(cap==null||auth==null||token==null||auth.equals(cap)||!token.matches("[A-Za-z0-9_.:-]{32,4096}"))return;

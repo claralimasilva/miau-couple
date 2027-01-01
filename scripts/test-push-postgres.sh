@@ -357,6 +357,42 @@ begin
   if (public.couple_push_claim_v1(host_in_cap, mid_extra)->>'status') <> 'full' then
     raise exception 'push_attempts global limit did not return full';
   end if;
+
+  -- 5. Active binding refresh, inactive expiry (no TOFU), and global slot recovery.
+  delete from couple_relay.push_tokens where box <> sha256(decode(host_in_cap, 'hex'));
+  -- Refresh host binding via register extends expires beyond an old timestamp.
+  update couple_relay.push_bindings set expires = now() + interval '1 minute'
+    where box = sha256(decode(host_in_cap, 'hex'));
+  if public.couple_push_v1('register', host_in_cap, host_auth, 'host_tok_refresh_0123456789abcdef_X') <> 'ok' then
+    raise exception 'active register refresh failed';
+  end if;
+  if (select expires from couple_relay.push_bindings where box = sha256(decode(host_in_cap, 'hex'))) <= now() + interval '80 days' then
+    raise exception 'active binding expiry was not extended';
+  end if;
+
+  -- Expire all 4096 filler bindings (inactive: no tokens) and reclaim slot for extra_cap.
+  update couple_relay.push_bindings set expires = now() - interval '1 minute'
+    where box <> sha256(decode(host_in_cap, 'hex'));
+  if public.couple_push_bind_v1(extra_cap, extra_auth_hash, extra_nonce) <> 'ok' then
+    raise exception 'expected slot recovery after expiring inactive bindings';
+  end if;
+
+  -- Expire host token and binding -> register MUST return unbound (never TOFU).
+  delete from couple_relay.push_tokens where box = sha256(decode(host_in_cap, 'hex'));
+  update couple_relay.push_bindings set expires = now() - interval '1 minute'
+    where box = sha256(decode(host_in_cap, 'hex'));
+  if public.couple_push_v1('register', host_in_cap, repeat('7', 64), 'attacker_tok_0123456789abcdef_XYZ') <> 'unbound' then
+    raise exception 'expired binding must return unbound (no TOFU)';
+  end if;
+  if public.couple_push_bind_v1(host_in_cap, encode(sha256(decode(repeat('7', 64), 'hex')), 'hex'), host_nonce) <> 'proof_mismatch' then
+    raise exception 're-bind with wrong proof after expiry must fail with proof_mismatch';
+  end if;
+  if public.couple_push_bind_v1(host_in_cap, host_auth_hash, host_nonce) <> 'ok' then
+    raise exception 're-bind with valid proof after expiry failed';
+  end if;
+  if public.couple_push_v1('register', host_in_cap, host_auth, 'host_tok_rebound_0123456789abcdef_X') <> 'ok' then
+    raise exception 'register after valid re-bind failed';
+  end if;
 end $$;
 SQL
 

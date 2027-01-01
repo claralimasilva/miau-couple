@@ -17,10 +17,13 @@
 create table if not exists couple_relay.push_bindings (
   box bytea primary key,
   auth_hash bytea not null,
-  bound_at timestamptz not null default now()
+  bound_at timestamptz not null default now(),
+  last_seen timestamptz not null default now(),
+  expires timestamptz not null default now() + interval '90 days'
 );
 alter table couple_relay.push_bindings enable row level security;
 revoke all on table couple_relay.push_bindings from public, anon, authenticated, service_role;
+create index if not exists couple_push_bindings_expiry on couple_relay.push_bindings(expires);
 
 create table if not exists couple_relay.push_pair_slots (
   invite_box bytea not null references couple_relay.invites(box) on delete cascade,
@@ -87,6 +90,12 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
 
   delete from couple_relay.push_tokens where box=addr and expires<=now();
+  delete from couple_relay.push_bindings
+    where box=addr and expires<=now()
+      and not exists (
+        select 1 from couple_relay.push_tokens t
+        where t.box=addr and t.expires>now()
+      );
 
   select * into binding from couple_relay.push_bindings where box=addr;
   if not found then
@@ -120,6 +129,9 @@ begin
     values(addr, token, now(), now() + interval '30 days')
     on conflict(box) do update
       set token=excluded.token, updated=now(), expires=now() + interval '30 days';
+  update couple_relay.push_bindings
+    set last_seen=now(), expires=now() + interval '90 days'
+    where box=addr and auth_hash=secret_hash;
   return 'ok';
 end $$;
 
@@ -175,18 +187,36 @@ begin
   end if;
 
   perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
+  delete from couple_relay.push_bindings
+    where box=addr and expires<=now()
+      and not exists (
+        select 1 from couple_relay.push_tokens t
+        where t.box=addr and t.expires>now()
+      );
   select * into existing from couple_relay.push_bindings where box=addr;
   if found then
-    return case when existing.auth_hash = secret_hash then 'ok' else 'conflict' end;
+    if existing.auth_hash = secret_hash then
+      update couple_relay.push_bindings
+        set last_seen=now(), expires=now() + interval '90 days'
+        where box=addr;
+      return 'ok';
+    end if;
+    return 'conflict';
   end if;
 
   perform pg_advisory_xact_lock(4628231081910);
+  delete from couple_relay.push_bindings b
+    where b.expires<=now()
+      and not exists (
+        select 1 from couple_relay.push_tokens t
+        where t.box=b.box and t.expires>now()
+      );
   if (select count(*) from couple_relay.push_bindings)>=4096 then
     return 'full';
   end if;
 
-  insert into couple_relay.push_bindings(box, auth_hash, bound_at)
-    values(addr, secret_hash, now());
+  insert into couple_relay.push_bindings(box, auth_hash, bound_at, last_seen, expires)
+    values(addr, secret_hash, now(), now(), now() + interval '90 days');
   return 'ok';
 end $$;
 
@@ -399,6 +429,12 @@ select cron.schedule(
     delete from couple_relay.push_pair_slots
       where invite_box in (select box from couple_relay.invites where expires<=now() or closed);
     delete from couple_relay.push_tokens where expires<=now();
+    delete from couple_relay.push_bindings b
+      where b.expires<=now()
+        and not exists (
+          select 1 from couple_relay.push_tokens t
+          where t.box=b.box and t.expires>now()
+        );
     delete from couple_relay.push_events where expires<=now();
     delete from couple_relay.push_attempts where expires<=now();
   $$

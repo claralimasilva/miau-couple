@@ -455,7 +455,8 @@ final class LanSession implements SharedBridge.Session {
                 String incomingCap=sync.incomingCapOrNull();
                 byte[] derived=BackgroundService.deriveIncomingCap(context);
                 if(incomingCap!=null&&derived!=null&&incomingCap.equals(LanState.hex(derived,32))){
-                    InternetRelay.bindPush(
+                    BackgroundService.bindPushWithRetry(
+                        context,
                         tunnel.room(),
                         tunnel.actor(),
                         incomingCap,
