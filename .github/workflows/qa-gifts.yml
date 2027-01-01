@@ -1,0 +1,23 @@
+name: Duo - validar presentes
+on:
+  push:
+    branches: ['qa/duo-presentes-9b3d54c']
+permissions:
+  contents: read
+jobs:
+  gifts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+      - run: flutter pub get
+      - run: dart format lib test
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub --dart-define=MIAU_COUPLE_OFFICIAL=true
+        if: success() || failure()
