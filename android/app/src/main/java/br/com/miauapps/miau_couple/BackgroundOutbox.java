@@ -71,6 +71,36 @@ final class BackgroundOutbox {
         try{return journal.currentProof(receipt.category(),receipt.subject()).equals(receipt.fence());}
         catch(IllegalArgumentException retired){return false;}
     }
+    // Reserve ample room for the consent table and one maximum-sized
+    // message. The journal's 2 MiB reveal-wire budget needs at most twelve
+    // such pages, leaving room for receipts and records in the 32-slot relay.
+    private static final int CONTROL_PAGE_BYTES=192*1024;
+    private record Work(SharedJournal.Message message,List<SharedJournal.Reveal> reveals) {}
+    private static List<List<SharedJournal.Reveal>> revealPages(List<SharedJournal.Reveal> reveals) {
+        var pages=new ArrayList<List<SharedJournal.Reveal>>();
+        var current=new ArrayList<SharedJournal.Reveal>();
+        int bytes=0;
+        for(var reveal:reveals){
+            int size=SharedJournal.revealFrameBytes(reveal.question());
+            if(bytes+size>CONTROL_PAGE_BYTES&&!current.isEmpty()){
+                pages.add(List.copyOf(current));current.clear();bytes=0;
+            }
+            current.add(reveal);bytes+=size;
+        }
+        if(!current.isEmpty())pages.add(List.copyOf(current));
+        if(pages.size()>12)throw new IllegalArgumentException("Reveal page budget");
+        return List.copyOf(pages);
+    }
+    private static List<SharedJournal.Reveal> relatedReveal(
+            SharedJournal.Message message,List<SharedJournal.Reveal> reveals){
+        String subject=null;
+        if(message instanceof SharedJournal.Change c&&c.category()==SharedJournal.Category.ANSWER)subject=c.subject();
+        if(message instanceof SharedJournal.Receipt r&&r.category()==SharedJournal.Category.ANSWER)subject=r.subject();
+        if(subject==null)return List.of();
+        for(var reveal:reveals)if(reveal.question().equals(subject))return List.of(reveal);
+        return List.of();
+    }
+
     // Durable journal is authoritative. Never recreate an old grant or revision.
     Map<String,byte[]> prepare(SharedJournal journal, LanTls.Identity identity,
             PublicKey peer, Set<String> stored, SharedJournal.Receipt receipt)throws Exception {
@@ -82,28 +112,40 @@ final class BackgroundOutbox {
         if(journal.reconnectPaused())throw new IOException("Paused");
         var pending=journal.pending();
         var packets=new LinkedHashMap<String,byte[]>();
-        var wanted=new LinkedHashSet<SharedJournal.Message>();
+        var receipts=new LinkedHashSet<SharedJournal.Message>();
         for(var entry:entries){
             if(entry.message() instanceof SharedJournal.Receipt r && authorized(journal,r)
                 && !stored.contains(BackgroundEnvelope.verify(entry.packet(),scope,identity.certificate()).id()))
-                wanted.add(r);
+                receipts.add(r);
         }
         if(receipt!=null){
             if(!authorized(journal,receipt))throw new IOException("Receipt retired");
-            wanted.add(receipt);
+            receipts.add(receipt);
         }
-        if(wanted.size()>16)throw new IOException("Pending receipts full");
-        if(internet && wanted.isEmpty() && pending.isEmpty() &&
+        if(receipts.size()>16)throw new IOException("Pending receipts full");
+        var reveals=journal.revealFrames();
+        var pages=revealPages(reveals);
+        boolean paged=pages.size()>1;
+        var wanted=new ArrayList<Work>();
+        if(paged){
+            // A page is a control-only authenticated update. Stable packet IDs
+            // are reused on retry by the exact encoded digest, not just by
+            // message type. Data frames additionally carry their own reveal.
+            for(var page:pages)wanted.add(new Work(journal.consentFrames().get(0),page));
+        }
+        for(var r:receipts)wanted.add(new Work(r,paged?relatedReveal(r,reveals):reveals));
+        if(!paged && internet && wanted.isEmpty() && pending.isEmpty() &&
             journal.consentFrames().stream().anyMatch(c->c.value().number()>0))
-            wanted.add(journal.consentFrames().get(0));
+            wanted.add(new Work(journal.consentFrames().get(0),reveals));
         for(var change:pending){
             if(wanted.size()>=32)break;
-            wanted.add(change);
+            wanted.add(new Work(change,paged?relatedReveal(change,reveals):reveals));
         }
         var next=new ArrayList<Entry>();
-        for(var msg:wanted){
+        for(var work:wanted){
+            var msg=work.message();
             byte[] packet=null;
-            byte[] plain=BackgroundBatch.encode(journal,msg);
+            byte[] plain=BackgroundBatch.encode(journal,msg,work.reveals());
             byte[] digest;
             try{
                 digest=MessageDigest.getInstance("SHA-256").digest(plain);

@@ -113,6 +113,8 @@ final class LanSession implements SharedBridge.Session {
     synchronized String backgroundStatus(String epoch,String peer,boolean stop)throws Exception{
         localShared(epoch,peer);
         if(stop)endBackground();
+        var active=BackgroundService.active;
+        if(active!=null&&active.replayStorageFull)return "storage";
         if(importPending)return BackgroundService.active==null?"import":"onImport";
         var s=BackgroundService.active;
         if(s==null)return vault.background(epoch,"relay",null)==null?"localOnly":"off";
@@ -912,7 +914,7 @@ final class LanSession implements SharedBridge.Session {
             String today=java.time.LocalDate.now().toString();
             AutoSnapshot.verifyMoodPublication(batch,today,moodFields(personal,today));
         }
-        current.applyAutomatic(batch);
+        AutoSnapshot.preflight(current,previous,batch);
         vault.writeAutoSnapshot(new AutoSnapshot.State(personal,batch));
         EventReminders.personal(context,personal);
         try {

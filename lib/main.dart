@@ -285,6 +285,15 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
           ? 'Humor salvo. O compartilhamento está autorizado.'
           : 'Humor salvo neste aparelho.');
       return true;
+    } on PlatformException catch (error) {
+      if (mounted && revision == generation) {
+        if (error.code == 'SHARED_STORAGE_FULL') {
+          notify('O armazenamento seguro da sincronização chegou ao limite. Seus registros foram preservados.');
+        } else if (!inlineError) {
+          notify('Não foi possível salvar. Os últimos dados salvos foram preservados.');
+        }
+      }
+      return false;
     } catch (_) {
       if (mounted && revision == generation && !inlineError) {
         notify(

@@ -163,9 +163,12 @@ final class SharedExchange {
             throw new IOException("Wrong reveal count");
         Set<String> seen = new HashSet<>();
         List<SharedJournal.Reveal> frames = new ArrayList<>();
+        long bytes=0;
         for (int i=0; i<count; i++) {
             if (!(read(in, store) instanceof SharedJournal.Reveal f) || !seen.add(f.question()))
                 throw new IOException("Duplicate or invalid reveal");
+            bytes+=SharedJournal.revealFrameBytes(f.question());
+            if(bytes>SharedJournal.MAX_REVEAL_CONTROL_BYTES)throw new IOException("Reveal control byte limit");
             frames.add(f);
         }
         store.edit(current -> {

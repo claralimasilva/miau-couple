@@ -974,6 +974,11 @@ class _CoupleShellState extends State<CoupleShell> {
         await link.reserveAnswer(scope,source,question,stillCurrent:current);
       }
       return current();
+    } on PlatformException catch (error) {
+      if(sharedCurrent)widget.notify(error.code=='SHARED_STORAGE_FULL'
+          ? 'O armazenamento seguro da sincronização chegou ao limite. Seus registros foram preservados.'
+          : 'Não foi possível preparar o vínculo. Seu registro pessoal não foi alterado.');
+      return false;
     } catch (_) {
       if(sharedCurrent)widget.notify('Não foi possível preparar o vínculo. Seu registro pessoal não foi alterado.');
       return false;

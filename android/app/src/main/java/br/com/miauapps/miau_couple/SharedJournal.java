@@ -26,20 +26,26 @@ import java.util.*;
 final class SharedJournal {
     static final int MAX_FRAME_BYTES = 16 * 1024;
     static final int MAX_STATE_BYTES = 4 * 1024 * 1024;
-    static final int MAX_RECORDS = 1024;
-    static final int MAX_REVEALS = 256;
+    // Reject malformed counts before allocating, but let the encrypted byte
+    // budget, not an arbitrary number of days/records, determine capacity.
+    // Every serialized slot has at least 48 bytes; every reveal frame at
+    // least 128. Keep a separate actual control-byte budget so asynchronous
+    // snapshots can be split into a bounded number of relay envelopes.
+    static final int MAX_RECORDS = MAX_STATE_BYTES / 48;
+    static final int MAX_REVEAL_CONTROL_BYTES = 2 * 1024 * 1024;
+    static final int MAX_REVEALS = MAX_REVEAL_CONTROL_BYTES / 128;
     private static final int FRAME_MAGIC = 0x4d435032;  // MCP2
     private static final int STATE_MAGIC = 0x4d434a32;  // MCJ2
     private static final int LOCAL_MAGIC = 0x4d434c31;  // MCL1, encrypted local-only extension
-    private static final int MAX_SOURCE_BINDINGS = 4096;
+    private static final int MAX_SOURCE_BINDINGS = MAX_STATE_BYTES / 48;
     private static final int AUTO_MAGIC = 0x4d434131; // MCA1 local-only receipt extension
     private static final int RECONNECT_MAGIC=0x4d435231; // MCR1 encrypted local endpoint
     private static final int RETIRED_CUSTOM_MAGIC=0x4d435131; // MCQ1 exact retired question editions
-    private static final int MAX_RETIRED_CUSTOM=4096;
+    private static final int MAX_RETIRED_CUSTOM=MAX_STATE_BYTES / 64;
     private static final int WAITING_ANSWER_MAGIC=0x4d435731; // MCW1 encrypted local reply intents
     private static final int MAX_WAITING_ANSWERS=256;
     static final int MAX_AUTO_RECEIPTS = 4096;
-    private static final int MAX_CYCLE_USED = 4096;
+    private static final int MAX_CYCLE_USED = MAX_STATE_BYTES / 5;
 
     enum Category {
         MOOD, CALENDAR, INTIMACY, ANSWER, MEMORY, PLAN, LIST, GIFT, DATES, NAME, DAILY, QUESTION
@@ -232,6 +238,10 @@ final class SharedJournal {
         Version raw = remoteReveals.getOrDefault(question, Version.OFF);
         return retiredCustom.contains(question) ? new Version(raw.number(), false) : raw;
     }
+    boolean retiredAnswerEdition(String subject) {
+        requireAnswerScope(subject);
+        return retiredCustom.contains(subject);
+    }
     // Complete current remote reveal snapshot used only by the v2 handshake.
     // Missing previously observed version is a rollback, not consent.
     Map<String, Version> remoteRevealVersions() {
@@ -249,6 +259,16 @@ final class SharedJournal {
         for (var e : localReveals.entrySet()) frames.add(new Reveal(epoch, own, e.getKey(),
                 localConsent(Category.ANSWER).number(), remoteConsent(Category.ANSWER).number(), e.getValue()));
         return immutable(frames);
+    }
+
+    // A reveal wire frame: 4 bytes length, 4 magic, 1 type, two length-
+    // prefixed identities, length-prefixed ASCII question, two longs, Version.
+    // Question identifiers and prompt digests are validated ASCII.
+    static int revealFrameBytes(String question) { return 146 + question.length(); }
+    private static void validateRevealBudget(Map<String, Version> reveals) {
+        long bytes=0;
+        for(String question:reveals.keySet()) bytes+=revealFrameBytes(question);
+        if(bytes>MAX_REVEAL_CONTROL_BYTES)throw new CapacityExceeded("Reveal control byte limit");
     }
 
     record GrantSelection(boolean allowed,long localRevision,long peerRevision) {
@@ -825,6 +845,28 @@ final class SharedJournal {
         if(!seen.equals(autoDigest(batch)))throw invalid("Conflicting automatic replay");
         return true;
     }
+    /**
+     * The encrypted personal snapshot has exactly one write-ahead intent.
+     * Once the adapter has identified that intent (or verified there is none
+     * before preparing a fresh one), only its receipt can be needed at the
+     * journal-before-intent-clear crash boundary. Validate the exact ID and
+     * digest before removing anything, including when migrating a full MCA1
+     * journal from an older release. No source, slot, consent or reveal is
+     * removed. The caller persists the returned journal atomically.
+     *
+     * Never use this transition on arbitrary network input or before reading
+     * the authenticated snapshot. The direct journal API remains bounded and
+     * can still recognize every receipt in an un-compacted legacy journal.
+     */
+    SharedJournal restrictAutomaticReceipt(AutoBatch batch) {
+        boolean seen=automaticBatchApplied(batch); // throws on conflicting ID/scope
+        if(autoReceipts.size()==(seen?1:0))return this;
+        SharedJournal next=new SharedJournal(this);
+        String digest=seen?next.autoReceipts.get(batch.id()):null;
+        next.autoReceipts.clear();
+        if(seen)next.autoReceipts.put(batch.id(),digest);
+        return next;
+    }
     record WaitingProof(String id,long localReveal,long peerReveal) {}
     boolean automaticProofCurrent(AutoChange c) {
         try {
@@ -1227,6 +1269,9 @@ final class SharedJournal {
         return Collections.unmodifiableList(copy);
     }
 
+    static final class CapacityExceeded extends IllegalArgumentException {
+        CapacityExceeded(String message){super(message);}
+    }
     private static IllegalArgumentException invalid(String s) {
         return new IllegalArgumentException(s);
     }
@@ -1552,7 +1597,8 @@ final class SharedJournal {
                 || localReveals.size() > MAX_REVEALS || remoteReveals.size() > MAX_REVEALS
                 || retiredCustom.size() > MAX_RETIRED_CUSTOM
                 || waitingAnswers.size()>MAX_WAITING_ANSWERS || autoOwnedReveals.size()>MAX_REVEALS)
-            throw invalid("Journal record limit");
+            throw new CapacityExceeded("Journal record limit");
+        validateRevealBudget(localReveals);validateRevealBudget(remoteReveals);
         try {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(b);
@@ -1566,7 +1612,7 @@ final class SharedJournal {
             if (!sourceBindings.isEmpty() || !dailyAssignments.isEmpty() || !cycleUsed.isEmpty() || !autoReceipts.isEmpty() || !reconnectHost.isEmpty() || reconnectPaused || !retiredCustom.isEmpty()
                     || autoAnswerPolicy.number()>0 || !waitingAnswers.isEmpty() || !autoOwnedReveals.isEmpty()) writeLocal(out);
             out.flush();
-            if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
+            if (b.size() > MAX_STATE_BYTES) throw new CapacityExceeded("Journal byte limit");
             return b.toByteArray();
         } catch (IOException e) { throw invalid("Journal encoding"); }
     }
@@ -1585,10 +1631,10 @@ final class SharedJournal {
             if (s.change() == null) out.writeInt(0);
             else {
                 byte[] payload = encodeMessage(s.change());
-                if (b.size() + payload.length + 4 > MAX_STATE_BYTES) throw invalid("Journal byte limit");
+                if (b.size() + payload.length + 4 > MAX_STATE_BYTES) throw new CapacityExceeded("Journal byte limit");
                 out.writeInt(payload.length); out.write(payload);
             }
-            if (b.size() > MAX_STATE_BYTES) throw invalid("Journal byte limit");
+            if (b.size() > MAX_STATE_BYTES) throw new CapacityExceeded("Journal byte limit");
         }
     }
 
@@ -1608,6 +1654,7 @@ final class SharedJournal {
             }
             if(n==Category.values().length-1&&(result.local.containsKey(Category.QUESTION)||result.local.size()!=n))throw new IOException("Legacy consent count");
             readReveals(in,result.localReveals); readReveals(in,result.remoteReveals);
+            validateRevealBudget(result.localReveals);validateRevealBudget(result.remoteReveals);
             for (String key : result.localReveals.keySet()) result.requireAnswerScope(key);
             for (String key : result.remoteReveals.keySet()) result.requireAnswerScope(key);
             if (!result.mutuallyAllowed(Category.ANSWER)
@@ -1637,7 +1684,7 @@ final class SharedJournal {
     }
     private void writeLocal(DataOutputStream out) throws IOException {
         if (sourceBindings.size()>MAX_SOURCE_BINDINGS || dailyAssignments.size()>MAX_RECORDS || cycleUsed.size()>MAX_CYCLE_USED)
-            throw invalid("Local model limit");
+            throw new CapacityExceeded("Local model limit");
         out.writeInt(LOCAL_MAGIC);
         out.writeInt(sourceBindings.size());
         for (SourceBinding b:sourceBindings.values()) {

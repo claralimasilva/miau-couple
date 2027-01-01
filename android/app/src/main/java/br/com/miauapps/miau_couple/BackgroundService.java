@@ -251,7 +251,7 @@ public final class BackgroundService extends JobService {
         volatile Map<String,byte[]> packets=Map.of();
         volatile Socket sending,receiving;
         volatile ServerSocket listener;
-        volatile boolean offline,listenerUnavailable;
+        volatile boolean offline,listenerUnavailable,replayStorageFull;
         Session(Route route,LanTls.Identity identity,BackgroundEnvelope.Scope scope,
                 BackgroundAtomicInbox inbox,PublicKey peerKey){
             this.route=route;this.identity=identity;this.scope=scope;this.inbox=inbox;this.peerKey=peerKey;
@@ -331,7 +331,9 @@ public final class BackgroundService extends JobService {
     }
     private static BackgroundMailbox.Arrival store(Context context,Session s,byte[] packet,
             BackgroundWire.Current gate)throws Exception{
-        var result=s.inbox.receive(packet,gate);
+        BackgroundMailbox.Arrival result;
+        try{result=s.inbox.receive(packet,gate);}
+        catch(BackgroundMailbox.ReplayBudgetExceeded full){s.replayStorageFull=true;throw full;}
         gate.check();
         if(result!=BackgroundMailbox.Arrival.STORED)return result;
         String id=BackgroundEnvelope.verify(packet,s.scope.reversed(),s.inbox.sender()).id();

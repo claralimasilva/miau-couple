@@ -123,10 +123,11 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
       Text('Sincronização em segundo plano',style:Theme.of(context).textTheme.titleMedium),
       Text(switch(transport){
         'network'=>'Não foi possível receber agora. O aplicativo tentará novamente.',
+        'storage'=>'O armazenamento seguro da sincronização chegou ao limite. Seus registros estão preservados; não apague nem refaça o vínculo.',
         'internet'=>'Internet ativada.',
         'localOnly'=>'Gere um novo QR para ativar a internet.',
         'offline'=>'Sem conexão. A fila está salva e o envio será tentado novamente.',
-        'pending'=>'Fila salva no aparelho. Pare e reinicie a sessão para tentar o envio.',
+        'pending'=>'Fila salva no aparelho. O Duo tentará novamente ao abrir o aplicativo.',
         'import'||'onImport'=>'Há dados aguardando importação. Confira as permissões do casal e desbloqueie novamente.',
         'on'=>'Sessão ativa. Abra e desbloqueie o aplicativo para ler as novidades.',
         _=>'Sincronização desativada.',

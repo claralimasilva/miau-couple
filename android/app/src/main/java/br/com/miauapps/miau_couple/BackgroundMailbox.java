@@ -11,12 +11,21 @@ import java.util.*;
  * all access to one mailbox and verify the exact committed bytes. */
 final class BackgroundMailbox {
     static final int MAX_ITEMS=16;
-    static final int MAX_SEEN=4096;
-    static final int MAX_BYTES=MAX_ITEMS*BackgroundEnvelope.MAX_PACKET+MAX_SEEN*128+2048;
-    private static final int MAGIC=0x4d434d31;
+    // Keep exact UUID + SHA-256 receipts for the epoch, without storing the
+    // textual encoding or deleting completed receipts on a timer. The replay
+    // budget is a byte budget separate from ciphertext queue capacity.
+    private static final int LEGACY_MAX_SEEN=4096;
+    private static final int RECEIPT_BYTES=16+32;
+    private static final int MAX_LEDGER_BYTES=4*1024*1024;
+    static final int MAX_BYTES=MAX_ITEMS*(BackgroundEnvelope.MAX_PACKET+64)+MAX_LEDGER_BYTES+2048;
+    private static final int LEGACY_MAGIC=0x4d434d31; // MCM1
+    private static final int MAGIC=0x4d434d32; // MCM2 compact receipts
     interface Disk {
         byte[] read()throws Exception; // null only for explicitly new mailbox
         void commit(byte[] candidate)throws Exception;
+    }
+    static final class ReplayBudgetExceeded extends IOException {
+        ReplayBudgetExceeded(){super("Mailbox replay storage exhausted; preserve receipts");}
     }
     enum Arrival { STORED, DUPLICATE }
     record Item(String id,byte[] packet){
@@ -31,9 +40,16 @@ final class BackgroundMailbox {
     BackgroundMailbox(Disk disk,BackgroundEnvelope.Scope scope,X509Certificate sender,boolean create){
         this.disk=disk;this.scope=scope;this.sender=sender;this.create=create;
     }
-    private record State(LinkedHashMap<String,byte[]> pending,LinkedHashMap<String,String> seen){}
-    private static String digest(byte[] packet)throws Exception{
-        return LanState.hex(MessageDigest.getInstance("SHA-256").digest(packet),32);
+    private record State(LinkedHashMap<String,byte[]> pending,LinkedHashMap<UUID,byte[]> seen){}
+    private static byte[] digest(byte[] packet)throws Exception{
+        return MessageDigest.getInstance("SHA-256").digest(packet);
+    }
+    private static byte[] legacyHash(String text)throws IOException{
+        if(!LanState.validPin(text))throw new IOException("Mailbox replay hash");
+        byte[] bytes=new byte[32];
+        for(int i=0;i<bytes.length;i++)
+            bytes[i]=(byte)Integer.parseInt(text.substring(i*2,i*2+2),16);
+        return bytes;
     }
     private State read()throws Exception{
         byte[] raw=disk.read();
@@ -43,16 +59,27 @@ final class BackgroundMailbox {
         }
         if(raw.length>MAX_BYTES)throw new IOException("Mailbox size");
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
-            if(in.readInt()!=MAGIC||!scope.epoch().equals(in.readUTF())||
+            int magic=in.readInt();
+            if((magic!=MAGIC&&magic!=LEGACY_MAGIC)||!scope.epoch().equals(in.readUTF())||
                 !scope.sender().equals(in.readUTF())||!scope.recipient().equals(in.readUTF()))
                 throw new IOException("Mailbox scope");
             int count=in.readInt();
-            if(count<0||count>MAX_SEEN)throw new IOException("Mailbox replay bound");
-            var seen=new LinkedHashMap<String,String>();
+            if(count<0||(long)count*RECEIPT_BYTES>MAX_LEDGER_BYTES||
+                (magic==LEGACY_MAGIC&&count>LEGACY_MAX_SEEN)||
+                (magic==MAGIC&&(long)count*RECEIPT_BYTES+4>in.available()))
+                throw new IOException("Mailbox replay size");
+            var seen=new LinkedHashMap<UUID,byte[]>();
             for(int i=0;i<count;i++){
-                String id=in.readUTF(),hash=in.readUTF();
-                if(!LanState.validId(id)||!LanState.validPin(hash)||seen.put(id,hash)!=null)
-                    throw new IOException("Mailbox replay entry");
+                UUID id;byte[] hash;
+                if(magic==LEGACY_MAGIC){
+                    String text=in.readUTF();
+                    if(!LanState.validId(text))throw new IOException("Mailbox replay id");
+                    id=UUID.fromString(text);hash=legacyHash(in.readUTF());
+                }else{
+                    id=new UUID(in.readLong(),in.readLong());
+                    hash=new byte[32];in.readFully(hash);
+                }
+                if(seen.put(id,hash)!=null)throw new IOException("Mailbox replay entry");
             }
             count=in.readInt();
             if(count<0||count>MAX_ITEMS)throw new IOException("Mailbox queue bound");
@@ -62,7 +89,7 @@ final class BackgroundMailbox {
                 if(!LanState.validId(id)||n<1||n>BackgroundEnvelope.MAX_PACKET)throw new IOException("Mailbox item");
                 byte[] packet=new byte[n];in.readFully(packet);
                 var verified=BackgroundEnvelope.verify(packet,scope,sender);
-                if(!id.equals(verified.id())||!digest(packet).equals(seen.get(id))||pending.put(id,packet)!=null)
+                if(!id.equals(verified.id())||!Arrays.equals(digest(packet),seen.get(UUID.fromString(id)))||pending.put(id,packet)!=null)
                     throw new IOException("Mailbox authentication");
             }
             if(in.read()!=-1)throw new IOException("Mailbox trailing bytes");
@@ -73,8 +100,14 @@ final class BackgroundMailbox {
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try(DataOutputStream out=new DataOutputStream(bytes)){
             out.writeInt(MAGIC);out.writeUTF(scope.epoch());out.writeUTF(scope.sender());out.writeUTF(scope.recipient());
+            if((long)state.seen().size()*RECEIPT_BYTES>MAX_LEDGER_BYTES)
+                throw new ReplayBudgetExceeded();
             out.writeInt(state.seen().size());
-            for(var entry:state.seen().entrySet()){out.writeUTF(entry.getKey());out.writeUTF(entry.getValue());}
+            for(var entry:state.seen().entrySet()){
+                out.writeLong(entry.getKey().getMostSignificantBits());
+                out.writeLong(entry.getKey().getLeastSignificantBits());
+                out.write(entry.getValue());
+            }
             out.writeInt(state.pending().size());
             for(var entry:state.pending().entrySet()){
                 out.writeUTF(entry.getKey());out.writeInt(entry.getValue().length);out.write(entry.getValue());
@@ -91,14 +124,17 @@ final class BackgroundMailbox {
     synchronized Arrival receive(byte[] packet)throws Exception{
         var verified=BackgroundEnvelope.verify(packet,scope,sender);
         byte[] stable=verified.packet();
-        State state=read();String hash=digest(stable),known=state.seen().get(verified.id());
+        State state=read();UUID id=UUID.fromString(verified.id());
+        byte[] hash=digest(stable),known=state.seen().get(id);
         if(known!=null){
-            if(!known.equals(hash))throw new IOException("Conflicting envelope identity");
+            if(!Arrays.equals(known,hash))throw new IOException("Conflicting envelope identity");
             return Arrival.DUPLICATE;
         }
-        if(state.pending().size()>=MAX_ITEMS||state.seen().size()>=MAX_SEEN)
-            throw new IOException("Mailbox full; preserve pending envelopes");
-        state.seen().put(verified.id(),hash);state.pending().put(verified.id(),stable);
+        if(state.pending().size()>=MAX_ITEMS)
+            throw new IOException("Mailbox queue full; preserve pending envelopes");
+        if(((long)state.seen().size()+1)*RECEIPT_BYTES>MAX_LEDGER_BYTES)
+            throw new ReplayBudgetExceeded();
+        state.seen().put(id,hash);state.pending().put(verified.id(),stable);
         commit(state);
         return Arrival.STORED;
     }

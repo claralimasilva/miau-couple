@@ -364,6 +364,8 @@ public class MainActivity extends FlutterActivity {
                 result.success(SharedBridge.dispatch(BuildConfig.MIAU_COUPLE_SYNC, call.method, call.arguments(), lan));
             } catch (LanSession.InvalidInvite invalid) {
                 result.error("INVITE",invalid.getMessage(),null);
+            } catch (SharedJournal.CapacityExceeded full) {
+                result.error("SHARED_STORAGE_FULL","O armazenamento seguro da sincronização chegou ao limite. Seus registros foram preservados.",null);
             } catch (Exception failure) {
                 result.error("SHARED", "Compartilhamento indisponível. Confira o vínculo e a autorização.", null);
             }
