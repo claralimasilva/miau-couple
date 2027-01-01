@@ -1,3 +1,4 @@
+import 'event_schedule.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -112,7 +113,7 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
     final payload=row.payload;
     final (title,detail)=switch(payload) {
       SharedMoodPayload p => ('Humor de ${date(p.day)}',Mood.values.byName(p.mood.name).label),
-      SharedCalendarPayload p => (p.title,'${date(p.day)}\n${p.note}'),
+      SharedCalendarPayload p => (p.title,'${date(p.day)}\n${EventSchedule.read(p.note).summary}'),
       SharedIntimacyPayload p => ('Dia registrado pelo meu par',date(p.day)),
       SharedAnswerPayload p => (p.prompt,p.response),
       SharedEntryPayload p => (p.title,'${p.day.isEmpty?'':date(p.day)}${p.done?' · Concluído':''}\n${p.note}'),

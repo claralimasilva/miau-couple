@@ -1,3 +1,4 @@
+import 'event_schedule.dart';
 import 'dart:convert';
 
 import 'model.dart';
@@ -333,8 +334,11 @@ class SharedVisibleProjection {
 /// never substitutes or alters any local record or metric.
 class SharedCalendarProjection {
   static List<SharedCalendarPayload> forMonth(Iterable<SharedCalendarPayload> events,DateTime month) {
-    final prefix=dayKey(month).substring(0,7);
-    return events.where((event)=>event.day.startsWith('$prefix-')).toList(growable:false);
+    return [
+      for(final event in events)
+        for(final day in EventSchedule.read(event.note).inMonth(event.day,month))
+          day==event.day?event:SharedCalendarPayload(day,event.title,event.note),
+    ]..sort((a,b)=>a.day.compareTo(b.day));
   }
 
   SharedCalendarProjection._(this.scope, this._grants, this.events,
