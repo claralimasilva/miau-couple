@@ -81,88 +81,85 @@ public final class BackgroundService extends JobService {
             return md.digest();
         }catch(Exception ignored){return null;}
     }
-    private static final int MAX_BIND_ATTEMPTS=5;
-    private static final long BIND_TTL_MS=120_000L;
-    private static final java.util.concurrent.atomic.AtomicBoolean bindInFlight=new java.util.concurrent.atomic.AtomicBoolean(false);
-    private static boolean transientBindStatus(int status){
-        return status==0||status==429||status>=500;
+    private static final ScheduledExecutorService bindScheduler=Executors.newSingleThreadScheduledExecutor();
+    private static final java.util.concurrent.atomic.AtomicLong pushSessionEpoch=new java.util.concurrent.atomic.AtomicLong(1L);
+    private static PushBindRetry pushRetry;
+    private static synchronized PushBindRetry pushRetry(Context context){
+        if(pushRetry!=null)return pushRetry;
+        Context app=context.getApplicationContext();
+        var prefs=app.getSharedPreferences("delivery",MODE_PRIVATE);
+        PushBindRetry.Store store=new PushBindRetry.Store(){
+            @Override public PushBindRetry.Pending load(){
+                String cap=prefs.getString("pending_bind_cap","");
+                if(cap.isEmpty())return null;
+                return new PushBindRetry.Pending(
+                    prefs.getString("pending_bind_pair_cap",""),
+                    prefs.getString("pending_bind_pair_actor",""),
+                    cap,
+                    prefs.getString("pending_bind_auth_hash",""),
+                    prefs.getString("pending_bind_nonce",""),
+                    prefs.getInt("pending_bind_attempts",0),
+                    prefs.getLong("pending_bind_next_ms",0L),
+                    prefs.getLong("pending_bind_expires_ms",0L),
+                    prefs.getLong("pending_bind_session",0L)
+                );
+            }
+            @Override public void save(PushBindRetry.Pending p){
+                prefs.edit()
+                    .putString("pending_bind_pair_cap",p.pairCap())
+                    .putString("pending_bind_pair_actor",p.pairActor())
+                    .putString("pending_bind_cap",p.cap())
+                    .putString("pending_bind_auth_hash",p.authHash())
+                    .putString("pending_bind_nonce",p.boxNonce())
+                    .putInt("pending_bind_attempts",p.attempts())
+                    .putLong("pending_bind_next_ms",p.nextRetryMs())
+                    .putLong("pending_bind_expires_ms",p.expiresMs())
+                    .putLong("pending_bind_session",p.sessionToken())
+                    .apply();
+            }
+            @Override public void clear(){
+                prefs.edit()
+                    .remove("pending_bind_pair_cap")
+                    .remove("pending_bind_pair_actor")
+                    .remove("pending_bind_cap")
+                    .remove("pending_bind_auth_hash")
+                    .remove("pending_bind_nonce")
+                    .remove("pending_bind_attempts")
+                    .remove("pending_bind_next_ms")
+                    .remove("pending_bind_expires_ms")
+                    .remove("pending_bind_session")
+                    .apply();
+            }
+        };
+        pushRetry=new PushBindRetry(
+            store,
+            p->InternetRelay.bindPush(p.pairCap(),p.pairActor(),p.cap(),p.authHash(),p.boxNonce()),
+            (delayMs,task)->{
+                var future=bindScheduler.schedule(task,delayMs,TimeUnit.MILLISECONDS);
+                return ()->future.cancel(false);
+            },
+            System::currentTimeMillis,
+            tok->tok==pushSessionEpoch.get(),
+            cap->{
+                String cachedToken=prefs.getString("fcm_token","");
+                if(!cachedToken.isEmpty())syncPushToken(app,cachedToken);
+            }
+        );
+        return pushRetry;
     }
     private static void clearPendingBind(Context context){
-        context.getSharedPreferences("delivery",MODE_PRIVATE).edit()
-            .remove("pending_bind_pair_cap")
-            .remove("pending_bind_pair_actor")
-            .remove("pending_bind_cap")
-            .remove("pending_bind_auth_hash")
-            .remove("pending_bind_nonce")
-            .remove("pending_bind_attempts")
-            .remove("pending_bind_next_ms")
-            .remove("pending_bind_expires_ms")
-            .apply();
+        pushSessionEpoch.incrementAndGet();
+        pushRetry(context).cancel();
     }
     static void bindPushWithRetry(Context context,String pairCap,String pairActor,
             String cap,String authHash,String boxNonce){
-        int status=InternetRelay.bindPush(pairCap,pairActor,cap,authHash,boxNonce);
-        if(status==200){
-            clearPendingBind(context);
-            String cachedToken=context.getSharedPreferences("delivery",MODE_PRIVATE).getString("fcm_token","");
-            if(!cachedToken.isEmpty())syncPushToken(context,cachedToken);
-            return;
-        }
-        if(!transientBindStatus(status)){
-            clearPendingBind(context);
-            return;
-        }
-        long now=System.currentTimeMillis();
-        context.getSharedPreferences("delivery",MODE_PRIVATE).edit()
-            .putString("pending_bind_pair_cap",pairCap)
-            .putString("pending_bind_pair_actor",pairActor)
-            .putString("pending_bind_cap",cap)
-            .putString("pending_bind_auth_hash",authHash)
-            .putString("pending_bind_nonce",boxNonce)
-            .putInt("pending_bind_attempts",1)
-            .putLong("pending_bind_next_ms",now+10_000L)
-            .putLong("pending_bind_expires_ms",now+BIND_TTL_MS)
-            .apply();
+        if(!BuildConfig.MIAU_COUPLE_OFFICIAL)return;
+        long token=pushSessionEpoch.get();
+        pushRetry(context).start(pairCap,pairActor,cap,authHash,boxNonce,token);
     }
     static void retryPendingBind(Context context){
         if(!BuildConfig.MIAU_COUPLE_OFFICIAL)return;
-        var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
-        String cap=prefs.getString("pending_bind_cap","");
-        if(cap.isEmpty())return;
-        int attempts=prefs.getInt("pending_bind_attempts",0);
-        long now=System.currentTimeMillis();
-        long expiresAt=prefs.getLong("pending_bind_expires_ms",0L);
-        if(attempts>=MAX_BIND_ATTEMPTS||now>=expiresAt){
-            clearPendingBind(context);
-            return;
-        }
-        if(now<prefs.getLong("pending_bind_next_ms",0L)||!bindInFlight.compareAndSet(false,true))return;
-        String pairCap=prefs.getString("pending_bind_pair_cap","");
-        String pairActor=prefs.getString("pending_bind_pair_actor","");
-        String authHash=prefs.getString("pending_bind_auth_hash","");
-        String nonce=prefs.getString("pending_bind_nonce","");
-        pool.execute(()->{
-            try{
-                int status=InternetRelay.bindPush(pairCap,pairActor,cap,authHash,nonce);
-                if(status==200){
-                    clearPendingBind(context);
-                    String cachedToken=prefs.getString("fcm_token","");
-                    if(!cachedToken.isEmpty())syncPushToken(context,cachedToken);
-                    return;
-                }
-                if(!transientBindStatus(status)||attempts+1>=MAX_BIND_ATTEMPTS){
-                    clearPendingBind(context);
-                    return;
-                }
-                long delayMs=Math.min(60_000L,10_000L<<(attempts-1));
-                prefs.edit()
-                    .putInt("pending_bind_attempts",attempts+1)
-                    .putLong("pending_bind_next_ms",System.currentTimeMillis()+delayMs)
-                    .apply();
-            }finally{
-                bindInFlight.set(false);
-            }
-        });
+        pushRetry(context).resume();
     }
     static void syncPushToken(Context context,String token){
         if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;
