@@ -101,6 +101,7 @@ final class LanSession implements SharedBridge.Session {
         if(s!=null)s.invalidate();
         if(BuildConfig.MIAU_COUPLE_SYNC)BackgroundService.invalidate(context);
         vault.saveShared(next,own);
+        EventReminders.shared(context,next);
         if(s!=null&&s==BackgroundService.active){
             try{
                 new BackgroundSync(context,vault,next,s.identity).prepare(s,next,null);
@@ -140,6 +141,13 @@ final class LanSession implements SharedBridge.Session {
             BackgroundService.begin(context,session);
             BackgroundService.remember(context,session.relay!=null?epoch:"");
         }
+    }
+
+    synchronized void restoreEventReminders(){
+        try{
+            if(foreground && vault.isUnlocked())
+                EventReminders.shared(context,vault.readLan().sharedReady()?localShared():null);
+        }catch(Exception unavailable){/* Keep the previous verified schedule until unlock. */}
     }
 
     synchronized void resumeInternet(){
@@ -328,6 +336,7 @@ final class LanSession implements SharedBridge.Session {
                 ? LanTls.fingerprint(identity().certificate()) : "";
         if(BuildConfig.MIAU_COUPLE_SYNC)endBackground();
         vault.forgetPair(own);
+        EventReminders.shared(context,null);
         vault.deleteBackground(previous.epoch());
         message = "Vínculo e dados recebidos removidos neste aparelho.";
     }
@@ -853,6 +862,7 @@ final class LanSession implements SharedBridge.Session {
         // before the atomic personal+intent commit. No outbound write here.
         current.applyAutomatic(batch);
         vault.writeAutoSnapshot(new AutoSnapshot.State(personal,batch));
+        EventReminders.personal(context,personal);
         try {
             drainAutomatic();
             maybeAutoReconnect();

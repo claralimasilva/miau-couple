@@ -575,6 +575,24 @@ List<AutomaticItem> automaticDiff(CoupleData before,CoupleData after,
       };
       if(allowed(c))add(LocalShareSelection.entry(data,row.id));
     }
+    if(allowed(SharedCategory.memory)) {
+      final grant=state.grants[SharedCategory.memory]!;
+      final prefix='memory:${state.scope!.epoch}:${grant.localRevision}:${grant.peerRevision}:';
+      for(final row in data.reactions.entries){
+        if(!row.key.startsWith(prefix))continue;
+        final target=row.key.substring(prefix.length);
+        if(!RegExp(r'^[0-9a-f-]{36}$').hasMatch(target))continue;
+        void feedback(String id,String text,bool like){
+          add(LocalShareSelection._('feedback:$target:$id',
+            SharedEntryPayload(SharedCategory.memory,'$memoryReactionTag$target',
+              text,'',like,'general')));
+        }
+        if(row.value.liked)feedback('like','',true);
+        for(final comment in row.value.comments){
+          feedback(comment.id,comment.text,false);
+        }
+      }
+    }
     if(allowed(SharedCategory.question)) {
       for(final row in data.customQuestions)add(LocalShareSelection.customQuestion(data,row.id));
     }

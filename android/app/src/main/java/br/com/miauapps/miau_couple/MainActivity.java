@@ -38,7 +38,10 @@ public class MainActivity extends FlutterActivity {
     private final android.os.Handler agendaHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable changed=()->{
         if(lanForeground&&vault.isUnlocked()&&agenda.selected()>=0&&agendaChannel!=null)
+        {
+            disk.execute(()->EventReminders.google(this,agenda.selected()));
             agendaChannel.invokeMethod("changed",null);
+        }
     };
     private final android.database.ContentObserver observer=new android.database.ContentObserver(agendaHandler){
         @Override public void onChange(boolean self){
@@ -67,9 +70,16 @@ public class MainActivity extends FlutterActivity {
     private boolean permissionsChecked,returningFromSettings;
     private long seenArrivals=-1;
     private String tapped;
+    private boolean openCalendar;
     private String pendingInviteLink;
     private void captureTap(Intent intent){
         if(intent==null)return;
+        if("br.com.miauapps.miau_couple.OPEN_CALENDAR".equals(intent.getAction())){
+            openCalendar=true;
+            intent.setAction(null);
+            vault.sharedVersion++;
+            return;
+        }
         if(Intent.ACTION_VIEW.equals(intent.getAction())&&intent.getData()!=null){
             String raw=intent.getDataString();
             intent.setData(null);
@@ -121,10 +131,13 @@ public class MainActivity extends FlutterActivity {
             return;
         }
         BackgroundService.ensureChannel(this);
+        EventReminders.ensureChannel(this);
         var nm=getSystemService(android.app.NotificationManager.class);
         var channel=nm.getNotificationChannel(BackgroundService.ALERT);
         if((!nm.areNotificationsEnabled()||channel!=null&&channel.getImportance()==0)&&
             !blocked.contains("Notificações de novidades"))blocked.add("Notificações de novidades");
+        var events=nm.getNotificationChannel(EventReminders.CHANNEL);
+        if(events!=null&&events.getImportance()==0)blocked.add("Eventos da agenda");
         if(!blocked.isEmpty()){
             new android.app.AlertDialog.Builder(this)
                 .setTitle("Permissões desativadas")
@@ -178,6 +191,33 @@ public class MainActivity extends FlutterActivity {
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"miau_duo/screen")
+            .setMethodCallHandler((call,result)->{
+                if(!vault.isUnlocked()||!lanForeground){result.error("LOCKED","Bloqueado",null);return;}
+                if("calendar".equals(call.method)){result.success(openCalendar);openCalendar=false;return;}
+                if("set".equals(call.method)&&call.arguments instanceof Boolean allow){
+                    getSharedPreferences("device-privacy",MODE_PRIVATE).edit().putBoolean("screenshots",allow).apply();
+                    applyScreenPrivacy();
+                }else if(!"get".equals(call.method)){result.notImplemented();return;}
+                result.success(screenshotsAllowed());
+            });
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "miau_duo/gift")
+            .setMethodCallHandler((call, result) -> {
+                if (!"open".equals(call.method)) { result.notImplemented(); return; }
+                if (!(call.arguments instanceof String link)) { result.success(false); return; }
+                try {
+                    android.net.Uri target = android.net.Uri.parse(link);
+                    if (!("https".equals(target.getScheme()) || "http".equals(target.getScheme()))
+                            || target.getHost() == null || target.getUserInfo() != null) {
+                        result.success(false);
+                        return;
+                    }
+                    startActivity(new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE));
+                    result.success(true);
+                } catch (RuntimeException unavailable) {
+                    result.success(false);
+                }
+            });
         if(BuildConfig.MIAU_COUPLE_SYNC)agendaChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
             "br.com.miauapps.miau_couple/agenda");
         if(agendaChannel!=null)agendaChannel.setMethodCallHandler((call,result)->{
@@ -186,7 +226,7 @@ public class MainActivity extends FlutterActivity {
                 try{
                     if(agenda.importing())lan.syncAgenda(agenda,"disconnect",java.util.Map.of());
                 }catch(Exception unavailable){ /* A retired pair has no active grant. */ }
-                agenda.disconnect();runOnUiThread(()->result.success(null));
+                agenda.disconnect();EventReminders.google(this,-1);runOnUiThread(()->result.success(null));
             });return;}
             if(call.method.equals("sync")&&!agenda.enabled()){result.success(null);return;}
             if(call.method.equals("month")&&agenda.selected()<0){result.success(null);return;}
@@ -205,6 +245,8 @@ public class MainActivity extends FlutterActivity {
                         lan.syncAgenda(agenda,call.method,call.arguments());
                     }
                     Object value=sync?null:agenda.run(call.method,call.arguments());
+                    if(call.method.equals("select")||call.method.equals("month"))
+                        EventReminders.google(this,agenda.selected());
                     runOnUiThread(()->{
                         if(vault.isUnlocked()&&lanForeground){
                             watchAgenda(agenda.selected()>=0);
@@ -226,7 +268,9 @@ public class MainActivity extends FlutterActivity {
                     }
                     case "save" -> {
                         if(BuildConfig.MIAU_COUPLE_SYNC)lan.drainAutomatic();
-                        vault.save(call.arguments());
+                        String personal=call.arguments();
+                        vault.save(personal);
+                        if(BuildConfig.MIAU_COUPLE_SYNC)EventReminders.personal(this,personal);
                         result.success(null);
                     }
                     case "recoveryCode" -> {
@@ -482,8 +526,15 @@ public class MainActivity extends FlutterActivity {
                             String opened=vault.completeUnlock(operation, auth.getCryptoObject().getCipher());
                             if(BuildConfig.MIAU_COUPLE_SYNC){
                                 getWindow().getDecorView().post(checkInbox);
-                                disk.execute(()->{lan.importBackground();lan.resumeInternet();lan.maybeAutoReconnect();});
+                                EventReminders.personal(MainActivity.this,opened);
+                                disk.execute(()->{
+                                    lan.importBackground();
+                                    lan.restoreEventReminders();
+                                    EventReminders.google(MainActivity.this,agenda.selected());
+                                    lan.resumeInternet();lan.maybeAutoReconnect();
+                                });
                             }
+                            applyScreenPrivacy();
                             result.success(opened);
                         } catch (Exception failure) {
                             lock();
@@ -565,6 +616,16 @@ public class MainActivity extends FlutterActivity {
         });
     }
 
+    private boolean screenshotsAllowed() {
+        return getSharedPreferences("device-privacy",MODE_PRIVATE).getBoolean("screenshots",false);
+    }
+
+    private void applyScreenPrivacy() {
+        if(lanForeground && vault.isUnlocked() && screenshotsAllowed())
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
     private void lock() {
         lock(false);
     }
@@ -574,6 +635,7 @@ public class MainActivity extends FlutterActivity {
         else lan.pauseForLock();
         stopScanner();
         if (scanPermission != null) { scanPermission.success(false); scanPermission = null; }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault.lock();
         generatedCode = null;
     }
@@ -588,6 +650,7 @@ public class MainActivity extends FlutterActivity {
     protected void onResume() {
         super.onResume();
         lanForeground = true;
+        applyScreenPrivacy();
         lan.foreground(true);
         BackgroundService.visible(true);
         if(BuildConfig.MIAU_COUPLE_SYNC){
@@ -612,6 +675,7 @@ public class MainActivity extends FlutterActivity {
         BackgroundService.visible(false);
         watchAgenda(false);
         lanForeground = false;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         lan.foreground(false);
         stopScanner();
         super.onPause();

@@ -1,4 +1,5 @@
 import 'event_schedule.dart';
+import 'gift_card.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
@@ -234,7 +235,25 @@ class _CoupleShellState extends State<CoupleShell> {
       if (sharedCapabilityKnown) unawaited(refreshLan());
       lanPoll = Timer.periodic(const Duration(seconds: 1), (_) => pollChanges());
     }
-    if (widget.vault is AndroidVault) unawaited(checkForUpdateSilently());
+    if (widget.vault is AndroidVault) {unawaited(checkForUpdateSilently()); unawaited(screenPreference());}
+  }
+
+  static const _screen = MethodChannel('miau_duo/screen');
+  bool? allowScreenshots;
+  bool changingScreen = false;
+  Future<void> screenPreference([bool? enable]) async {
+    if (changingScreen) return;
+    setState(()=>changingScreen=true);
+    try {
+      final value=await _screen.invokeMethod<bool>(enable==null?'get':'set',enable);
+      if(mounted)setState(()=>allowScreenshots=value);
+    } on PlatformException {
+      if(mounted && enable!=null)widget.notify('Não foi possível alterar a captura de tela.');
+    } on MissingPluginException {
+      // Device-only setting.
+    } finally {
+      if(mounted)setState(()=>changingScreen=false);
+    }
   }
 
   Future<void> checkForUpdateSilently() async {
@@ -302,6 +321,12 @@ class _CoupleShellState extends State<CoupleShell> {
   Future<void> checkPendingInvite() async {
     final link = widget.shared;
     if (!sharedCurrent || link == null || widget.vault is! AndroidVault || lanPanelOpen || lanBusy) return;
+    try {
+      if(await _screen.invokeMethod<bool>('calendar')==true && sharedCurrent){
+        go(1);
+        return;
+      }
+    } on PlatformException {return;} on MissingPluginException { /* Older Android bridge. */ }
     final pending = await link.takePendingInvite();
     if (!sharedCurrent || pending == null || pending.isEmpty || lanPanelOpen || lanBusy) return;
     await showSharedPanel(initialInvite: pending);
@@ -345,7 +370,10 @@ class _CoupleShellState extends State<CoupleShell> {
       }
       final category=SharedCategory.fromWire(target['category']);
       if(!canShare(category))return;
-      if(category==SharedCategory.daily){
+      if(category==SharedCategory.memory){
+        go(3);
+        await refreshShared();
+      }else if(category==SharedCategory.daily){
         go(2);
         unawaited(refreshDaily());
       }else{
@@ -731,6 +759,7 @@ class _CoupleShellState extends State<CoupleShell> {
               const SizedBox(height: 4),
               Text(
                 note,
+                textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   fontStyle: FontStyle.italic,
                 ),
@@ -740,6 +769,7 @@ class _CoupleShellState extends State<CoupleShell> {
               const SizedBox(height: 6),
               Text(
                 local ? 'O que preciso agora:' : 'O que precisa agora:',
+                textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: colors.primary,
                   fontWeight: FontWeight.w700,
@@ -747,6 +777,7 @@ class _CoupleShellState extends State<CoupleShell> {
               ),
               const SizedBox(height: 4),
               Wrap(
+                alignment: WrapAlignment.center,
                 spacing: 4,
                 runSpacing: 4,
                 children: [
@@ -1141,7 +1172,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
       3=>('Memórias',['Toque em Adicionar memória, dê um título e escolha a data. Inclua os detalhes que quiser lembrar.',
       'Abra as opções da sua memória para editar ou remover. As lembranças recebidas ficam identificadas com “Do meu par”.']),
-      _ when openKind==ItemKind.gift=>('Presentes desejados',['Adicione o que gostaria de ganhar. Use a nota para indicar cor, tamanho ou um link.', 'Use as opções do presente para editar ou remover.']),
+      _ when openKind==ItemKind.gift=>('Presentes desejados',['Adicione o que gostaria de ganhar. Cole o link do produto, serviço ou site e use os detalhes para indicar cor ou tamanho.', 'Toque na prévia para abrir o site. Marque o círculo à direita quando receber o presente. Toque de novo para desfazer.']),
       _ when openKind!=null=>('Planos e listas',['Adicione um plano com data para ver a contagem em Nós.', 'Escolha uma categoria para adicionar itens à lista e marque o que já fizeram.']),
       _=>('Nós',['Escolha o tipo de relacionamento e informe as datas para ver as comemorações no calendário.',relationshipMode.description,
       'Em Planos e listas, organize o que querem fazer. Em Presentes desejados, anote ideias de presentes.',
@@ -2953,6 +2984,13 @@ class _CoupleShellState extends State<CoupleShell> {
               icon: const Icon(Icons.person_outline),
               label: const Text('Editar meu perfil'),
             ),
+            if(allowScreenshots!=null) SwitchListTile(
+              contentPadding:EdgeInsets.zero,
+              title:const Text('Permitir capturas de tela'),
+              subtitle:const Text('Neste celular, prints e gravações podem mostrar dados do casal enquanto o Duo estiver aberto.'),
+              value:allowScreenshots!,
+              onChanged:changingScreen?null:(value)=>screenPreference(value),
+            ),
             if(sharedEnabled)peerButton(SharedCategory.name,label:'Nome exibido pelo meu par'),
             if (widget.lan != null)
               TextButton.icon(
@@ -2988,6 +3026,33 @@ class _CoupleShellState extends State<CoupleShell> {
     ]);
   }
 
+  String memoryReactionKey(String id){
+    final state=sharedConnection!;
+    final grant=state.grants[SharedCategory.memory]!;
+    return 'memory:${state.scope!.epoch}:${grant.localRevision}:${grant.peerRevision}:$id';
+  }
+
+  Widget memoryFeedback(List<SharedEntryPayload> items) {
+    final liked=items.any((item)=>item.done);
+    final comments=items.where((item)=>!item.done&&item.note.isNotEmpty);
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Divider(height:24),
+      Row(children:[
+        Icon(liked?Icons.favorite:Icons.chat_bubble_outline,color:colors.primary,size:19),
+        const SizedBox(width:8),
+        Expanded(child:Text(liked?'Seu par curtiu esta memória':'Comentários do meu par',
+          style:Theme.of(context).textTheme.titleSmall)),
+      ]),
+      for(final item in comments)Container(
+        width:double.infinity,
+        margin:const EdgeInsets.only(top:8),
+        padding:const EdgeInsets.all(12),
+        decoration:BoxDecoration(color:colors.secondaryContainer,borderRadius:BorderRadius.circular(14)),
+        child:Text(item.note,style:TextStyle(color:colors.onSecondaryContainer)),
+      ),
+    ]);
+  }
+
   Widget peerEntryCard(SharedRecord row) {
     final payload=row.payload;
     if(payload is! SharedEntryPayload)return const SizedBox.shrink();
@@ -2998,17 +3063,26 @@ class _CoupleShellState extends State<CoupleShell> {
         const SizedBox(height:4),
         Text(payload.title,style:Theme.of(context).textTheme.titleMedium),
         if(day!=null)Text(MaterialLocalizations.of(context).formatShortDate(day)),
-        if(payload.note.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(payload.note)),
+        if(payload.category==SharedCategory.gift)
+          GiftDetails(note:payload.note,title:payload.title,fromPeer:true,received:payload.done)
+        else if(payload.note.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(payload.note)),
         if(payload.done&&(payload.category==SharedCategory.plan||payload.category==SharedCategory.list))
           const Text('Concluído pelo meu par'),
         if(payload.category==SharedCategory.memory)
-          partnerReactionControls('memory:${row.id}', 'memória do meu par'),
+          partnerReactionControls(memoryReactionKey(row.id), 'memória do meu par'),
       ])));
   }
 
   Widget entryGroup(ItemKind kind, {ListCategory? category}) {
     final sharedCategory=itemCategory(kind);
+    final feedback=<String,List<SharedEntryPayload>>{};
     final peerRows=visiblePeerRows(sharedCategory).where((row) {
+      if(row.isMemoryReaction){
+        if(row.subject.startsWith('entry:')){
+          (feedback[row.subject]??=[]).add(row.payload as SharedEntryPayload);
+        }
+        return false;
+      }
       final payload=row.payload;
       return payload is SharedEntryPayload&&(category==null||payload.listCategory==category.name);
     }).toList()..sort((a,b){
@@ -3125,6 +3199,9 @@ class _CoupleShellState extends State<CoupleShell> {
                           ),
                         ],
                       ),
+                      if(kind == ItemKind.gift)
+                        GiftCheck(done:entry.done,title:entry.title,
+                          onTap:localMutationBlocked?null:()=>toggleEntry(entry,!entry.done)),
                     ],
                   ),
                   if (entry.date.isNotEmpty)
@@ -3133,11 +3210,15 @@ class _CoupleShellState extends State<CoupleShell> {
                         context,
                       ).formatShortDate(DateTime.parse(entry.date)),
                     ),
-                  if (entry.note.isNotEmpty)
+                  if (kind == ItemKind.gift)
+                    GiftDetails(note:entry.note,title:entry.title,received:entry.done)
+                  else if (entry.note.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(entry.note),
                     ),
+                  if(kind==ItemKind.memory && feedback.containsKey('entry:${entry.id}'))
+                    memoryFeedback(feedback['entry:${entry.id}']!),
                 ],
               ),
             ),
@@ -3174,6 +3255,7 @@ class _CoupleShellState extends State<CoupleShell> {
       action: 'Salvar',
       initial: entry?.title ?? '',
       note: entry?.note ?? '',
+      isGift: kind == ItemKind.gift,
       date: entry?.date ?? (kind == ItemKind.memory ? dayKey(now) : ''),
       withDate: kind == ItemKind.goal || kind == ItemKind.memory,
       commit: (title, note, date) async {
@@ -3328,6 +3410,7 @@ class _CoupleShellState extends State<CoupleShell> {
     String date = '',
     EventSchedule? schedule,
     bool withDate = false,
+    bool isGift = false,
   }) async {
     ScaffoldMessenger.of(context).clearSnackBars();
     final saved = await showDialog<bool>(
@@ -3344,6 +3427,7 @@ class _CoupleShellState extends State<CoupleShell> {
         date: date,
         schedule:schedule,
         withDate: withDate,
+        isGift: isGift,
         now: now,
         commit: commit,
       ),

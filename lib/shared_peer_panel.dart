@@ -1,4 +1,5 @@
 import 'event_schedule.dart';
+import 'gift_card.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -85,10 +86,11 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
       final view=await SharedPeerView.load(widget.link,status,widget.category,
         stillUnlocked:()=>current);
       if(!current)return;
+      final records=view.records.where((r)=>!r.isMemoryReaction).toList();
       final filter=widget.listCategory;
       setState(() {
-        rows=widget.recordId!=null?view.records.where((row)=>row.id==widget.recordId).toList(growable:false)
-          :filter==null?view.records:view.records.where((r) {
+        rows=widget.recordId!=null?records.where((row)=>row.id==widget.recordId).toList(growable:false)
+          :filter==null?records:records.where((r) {
           final item=r.payload;
           return item is SharedEntryPayload&&item.listCategory==filter;
         }).toList(growable:false);
@@ -128,7 +130,9 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text('Meu par',style:Theme.of(context).textTheme.labelMedium),
           Text(title,style:Theme.of(context).textTheme.titleMedium),
-          if(detail.trim().isNotEmpty) Text(detail.trim()),
+          if(payload is SharedEntryPayload && payload.category==SharedCategory.gift)
+            GiftDetails(note:payload.note,title:payload.title,fromPeer:true,received:payload.done)
+          else if(detail.trim().isNotEmpty) Text(detail.trim()),
         ]),
       ),
     );

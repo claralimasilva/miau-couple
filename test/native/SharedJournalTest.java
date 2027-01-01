@@ -329,6 +329,19 @@ final class SharedJournalTest {
         reject(()->SharedJournal.decode(malformed,EPOCH,A,B),"retired daily wrong revision rejected");
     }
     public static void main(String[] args) throws Exception {
+        var pair=grant(fresh(),Category.MEMORY);
+        var binding=pair.a().reserveSource(Category.MEMORY,"entry:local-1","");
+        var source=binding.binding().id();
+        var written=binding.next().shareSource(source,Category.MEMORY,"entry:local-1","",
+            sample(Category.MEMORY),pair.a().currentProof(Category.MEMORY,""));
+        var sentMemory=deliver(new Pair(written,pair.b()),0);
+        var comment=sentMemory.b().queue(id(980),Category.MEMORY,"",false,
+            List.of("Duo/Reaction/1/"+source,"Adorei!","","0","general"));
+        var author=deliver(new Pair(comment,sentMemory.a()),0).b();
+        var feedback=author.peerProjection().get(0);
+        check(author.displaySubject(feedback).equals("entry:local-1"),"memory reply maps to original");
+        check(feedback.subject().isEmpty(),"no local id in transport");
+        check(author.allow(Category.MEMORY,false).displaySubject(feedback).isEmpty(),"revocation hides reply");
         var defaults=fresh().a().pairingDefaults();
         for(var category:Category.values()){
             check(defaults.localConsent(category).allowed(),"all confirmed categories active "+category);

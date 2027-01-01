@@ -5,6 +5,7 @@ import 'event_schedule.dart';
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+import 'gift_link.dart';
 import 'civil_date_picker.dart';
 
 class RecordEditor extends StatefulWidget {
@@ -17,6 +18,7 @@ class RecordEditor extends StatefulWidget {
     this.introduction,
     required this.initial,
     this.note,
+    this.isGift = false,
     this.schedule,
     required this.date,
     required this.withDate,
@@ -32,6 +34,7 @@ class RecordEditor extends StatefulWidget {
   final String initial;
   final EventSchedule? schedule;
   final String? note;
+  final bool isGift;
   final String date;
   final bool withDate;
   final DateTime now;
@@ -43,7 +46,12 @@ class RecordEditor extends StatefulWidget {
 
 class _RecordEditorState extends State<RecordEditor> {
   late final text = TextEditingController(text: widget.initial);
-  late final note = TextEditingController(text: widget.note ?? '');
+  late final gift = widget.isGift ? GiftNote.read(widget.note ?? '') : GiftNote(widget.note ?? '',null);
+  late final note = TextEditingController(text: gift.details);
+  late final link = TextEditingController(text: gift.url?.toString() ?? '');
+  String get giftText => GiftNote(note.text.trim(),giftUri(link.text)).encode();
+  bool get invalidLink => widget.isGift && link.text.trim().isNotEmpty && giftUri(link.text)==null;
+  bool get giftTooLong => widget.isGift && utf8.encode(giftText).length>4000;
   final textFocus = FocusNode();
   final noteFocus = FocusNode();
   late String date = widget.date;
@@ -106,6 +114,7 @@ class _RecordEditorState extends State<RecordEditor> {
     noteFocus.dispose();
     text.dispose();
     note.dispose();
+    link.dispose();
     super.dispose();
   }
 
@@ -226,7 +235,9 @@ class _RecordEditorState extends State<RecordEditor> {
           ),
           const SizedBox(height: 12),
           if (!s.google) ...[
-          const Text('Avisar antes do evento (até 5)'),
+          const Text('O Duo avisa 1 dia e 3 horas antes. Para eventos de dia inteiro, o início é à meia-noite.'),
+          const SizedBox(height:8),
+          const Text('Avisos extras na Agenda Google (até 5)'),
           Wrap(
             spacing: 6,
             children: [
@@ -256,7 +267,7 @@ class _RecordEditorState extends State<RecordEditor> {
   bool get tooLong => widget.schedule != null &&
       utf8.encode(widget.schedule!.encode(note.text.trim())).length > 4000;
   bool get canSave => !saving && text.text.trim().isNotEmpty &&
-      widget.schedule?.valid != false && !tooLong;
+      widget.schedule?.valid != false && !tooLong && !invalidLink && !giftTooLong;
 
   Future<void> submit() async {
     if (!canSave) return;
@@ -265,7 +276,7 @@ class _RecordEditorState extends State<RecordEditor> {
       saving = true;
       failed = false;
     });
-    final raw = widget.schedule?.encode(note.text.trim()) ?? note.text.trim();
+    final raw = widget.isGift ? giftText : widget.schedule?.encode(note.text.trim()) ?? note.text.trim();
     final ok = await widget.commit(text.text.trim(), raw, date);
     if (!mounted) return;
     if (ok) {
@@ -354,10 +365,28 @@ class _RecordEditorState extends State<RecordEditor> {
                     ],
                   ),
                 ),
+                if(widget.isGift)...[
+                  TextField(
+                    controller:link, enabled:!saving, keyboardType:TextInputType.url,
+                    autocorrect:false, enableSuggestions:false, enableIMEPersonalizedLearning:false,
+                    onChanged:(_)=>setState((){}),
+                    decoration:InputDecoration(
+                      labelText:'Link (opcional)',hintText:'https://…',
+                      prefixIcon:const Icon(Icons.link_rounded),
+                      suffixIcon:link.text.isEmpty?null:IconButton(
+                        tooltip:'Remover link',icon:const Icon(Icons.close),
+                        onPressed:saving?null:()=>setState(link.clear)),
+                      errorMaxLines:3,
+                      errorText:invalidLink?'Informe um endereço de site válido.':null,
+                    ),
+                  ),
+                  if(giftTooLong)Text('Encurte o link ou os detalhes para salvar.',style:TextStyle(color:Theme.of(context).colorScheme.error)),
+                  const SizedBox(height:12),
+                ],
                 if (widget.note != null)
                   TextField(
                     controller: note,
-                    onChanged: widget.schedule == null
+                    onChanged: widget.schedule == null && !widget.isGift
                         ? null
                         : (_) => setState(() {}),
                     focusNode: noteFocus,
