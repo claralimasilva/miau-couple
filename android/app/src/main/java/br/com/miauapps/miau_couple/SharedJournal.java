@@ -1073,10 +1073,12 @@ final class SharedJournal {
         throw invalid("Custom question edition unavailable");
     }
 
-    // The source stays local. Only the normal calendar fields cross the wire.
+    // Never transmit account/provider identifiers. Keep only an origin flag
+    // in the existing three-field record so the other phone also skips export.
     boolean fromGoogle(Change event){
         var binding=sourceBindings.get(event.id());
-        return event.sender().equals(own)&&binding!=null&&binding.source().startsWith("google:");
+        return (event.sender().equals(own)&&binding!=null&&binding.source().startsWith("google:"))
+            ||event.fields().get(2).startsWith("Duo/1|G|");
     }
 
     SharedJournal reconcileGoogle(Map<String,List<String>> rows){
@@ -1092,7 +1094,9 @@ final class SharedJournal {
             String source=entry.getKey();
             if(!source.startsWith("google:"))throw invalid("Unexpected calendar source");
             var r=next.reserveSource(category,source,"");
-            next=r.next().shareSource(r.binding().id(),category,source,"",entry.getValue(),proof);
+            var fields=entry.getValue();
+            var marked=List.of(fields.get(0),fields.get(1),"Duo/1|G|||NONE||\n"+fields.get(2));
+            next=r.next().shareSource(r.binding().id(),category,source,"",marked,proof);
         }
         return next;
     }

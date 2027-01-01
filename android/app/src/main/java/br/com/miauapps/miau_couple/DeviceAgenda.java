@@ -101,6 +101,88 @@ final class DeviceAgenda {
         return journal.epoch()+"/"+journal.localConsent(category).number()+"/"+journal.remoteConsent(category).number();
     }
 
+    private record Schedule(long start,long end,boolean full,String zone,String place,
+                            String rule,String duration,String note,Set<Integer> alerts){
+        static Schedule parse(LocalDate day,String raw){
+            int line=raw.indexOf('\n');
+            String[] f=line<0?new String[0]:raw.substring(0,line).split("\\|",7);
+            boolean modern=f.length==7&&f[0].equals("Duo/1")&&f[1].equals("M")
+                &&Set.of("NONE","DAILY","WEEKLY","MONTHLY","YEARLY").contains(f[4]);
+            boolean full=!modern||f[2].isEmpty();
+            ZoneId zone=full?ZoneId.of("UTC"):ZoneId.systemDefault();
+            var start=full?day.atStartOfDay(zone):day.atTime(LocalTime.parse(f[2])).atZone(zone);
+            var end=full?start.plusDays(1):day.atTime(LocalTime.parse(f[3])).atZone(zone);
+            if(!end.isAfter(start))throw new IllegalArgumentException();
+            String rule=modern&&!f[4].equals("NONE")?"FREQ="+f[4]:null;
+            String duration=rule==null?null:full?"P1D":"PT"+Duration.between(start,end).getSeconds()+"S";
+            var alerts=new TreeSet<Integer>();
+            if(modern&&!f[5].isEmpty())for(String value:f[5].split(",")){
+                int minutes=Integer.parseInt(value);
+                if(!Set.of(5,10,15,30,60,120,1440,2880).contains(minutes))throw new IllegalArgumentException();
+                alerts.add(minutes);
+            }
+            return new Schedule(start.toInstant().toEpochMilli(),end.toInstant().toEpochMilli(),full,
+                zone.getId(),modern?f[6]:"",rule,duration,modern?raw.substring(line+1):raw,alerts);
+        }
+    }
+
+    private static String text(String value){return value==null?"":value;}
+    private record Row(long id,long start,long end,String title,String note,String place,
+                       String rule,String duration,boolean full,String zone){
+        boolean matches(String name,Schedule s){
+            return name.equals(title)&&start==s.start&&full==s.full&&s.note.equals(text(note))
+                &&s.place.equals(text(place))&&text(s.rule).equals(text(rule))
+                &&(full||s.zone.equals(zone))&&(s.rule==null?end==s.end:s.duration.equals(duration));
+        }
+    }
+
+    private Set<Integer> reminders(long eventId){
+        var result=new HashSet<Integer>();
+        try(var c=provider.query(Reminders.CONTENT_URI,new String[]{Reminders.MINUTES},
+                "event_id=? AND method=?",new String[]{""+eventId,""+Reminders.METHOD_ALERT},null)){
+            if(c==null)throw new IllegalStateException();
+            while(c.moveToNext())result.add(c.getInt(0));
+        }
+        return result;
+    }
+
+    private static final String OWNED=Events.CALENDAR_ID+"=? AND "+Events.CUSTOM_APP_PACKAGE+"=? AND "+Events.CUSTOM_APP_URI+"=? AND deleted=0";
+    private void write(long id,String uri,Row old,String title,Schedule s){
+        if(old!=null&&old.matches(title,s)&&reminders(old.id).equals(s.alerts))return;
+        var v=new ContentValues();
+        v.put(Events.DTSTART,s.start);
+        if(s.rule==null)v.put(Events.DTEND,s.end);else v.putNull(Events.DTEND);
+        v.put(Events.DURATION,s.duration);
+        v.put(Events.RRULE,s.rule);
+        v.put(Events.ALL_DAY,s.full?1:0);
+        v.put(Events.EVENT_TIMEZONE,s.zone);
+        v.put(Events.EVENT_LOCATION,s.place);
+        v.put(Events.TITLE,title);
+        v.put(Events.DESCRIPTION,s.note);
+        v.put(Events.HAS_ALARM,s.alerts.isEmpty()?0:1);
+        var ops=new ArrayList<ContentProviderOperation>();
+        if(old==null){
+            v.put(Events.CALENDAR_ID,id);
+            v.put(Events.CUSTOM_APP_PACKAGE,app);
+            v.put(Events.CUSTOM_APP_URI,uri);
+            ops.add(ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(v).build());
+        }else{
+            ops.add(ContentProviderOperation.newUpdate(ContentUris.withAppendedId(Events.CONTENT_URI,old.id))
+                .withSelection(OWNED,new String[]{""+id,app,uri}).withExpectedCount(1).withValues(v).build());
+            ops.add(ContentProviderOperation.newDelete(Reminders.CONTENT_URI)
+                .withSelection("event_id=? AND method=?",new String[]{""+old.id,""+Reminders.METHOD_ALERT}).build());
+        }
+        for(int minutes:s.alerts){
+            var op=ContentProviderOperation.newInsert(Reminders.CONTENT_URI)
+                .withValue(Reminders.METHOD,Reminders.METHOD_ALERT).withValue(Reminders.MINUTES,minutes);
+            if(old==null)op.withValueBackReference(Reminders.EVENT_ID,0);
+            else op.withValue(Reminders.EVENT_ID,old.id);
+            ops.add(op.build());
+        }
+        try{provider.applyBatch(android.provider.CalendarContract.AUTHORITY,ops);}
+        catch(android.os.RemoteException|OperationApplicationException e){throw new IllegalStateException(e);}
+    }
+
     // Only manage rows marked by this app for the current consent generation.
     // Titles and notes are never written to preferences.
     void mirror(SharedJournal journal,Map<String,Object> args){
@@ -118,44 +200,43 @@ final class DeviceAgenda {
             throw new IllegalStateException();
         if(args.containsKey("enabled"))prefs.edit().putString("scope",grant).apply();
         String prefix="miau://event/"+tag(grant)+"/";
-        record Row(long id,long start,long end,String title,String note){}
+
         var managed=new HashMap<String,Row>();
         var occupied=new HashSet<String>();
+        var legacyTimes=new HashSet<String>();
         try(var c=provider.query(Events.CONTENT_URI,new String[]{Events._ID,Events.DTSTART,Events.DTEND,
-                Events.TITLE,Events.DESCRIPTION,Events.CUSTOM_APP_PACKAGE,Events.CUSTOM_APP_URI},
-                "calendar_id=? AND deleted=0 AND allDay=1",new String[]{""+id},null)){
+                Events.TITLE,Events.DESCRIPTION,Events.CUSTOM_APP_PACKAGE,Events.CUSTOM_APP_URI,
+                Events.EVENT_LOCATION,Events.RRULE,Events.DURATION,Events.ALL_DAY,Events.EVENT_TIMEZONE},
+                "calendar_id=? AND deleted=0",new String[]{""+id},null)){
             if(c==null)throw new IllegalStateException();
             while(c.moveToNext()){
                 String uri=c.getString(6);
                 if(app.equals(c.getString(5))&&uri!=null&&uri.startsWith(prefix))
-                    managed.put(uri,new Row(c.getLong(0),c.getLong(1),c.getLong(2),c.getString(3),c.getString(4)));
-                else occupied.add(c.getLong(1)+"/"+c.getString(3));
+                    managed.put(uri,new Row(c.getLong(0),c.getLong(1),c.getLong(2),c.getString(3),c.getString(4),
+                        c.getString(7),c.getString(8),c.getString(9),c.getInt(10)!=0,c.getString(11)));
+                else {
+                    occupied.add(c.getLong(1)+"/"+c.getString(3));
+                    if(c.getInt(10)==0){
+                        var at=Instant.ofEpochMilli(c.getLong(1)).atZone(ZoneId.systemDefault());
+                        legacyTimes.add(at.toLocalDate()+"/"+c.getString(3)+"/"+at.toLocalTime().withSecond(0).withNano(0));
+                    }
+                }
             }
         }
-        String owned=Events.CALENDAR_ID+"=? AND "+Events.CUSTOM_APP_PACKAGE+"=? AND "+Events.CUSTOM_APP_URI+"=? AND deleted=0";
         for(var event:journal.calendarProjection()){
-            if(journal.fromGoogle(event))continue;
             String uri=prefix+tag(event.id());
             var old=managed.remove(uri);
+            if(journal.fromGoogle(event))continue;
             var fields=event.fields();
-            long start=LocalDate.parse(fields.get(0)).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
-            String title=fields.get(1),note=fields.get(2);
-            if(old!=null&&old.start()==start&&old.end()==start+86400000L&&title.equals(old.title())
-                    &&note.equals(old.note()==null?"":old.note()))continue;
-            var v=new ContentValues();
-            v.put(Events.DTSTART,start);v.put(Events.DTEND,start+86400000L);
-            v.put(Events.TITLE,title);v.put(Events.DESCRIPTION,note);
-            if(old!=null){
-                if(provider.update(ContentUris.withAppendedId(Events.CONTENT_URI,old.id()),v,owned,
-                        new String[]{""+id,app,uri})!=1)throw new IllegalStateException();
-            }else if(!occupied.contains(start+"/"+title)){
-                v.put(Events.CALENDAR_ID,id);v.put(Events.ALL_DAY,1);v.put(Events.EVENT_TIMEZONE,"UTC");
-                v.put(Events.CUSTOM_APP_PACKAGE,app);v.put(Events.CUSTOM_APP_URI,uri);
-                if(provider.insert(Events.CONTENT_URI,v)==null)throw new IllegalStateException();
-            }
+            // Pre-upgrade imports stored only HH:mm in the note.
+            if(old==null&&legacyTimes.contains(String.join("/",fields)))continue;
+            var schedule=Schedule.parse(LocalDate.parse(fields.get(0)),fields.get(2));
+            String title=fields.get(1);
+            if(!occupied.add(schedule.start+"/"+title)&&old==null)continue;
+            write(id,uri,old,title,schedule);
         }
         for(var entry:managed.entrySet()){
-            if(provider.delete(ContentUris.withAppendedId(Events.CONTENT_URI,entry.getValue().id()),owned,
+            if(provider.delete(ContentUris.withAppendedId(Events.CONTENT_URI,entry.getValue().id()),OWNED,
                     new String[]{""+id,app,entry.getKey()})!=1)throw new IllegalStateException();
         }
     }
@@ -173,7 +254,11 @@ final class DeviceAgenda {
         if(method.equals("select")){
             long id=((Number)args.get("id")).longValue();
             if(calendars().stream().noneMatch(r->r.get("id").equals(id)))throw new IllegalStateException();
-            prefs.edit().clear().putLong("calendar",id).apply();
+            // Re-selecting the same calendar must preserve both grants.
+            if(id!=selected()){
+                prefs.edit().clear().putLong("calendar",id).apply();
+                invalidate();
+            }
             return null;
         }
         long id=selected();
@@ -184,22 +269,16 @@ final class DeviceAgenda {
             String title=(String)args.get("title");
             if(title==null||title.trim().isEmpty())throw new IllegalArgumentException();
             String note=args.get("note") instanceof String s?s:"";
-            long start=day.atStartOfDay(utc).toInstant().toEpochMilli();
+            if(note.startsWith("Duo/1|G|"))return false;
+            var schedule=Schedule.parse(day,note);
+            long start=schedule.start;
             try(var c=provider.query(Events.CONTENT_URI,new String[]{"_id"},
                     "calendar_id=? AND dtstart=? AND title=? AND deleted=0",
                     new String[]{""+id,""+start,title},null)){
                 if(c==null)throw new IllegalStateException();
                 if(c.moveToFirst())return false;
             }
-            var v=new ContentValues();
-            v.put(Events.CALENDAR_ID,id);
-            v.put(Events.DTSTART,start);
-            v.put(Events.DTEND,start+86400000L);
-            v.put(Events.ALL_DAY,1);
-            v.put(Events.EVENT_TIMEZONE,"UTC");
-            v.put(Events.TITLE,title);
-            v.put(Events.DESCRIPTION,note);
-            if(provider.insert(Events.CONTENT_URI,v)==null)throw new IllegalStateException();
+            write(id,"miau://copy/"+UUID.randomUUID(),null,title,schedule);
             return true;
         }
         if(!method.equals("month"))throw new IllegalArgumentException();
@@ -218,7 +297,9 @@ final class DeviceAgenda {
                 var last=Instant.ofEpochMilli(Math.max(c.getLong(0),c.getLong(1)-1)).atZone(zone).toLocalDate();
                 String title=c.getString(3);
                 for(var d=from.toLocalDate().isBefore(day)?day:from.toLocalDate();d.isBefore(end)&&!d.isAfter(last);d=d.plusDays(1)){
-                    rows.add(Map.of("day",d.toString(),"title",title==null||title.trim().isEmpty()?"Sem título":title,
+                    var until=Instant.ofEpochMilli(c.getLong(1)).atZone(zone);
+                    rows.add(Map.of("endTime",!full&&d.equals(until.toLocalDate())?until.toLocalTime().withSecond(0).withNano(0).toString():"",
+                            "day",d.toString(),"title",title==null||title.trim().isEmpty()?"Sem título":title,
                             "time",full?"Dia todo":d.equals(from.toLocalDate())?from.toLocalTime().withSecond(0).withNano(0).toString():"Em andamento"));
                 }
             }

@@ -270,6 +270,10 @@ final class SharedAutomaticTest {
         a=reopen(a.reconcileGoogle(google));
         var imported=a.calendarProjection().get(0);
         check(a.fromGoogle(imported)&&!a.fromGoogle(event),"Google origin survives restart without echo");
+        var peer=SharedJournal.decode(BackgroundBatch.apply(b,BackgroundBatch.encode(a,imported)).next().encode(),EPOCH,PEER,OWN);
+        check(peer.fromGoogle(peer.calendarProjection().stream().filter(c->c.id().equals(imported.id())).findFirst().orElseThrow()),
+            "Google origin survives transport and peer restart");
+        check(!peer.fromGoogle(event),"ordinary Duo event still exportable");
         check(a.reconcileGoogle(google)==a,"repeated provider notification is idempotent");
         var edited=a.reconcileGoogle(Map.of("google:one",List.of("2027-01-01","Consulta","17:00")));
         var updated=edited.calendarProjection().get(0);

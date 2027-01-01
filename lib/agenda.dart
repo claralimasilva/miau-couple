@@ -186,7 +186,7 @@ class AgendaController {
     } catch (_) {
       if (disposed || token != serial) return;
       events = [];
-      name = null;
+      // A temporary provider error does not revoke the saved connection.
       write = false;
       failed = true;
       loaded = null;
@@ -208,6 +208,12 @@ class AgendaController {
       if (!disposed) repaint();
     }
   }
+
+  Future<void> retry(DateTime month) => action(() async {
+    if (await channel.invokeMethod<bool>('allow') != true || disposed) return;
+    await load(month, force: true);
+    if (!disposed && !failed && id != null) await sync();
+  });
 
   Future<void> connect(BuildContext context, DateTime month) =>
       action(() async {
@@ -249,7 +255,7 @@ class AgendaController {
     name = null;
     write = false;
     failed = false;
-    loaded = null;
+    loaded = _clock();
   });
   Future<void> saveToGoogle(CalendarEvent event, DateTime month) =>
       action(() async {
