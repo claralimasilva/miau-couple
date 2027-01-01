@@ -86,6 +86,11 @@ final class BackgroundSync {
         out.writeInt(0x4d434f4b);out.flush();
         if(in.readInt()!=0x4d434f4b)throw new IOException("Binding not confirmed");
     }
+    String incomingCapOrNull()throws Exception{
+        byte[] relay=read("relay");
+        if(relay==null||relay.length!=64)return null;
+        return LanState.hex(Arrays.copyOf(relay,32),32);
+    }
     BackgroundService.Session internet()throws Exception{
         byte[] binding=read(PEER),tokens=read("relay");
         if(binding==null||tokens==null)throw new IOException("Repeat QR pairing");

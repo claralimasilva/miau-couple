@@ -20,6 +20,16 @@ create table if not exists couple_relay.push_bindings (
 alter table couple_relay.push_bindings enable row level security;
 revoke all on table couple_relay.push_bindings from public, anon, authenticated, service_role;
 
+create table if not exists couple_relay.push_pair_slots (
+  invite_box bytea not null references couple_relay.invites(box) on delete cascade,
+  is_host boolean not null,
+  box bytea not null,
+  bound_at timestamptz not null default now(),
+  primary key (invite_box, is_host)
+);
+alter table couple_relay.push_pair_slots enable row level security;
+revoke all on table couple_relay.push_pair_slots from public, anon, authenticated, service_role;
+
 create table if not exists couple_relay.push_tokens (
   box bytea primary key references couple_relay.push_bindings(box) on delete cascade,
   token text not null check (length(token) between 32 and 4096 and token ~ '^[A-Za-z0-9_.:-]+$'),
@@ -147,6 +157,64 @@ begin
   return 'ok';
 end $$;
 
+-- Backend-only verified binding tied to a live authenticated pairing room.
+-- Each participant (host / guest) gets at most one bind slot per invite room.
+create or replace function public.couple_push_bind_verified_v1(
+  pair_cap text,
+  pair_actor text,
+  cap text,
+  auth_hash_hex text
+)
+returns text language plpgsql security definer set search_path='' as $$
+declare
+  inv_addr bytea;
+  actor_hash bytea;
+  addr bytea;
+  room couple_relay.invites%rowtype;
+  host boolean;
+  slot couple_relay.push_pair_slots%rowtype;
+begin
+  if pair_cap is null or pair_actor is null or cap is null or auth_hash_hex is null
+    or octet_length(pair_cap)<>64 or pair_cap !~ '^[a-f0-9]{64}$'
+    or octet_length(pair_actor)<>64 or pair_actor !~ '^[a-f0-9]{64}$'
+    or octet_length(cap)<>64 or cap !~ '^[a-f0-9]{64}$'
+    or octet_length(auth_hash_hex)<>64 or auth_hash_hex !~ '^[a-f0-9]{64}$'
+    or pair_cap = pair_actor then
+    return 'invalid';
+  end if;
+
+  inv_addr:=sha256(decode(pair_cap,'hex'));
+  actor_hash:=sha256(decode(pair_actor,'hex'));
+  addr:=sha256(decode(cap,'hex'));
+
+  select * into room from couple_relay.invites where box=inv_addr for update;
+  if not found or room.expires<=now() or room.closed then
+    return 'expired';
+  end if;
+  host := (room.owner_key = actor_hash);
+  if not host and room.guest_key is distinct from actor_hash then
+    return 'denied';
+  end if;
+  if room.guest_key is null then
+    return 'denied';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
+
+  select * into slot from couple_relay.push_pair_slots
+    where invite_box=inv_addr and is_host=host;
+  if found then
+    if slot.box <> addr then
+      return 'slot_used';
+    end if;
+  else
+    insert into couple_relay.push_pair_slots(invite_box, is_host, box, bound_at)
+      values(inv_addr, host, addr, now());
+  end if;
+
+  return public.couple_push_bind_v1(cap, auth_hash_hex);
+end $$;
+
 -- Backend-only atomic claim + hourly attempt budget (max 20 attempts/hour per box).
 create or replace function public.couple_push_claim_v1(cap text, mid text)
 returns jsonb language plpgsql security definer set search_path='' as $$
@@ -241,6 +309,9 @@ end $$;
 
 revoke all on function public.couple_push_bind_v1(text, text) from public, anon, authenticated;
 grant execute on function public.couple_push_bind_v1(text, text) to service_role;
+
+revoke all on function public.couple_push_bind_verified_v1(text, text, text, text) from public, anon, authenticated;
+grant execute on function public.couple_push_bind_verified_v1(text, text, text, text) to service_role;
 
 revoke all on function public.couple_push_claim_v1(text, text) from public, anon, authenticated;
 grant execute on function public.couple_push_claim_v1(text, text) to service_role;

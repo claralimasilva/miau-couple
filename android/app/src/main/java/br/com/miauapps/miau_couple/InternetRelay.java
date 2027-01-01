@@ -11,6 +11,7 @@ import javax.net.ssl.HttpsURLConnection;
 final class InternetRelay {
     private static final String URL_RPC="https://gpdlrimrskohvgcanuod.supabase.co/rest/v1/rpc/couple_mail_v1";
     private static final String URL_PUSH="https://gpdlrimrskohvgcanuod.supabase.co/rest/v1/rpc/couple_push_v1";
+    private static final String URL_PUSH_BIND="https://gpdlrimrskohvgcanuod.supabase.co/functions/v1/push-bind";
     private static final String URL_PUSH_NOTIFY="https://gpdlrimrskohvgcanuod.supabase.co/functions/v1/push-notify";
     // Supabase public project identifier. Mailbox access requires a separate random capability.
     private static final String PUBLISHABLE="sb_publishable_s_rss8MaInl5RhnhbaltRQ_ey0oqBMM";
@@ -42,6 +43,17 @@ final class InternetRelay {
     static String pairing(String op,String cap,String actor,String body)throws Exception{
         return request(URL_RPC.replace("couple_mail_v1","couple_pair_v1"),op,cap,actor,body);
     }
+    static boolean bindPush(String pairCap,String pairActor,String cap,String authHash){
+        if(pairCap==null||pairActor==null||cap==null||authHash==null
+            ||!pairCap.matches("[a-f0-9]{64}")||!pairActor.matches("[a-f0-9]{64}")
+            ||!cap.matches("[a-f0-9]{64}")||!authHash.matches("[a-f0-9]{64}")
+            ||pairCap.equals(pairActor))return false;
+        try{
+            return postJson(URL_PUSH_BIND,
+                "{\"pair_cap\":\""+pairCap+"\",\"pair_actor\":\""+pairActor
+                +"\",\"cap\":\""+cap+"\",\"auth_hash\":\""+authHash+"\"}")==200;
+        }catch(Exception ignored){return false;}
+    }
     static void registerPushToken(String cap,String auth,String token){
         if(cap==null||auth==null||token==null||auth.equals(cap)||!token.matches("[A-Za-z0-9_.:-]{32,4096}"))return;
         try{
@@ -59,7 +71,7 @@ final class InternetRelay {
             postJson(URL_PUSH_NOTIFY,"{\"cap\":\""+cap+"\",\"mid\":\""+mid+"\"}");
         }catch(Exception ignored){/* Delivery already succeeded; periodic sync remains active. */}
     }
-    private static void postJson(String endpoint,String json)throws Exception{
+    private static int postJson(String endpoint,String json)throws Exception{
         byte[] bytes=json.getBytes(StandardCharsets.US_ASCII);
         HttpsURLConnection connection=(HttpsURLConnection)java.net.URI.create(endpoint).toURL().openConnection();
         try{
@@ -70,7 +82,7 @@ final class InternetRelay {
             connection.setRequestProperty("apikey",PUBLISHABLE);
             connection.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=connection.getOutputStream()){out.write(bytes);}
-            connection.getResponseCode();
+            return connection.getResponseCode();
         }finally{connection.disconnect();}
     }
     private static String request(String endpoint,String op,String cap,String id,String body)throws Exception{

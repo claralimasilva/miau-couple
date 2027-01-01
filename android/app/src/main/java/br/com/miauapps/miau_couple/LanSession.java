@@ -447,9 +447,21 @@ final class LanSession implements SharedBridge.Session {
                 message="Confirmações recebidas. Preparando a sincronização…";
                 journal=localShared();
             }
-            new BackgroundSync(context,vault,journal,identity).bindInternet(cert,in,out,()->{
+            var sync=new BackgroundSync(context,vault,journal,identity);
+            sync.bindInternet(cert,in,out,()->{
                 synchronized(this){checkShared(generation,journal.epoch(),journal.peer());}
             });
+            if(BuildConfig.MIAU_COUPLE_OFFICIAL){
+                String incomingCap=sync.incomingCapOrNull();
+                if(incomingCap!=null){
+                    InternetRelay.bindPush(
+                        tunnel.room(),
+                        tunnel.actor(),
+                        incomingCap,
+                        BackgroundService.pushAuthHash(context)
+                    );
+                }
+            }
             SharedExchange.bootstrap(in,out,sharedStore(generation,own,peer));
             complete=true;
             synchronized(this){

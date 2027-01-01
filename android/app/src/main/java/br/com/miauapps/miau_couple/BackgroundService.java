@@ -38,7 +38,7 @@ public final class BackgroundService extends JobService {
             app.getSystemService(JobScheduler.class).schedule(info);
         }catch(RuntimeException ignored){}
     }
-    private static String pushAuth(Context context){
+    static String pushAuth(Context context){
         var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
         String existing=prefs.getString("push_auth","");
         if(existing.matches("[a-f0-9]{64}"))return existing;
@@ -47,6 +47,14 @@ public final class BackgroundService extends JobService {
         String generated=LanState.hex(bytes,32);
         prefs.edit().putString("push_auth",generated).apply();
         return generated;
+    }
+    static String pushAuthHash(Context context){
+        try{
+            String auth=pushAuth(context);
+            byte[] raw=new byte[32];
+            for(int i=0;i<32;i++)raw[i]=(byte)Integer.parseInt(auth.substring(i*2,i*2+2),16);
+            return LanState.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw),32);
+        }catch(Exception ignored){return "";}
     }
     static void syncPushToken(Context context,String token){
         if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;

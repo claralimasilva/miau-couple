@@ -44,6 +44,8 @@ final class PairTunnel {
     }
     interface Check {void run() throws Exception;}
     private final String room,actor=token();
+    String room(){return room;}
+    String actor(){return actor;}
     private final InternetRelay.Rpc rpc;
     private final Check check;
     private final SSLEngine engine;
