@@ -6,10 +6,9 @@
 // never needs USAGE on schema `couple_relay` or SELECT on `envelopes`.
 //
 // Required Supabase secrets:
-//   - FIREBASE_SERVICE_ACCOUNT_JSON: JSON key for a DEDICATED IAM service
-//     account granted ONLY minimal FCM send permission
-//     (`cloudmessaging.messages.create` / `roles/firebasecloudmessaging.admin`),
-//     NOT a general Firebase Admin / Editor / Owner key.
+//   - FIREBASE_SERVICE_ACCOUNT_JSON (optional dedicated override) or
+//     MIAU_FIREBASE_SERVICE_ACCOUNT (shared key for miauboxd).
+//     Prefer a dedicated account with only cloudmessaging.messages.create.
 //   - SUPABASE_URL (provided automatically by Supabase)
 //   - SUPABASE_SERVICE_ROLE_KEY (provided automatically by Supabase)
 //
@@ -22,6 +21,14 @@ import {
   parseServiceAccount,
 } from "./handler.ts";
 
+function getServiceAccount() {
+  const dedicated = Deno.env.get("FIREBASE_SERVICE_ACCOUNT_JSON")?.trim();
+  if (dedicated) return parseServiceAccount(dedicated);
+
+  const shared = parseServiceAccount(Deno.env.get("MIAU_FIREBASE_SERVICE_ACCOUNT"));
+  return shared?.project_id === "miauboxd" ? shared : null;
+}
+
 Deno.serve((req) => {
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -31,8 +38,7 @@ Deno.serve((req) => {
 
   const supabase = createClient(supabaseUrl, serviceRoleKey);
   return handlePushNotify(req, {
-    getServiceAccount: () =>
-      parseServiceAccount(Deno.env.get("FIREBASE_SERVICE_ACCOUNT_JSON")),
+    getServiceAccount,
     rpc: {
       async claimPush(cap: string, mid: string) {
         const { data, error } = await supabase.rpc("couple_push_claim_v1", {
