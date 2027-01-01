@@ -1,10 +1,10 @@
 {
-  "version": "0.1.8",
-  "versionCode": 9,
-  "tag": "miau-couple-v0.1.8",
-  "apkName": "Miau-Duo-0.1.8.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.8/Miau-Duo-0.1.8.apk",
+  "version": "0.1.9",
+  "versionCode": 10,
+  "tag": "miau-couple-v0.1.9",
+  "apkName": "Miau-Duo-0.1.9.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.9/Miau-Duo-0.1.9.apk",
   "size": 0,
   "sha256": "",
-  "notes": "Na tela inicial, os cartões de humor do casal agora ficam com a mesma altura quando estão lado a lado, mesmo quando o nome ou a mensagem ocupa mais linhas."
+  "notes": "Atualização do Miau Duo 0.1.9."
 }
