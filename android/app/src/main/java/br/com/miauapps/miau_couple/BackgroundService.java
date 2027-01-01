@@ -167,6 +167,11 @@ public final class BackgroundService extends JobService {
             pool.execute(()->send(app,session));
         }catch(Exception e){active=null;session.retire();invalidate(app);throw e;}
     }
+    static void ensureChannel(Context context){
+        var nm=context.getSystemService(NotificationManager.class);
+        if(nm!=null)nm.createNotificationChannel(
+            new NotificationChannel(ALERT,"Novidades",NotificationManager.IMPORTANCE_DEFAULT));
+    }
     private static BackgroundMailbox.Arrival store(Context context,Session s,byte[] packet,
             BackgroundWire.Current gate)throws Exception{
         var result=s.inbox.receive(packet,gate);
@@ -180,14 +185,14 @@ public final class BackgroundService extends JobService {
         context.getSharedPreferences("delivery",MODE_PRIVATE).edit().putString("latest",id).apply();
 
         try{
+            ensureChannel(context);
             var nm=context.getSystemService(NotificationManager.class);
-            nm.createNotificationChannel(new NotificationChannel(ALERT,"Novidades",NotificationManager.IMPORTANCE_DEFAULT));
             Intent open=new Intent(context,MainActivity.class).setAction("br.com.miauapps.OPEN_UPDATE")
                 .putExtra("envelope",id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             var tap=PendingIntent.getActivity(context,902,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             nm.notify(902,new Notification.Builder(context,ALERT)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setVisibility(Notification.VISIBILITY_SECRET).setContentIntent(tap)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(tap)
                 .setContentTitle(BuildConfig.MIAU_COUPLE_OFFICIAL ? "Miau Duo" : "Miau Couple").setContentText("Seu par compartilhou uma novidade.")
                 .setAutoCancel(true).build());
         }catch(RuntimeException ignored){/* Notification denial never reverses delivery. */}
@@ -216,7 +221,14 @@ public final class BackgroundService extends JobService {
                                 throw new IOException("Scheduled session retired");
                         };
                         gate.check();
-                        s.relay.send(s.packets,s.stored,gate,SystemClock.elapsedRealtime());
+                        try{
+                            s.relay.send(s.packets,s.stored,gate,SystemClock.elapsedRealtime());
+                        }catch(java.security.GeneralSecurityException|EOFException|IllegalArgumentException ignored){
+                            // Keep receiving even when a cached outgoing packet cannot be sent.
+                        }catch(Exception unavailable){
+                            retry=true;
+                        }
+                        gate.check();
                         for(int i=0;i<16;i++)
                             if(!s.relay.receive(s.scope.reversed(),s.inbox.sender(),
                               packet->store(this,s,packet,gate),gate,()->{}))break;

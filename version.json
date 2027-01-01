@@ -1,10 +1,10 @@
 {
-  "version": "0.1.5",
-  "versionCode": 6,
-  "tag": "miau-couple-v0.1.5",
-  "apkName": "Miau-Duo-0.1.5.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.5/Miau-Duo-0.1.5.apk",
+  "version": "0.1.6",
+  "versionCode": 7,
+  "tag": "miau-couple-v0.1.6",
+  "apkName": "Miau-Duo-0.1.6.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.6/Miau-Duo-0.1.6.apk",
   "size": 0,
   "sha256": "",
-  "notes": "Exibe o nome das bodas mensais (1 a 11 meses) e anuais (1 a 80 anos) no card do dia selecionado e na acessibilidade do calendário."
+  "notes": "Corrige notificações em segundo plano: recebe novidades mesmo se o envio de pacotes pendentes falhar, exibe o aviso genérico na tela de bloqueio (VISIBILITY_PRIVATE) e cria o canal Novidades antecipadamente nos ajustes do Android."
 }

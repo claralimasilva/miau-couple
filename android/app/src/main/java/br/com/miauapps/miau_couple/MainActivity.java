@@ -120,6 +120,7 @@ public class MainActivity extends FlutterActivity {
             requestPermissions(pending.toArray(new String[0]),5824);
             return;
         }
+        BackgroundService.ensureChannel(this);
         var nm=getSystemService(android.app.NotificationManager.class);
         var channel=nm.getNotificationChannel(BackgroundService.ALERT);
         if((!nm.areNotificationsEnabled()||channel!=null&&channel.getImportance()==0)&&
