@@ -24,20 +24,40 @@ const FAKE_SA: ServiceAccount = {
   private_key: "-----BEGIN PRIVATE KEY-----\nSYNTHETIC\n-----END PRIVATE KEY-----",
 };
 
-function sha256Hex(hexCap: string): string {
-  return createHash("sha256").update(Buffer.from(hexCap, "hex")).digest("hex");
+function sha256Hex(hexInput: string): string {
+  return createHash("sha256").update(Buffer.from(hexInput, "hex")).digest("hex");
 }
 
-// Mirrors couple_relay.push_op + public.couple_push_* SQL semantics for synthetic testing.
+// Mirrors the SQL semantics of couple_relay.push_bindings, push_tokens,
+// push_events (dedup), and push_attempts (append-only hourly budget) with
+// per-box serialization matching pg_advisory_xact_lock.
 class SyntheticRelayDb {
   nowMs = Date.UTC(2027, 0, 1, 12, 0, 0);
   envelopes = new Map<string, { expiresMs: number; hasPacket: boolean }>();
-  tokens = new Map<string, { authHash: string; token: string; expiresMs: number }>();
+  bindings = new Map<string, { authHash: string }>();
+  tokens = new Map<string, { token: string; expiresMs: number }>();
   events = new Map<string, { pushedAtMs: number; expiresMs: number }>();
+  attempts: Array<{ box: string; attemptedAtMs: number; expiresMs: number }> = [];
   failNextClaim = false;
+  private locks = new Map<string, Promise<void>>();
 
   private envKey(box: string, mid: string) {
     return `${box}:${mid}`;
+  }
+
+  private async withBoxLock<T>(cap: string, fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.locks.get(cap) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.locks.set(cap, prev.then(() => next));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
   }
 
   addEnvelope(cap: string, mid: string, ttlMs = 48 * 3600_000, hasPacket = true) {
@@ -47,6 +67,22 @@ class SyntheticRelayDb {
     });
   }
 
+  // Mirrors service_role-only public.couple_push_bind_v1(cap, auth_hash_hex).
+  bindPush(cap: string, authHashHex: string): string {
+    if (!/^[a-f0-9]{64}$/.test(cap) || !/^[a-f0-9]{64}$/.test(authHashHex)) {
+      return "invalid";
+    }
+    const box = sha256Hex(cap);
+    if (authHashHex === box) return "invalid";
+    const existing = this.bindings.get(box);
+    if (existing) {
+      return existing.authHash === authHashHex ? "ok" : "conflict";
+    }
+    this.bindings.set(box, { authHash: authHashHex });
+    return "ok";
+  }
+
+  // Mirrors anon-callable couple_relay.push_op(op, cap, auth, token).
   pushOp(op: string, cap: string, auth: string, token: string): string {
     if (
       !/^[a-f0-9]{64}$/.test(cap) ||
@@ -56,24 +92,25 @@ class SyntheticRelayDb {
       return "invalid";
     }
     const box = sha256Hex(cap);
-    const authHash = sha256Hex(auth);
-    const prior = this.tokens.get(box);
-    if (prior && prior.expiresMs <= this.nowMs) {
+    const secretHash = sha256Hex(auth);
+
+    const priorTok = this.tokens.get(box);
+    if (priorTok && priorTok.expiresMs <= this.nowMs) {
       this.tokens.delete(box);
     }
-    const current = this.tokens.get(box);
+
+    const binding = this.bindings.get(box);
+    if (!binding) return "unbound";
+    if (binding.authHash !== secretHash) return "denied";
+
     if (op === "clear") {
-      if (!current) return "ok";
-      if (current.authHash !== authHash) return "denied";
       this.tokens.delete(box);
       return "ok";
     }
     if (op !== "register" || !/^[A-Za-z0-9_.:-]{32,4096}$/.test(token)) {
       return "invalid";
     }
-    if (current && current.authHash !== authHash) return "denied";
     this.tokens.set(box, {
-      authHash,
       token,
       expiresMs: this.nowMs + 30 * 24 * 3600_000,
     });
@@ -82,52 +119,69 @@ class SyntheticRelayDb {
 
   asRpcClient(): PushRpcClient {
     return {
-      claimPush: async (cap: string, mid: string): Promise<{ data: ClaimResult | null; error: unknown }> => {
-        if (this.failNextClaim) {
-          this.failNextClaim = false;
-          return { data: null, error: { message: "db_connection_lost" } };
-        }
-        const box = sha256Hex(cap);
-        for (const [k, v] of this.tokens) {
-          if (k === box && v.expiresMs <= this.nowMs) this.tokens.delete(k);
-        }
-        for (const [k, v] of this.events) {
-          if (v.expiresMs <= this.nowMs) this.events.delete(k);
-        }
-        const env = this.envelopes.get(this.envKey(box, mid));
-        if (!env || !env.hasPacket || env.expiresMs <= this.nowMs) {
-          return { data: { status: "no_envelope" }, error: null };
-        }
-        const tok = this.tokens.get(box);
-        if (!tok || tok.expiresMs <= this.nowMs) {
-          return { data: { status: "no_token" }, error: null };
-        }
-        const recent = [...this.events.entries()].filter(
-          ([k, v]) => k.startsWith(`${box}:`) && v.pushedAtMs > this.nowMs - 3600_000,
-        ).length;
-        if (recent >= 20) {
-          return { data: { status: "rate_limited" }, error: null };
-        }
-        const evKey = this.envKey(box, mid);
-        if (this.events.has(evKey)) {
-          return { data: { status: "duplicate" }, error: null };
-        }
-        this.events.set(evKey, {
-          pushedAtMs: this.nowMs,
-          expiresMs: this.nowMs + 48 * 3600_000,
-        });
-        return { data: { status: "send", token: tok.token }, error: null };
-      },
-      retireToken: async (cap: string, badToken: string) => {
-        const box = sha256Hex(cap);
-        const cur = this.tokens.get(box);
-        if (cur?.token === badToken) this.tokens.delete(box);
-        return { error: null };
-      },
-      releaseClaim: async (cap: string, mid: string) => {
-        this.events.delete(this.envKey(sha256Hex(cap), mid));
-        return { error: null };
-      },
+      claimPush: (cap: string, mid: string): Promise<{ data: ClaimResult | null; error: unknown }> =>
+        this.withBoxLock(cap, async () => {
+          if (this.failNextClaim) {
+            this.failNextClaim = false;
+            return { data: null, error: { message: "db_connection_lost" } };
+          }
+          // Yield to exercise concurrent callers competing on the same box lock.
+          await Promise.resolve();
+
+          const box = sha256Hex(cap);
+          const curTok = this.tokens.get(box);
+          if (curTok && curTok.expiresMs <= this.nowMs) this.tokens.delete(box);
+          for (const [k, v] of this.events) {
+            if (v.expiresMs <= this.nowMs) this.events.delete(k);
+          }
+          this.attempts = this.attempts.filter((a) => a.expiresMs > this.nowMs);
+
+          const env = this.envelopes.get(this.envKey(box, mid));
+          if (!env || !env.hasPacket || env.expiresMs <= this.nowMs) {
+            return { data: { status: "no_envelope" }, error: null };
+          }
+          const binding = this.bindings.get(box);
+          const tok = this.tokens.get(box);
+          if (!binding || !tok || tok.expiresMs <= this.nowMs) {
+            return { data: { status: "no_token" }, error: null };
+          }
+
+          const recentAttempts = this.attempts.filter(
+            (a) => a.box === box && a.attemptedAtMs > this.nowMs - 3600_000,
+          ).length;
+          if (recentAttempts >= 20) {
+            return { data: { status: "rate_limited" }, error: null };
+          }
+
+          const evKey = this.envKey(box, mid);
+          if (this.events.has(evKey)) {
+            return { data: { status: "duplicate" }, error: null };
+          }
+
+          this.events.set(evKey, {
+            pushedAtMs: this.nowMs,
+            expiresMs: this.nowMs + 48 * 3600_000,
+          });
+          this.attempts.push({
+            box,
+            attemptedAtMs: this.nowMs,
+            expiresMs: this.nowMs + 3600_000,
+          });
+          return { data: { status: "send", token: tok.token }, error: null };
+        }),
+      retireToken: (cap: string, badToken: string) =>
+        this.withBoxLock(cap, () => {
+          const box = sha256Hex(cap);
+          const cur = this.tokens.get(box);
+          if (cur?.token === badToken) this.tokens.delete(box);
+          return { error: null };
+        }),
+      releaseClaim: (cap: string, mid: string) =>
+        this.withBoxLock(cap, () => {
+          // Only frees dedup claim; NEVER deletes from `attempts` budget.
+          this.events.delete(this.envKey(sha256Hex(cap), mid));
+          return { error: null };
+        }),
     };
   }
 }
@@ -179,25 +233,38 @@ test("distinguishes RPC query error from empty box", async () => {
   assert.equal(body.skipped, undefined);
 });
 
-test("enforces distinct recipient auth on register/revoke and token TTL", () => {
+test("closes first-registration TOFU, survives token expiry/reinstall, and preserves legacy boxes", () => {
   const db = new SyntheticRelayDb();
+  // Unbound (legacy or attacker racing before pairing bind): rejected, never binds auth.
+  assert.equal(db.pushOp("register", CAP_A, AUTH_ATTACKER, VALID_TOKEN), "unbound");
+  assert.equal(db.bindings.size, 0);
+
+  // Authenticated pairing backend binds recipient auth_hash once.
+  assert.equal(db.bindPush(CAP_A, sha256Hex(CAP_A)), "invalid");
+  assert.equal(db.bindPush(CAP_A, sha256Hex(AUTH_A)), "ok");
+  assert.equal(db.bindPush(CAP_A, sha256Hex(AUTH_ATTACKER)), "conflict");
+  assert.equal(db.bindPush(CAP_A, sha256Hex(AUTH_A)), "ok");
+
+  // Attacker with shared cap cannot register, overwrite, or revoke.
   assert.equal(db.pushOp("register", CAP_A, CAP_A, VALID_TOKEN), "invalid");
-  assert.equal(db.pushOp("register", CAP_A, AUTH_A, "short"), "invalid");
-  assert.equal(db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN), "ok");
-  // Attacker with send cap but wrong auth cannot overwrite or revoke token.
   assert.equal(db.pushOp("register", CAP_A, AUTH_ATTACKER, VALID_TOKEN_2), "denied");
   assert.equal(db.pushOp("clear", CAP_A, AUTH_ATTACKER, ""), "denied");
-  // Recipient can rotate and revoke with matching auth.
+
+  // Legitimate recipient registers, rotates, and revokes.
+  assert.equal(db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN), "ok");
   assert.equal(db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN_2), "ok");
   assert.equal(db.pushOp("clear", CAP_A, AUTH_A, ""), "ok");
-  // Expired token is purged so a fresh registration is allowed.
+
+  // After token expires (31 days), binding STILL blocks hijacking and allows legitimate reinstall.
   assert.equal(db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN), "ok");
   db.nowMs += 31 * 24 * 3600_000;
-  assert.equal(db.pushOp("register", CAP_A, AUTH_ATTACKER, VALID_TOKEN_2), "ok");
+  assert.equal(db.pushOp("register", CAP_A, AUTH_ATTACKER, VALID_TOKEN_2), "denied");
+  assert.equal(db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN_2), "ok");
 });
 
 test("sends content-free wake:1 FCM payload, blocks duplicate pushes, and respects expiry", async () => {
   const db = new SyntheticRelayDb();
+  db.bindPush(CAP_A, sha256Hex(AUTH_A));
   db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN);
   db.addEnvelope(CAP_A, MID_1);
 
@@ -214,7 +281,6 @@ test("sends content-free wake:1 FCM payload, blocks duplicate pushes, and respec
     }) as typeof fetch,
   };
 
-  // First push succeeds with exact content-free payload.
   const first = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_1 }), deps);
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { ok: true, sent: true });
@@ -249,32 +315,44 @@ test("sends content-free wake:1 FCM payload, blocks duplicate pushes, and respec
   assert.equal(fcmCalls, 1);
 });
 
-test("retires unregistered FCM tokens and releases claim on transient 5xx", async () => {
+test("retires unregistered FCM tokens and releases claim without refunding attempt budget", async () => {
   const db = new SyntheticRelayDb();
+  db.bindPush(CAP_A, sha256Hex(AUTH_A));
   db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN);
   db.addEnvelope(CAP_A, MID_1);
   db.addEnvelope(CAP_A, MID_2);
 
-  // Transient 500 releases claim so retry succeeds.
-  const transient = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_1 }), {
-    rpc: db.asRpcClient(),
-    getServiceAccount: () => FAKE_SA,
-    getAccessTokenFn: async () => "fake_access_token",
-    fetchFn: (async () => new Response("error", { status: 503 })) as typeof fetch,
-  });
-  assert.equal(transient.status, 502);
-
-  // Retry succeeds because claim was released.
-  const retry = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_1 }), {
+  // 20 consecutive transient 503 retries consume the full hourly attempt budget.
+  for (let i = 0; i < 20; i++) {
+    const r = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_1 }), {
+      rpc: db.asRpcClient(),
+      getServiceAccount: () => FAKE_SA,
+      getAccessTokenFn: async () => "fake_access_token",
+      fetchFn: (async () => new Response("error", { status: 503 })) as typeof fetch,
+    });
+    assert.equal(r.status, 502);
+  }
+  assert.equal(db.attempts.length, 20);
+  // 21st attempt is blocked even though releaseClaim cleared push_events.
+  const blocked = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_1 }), {
     rpc: db.asRpcClient(),
     getServiceAccount: () => FAKE_SA,
     getAccessTokenFn: async () => "fake_access_token",
     fetchFn: (async () => Response.json({ name: "ok" })) as typeof fetch,
   });
-  assert.equal(retry.status, 200);
-  assert.deepEqual(await retry.json(), { ok: true, sent: true });
+  assert.equal(blocked.status, 429);
 
-  // 404 UNREGISTERED retires the stale token.
+  // After 1 hour window expires, retry succeeds and 404 UNREGISTERED retires token.
+  db.nowMs += 3600_001;
+  const retryOk = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_1 }), {
+    rpc: db.asRpcClient(),
+    getServiceAccount: () => FAKE_SA,
+    getAccessTokenFn: async () => "fake_access_token",
+    fetchFn: (async () => Response.json({ name: "ok" })) as typeof fetch,
+  });
+  assert.equal(retryOk.status, 200);
+  assert.deepEqual(await retryOk.json(), { ok: true, sent: true });
+
   const unreg = await handlePushNotify(makeReq({ cap: CAP_A, mid: MID_2 }), {
     rpc: db.asRpcClient(),
     getServiceAccount: () => FAKE_SA,
@@ -286,29 +364,37 @@ test("retires unregistered FCM tokens and releases claim on transient 5xx", asyn
   assert.equal(db.tokens.size, 0);
 });
 
-test("enforces hourly rate limit and rejects invalid service account config", async () => {
+test("serializes concurrent claims atomically to cap attempts at 20/hour", async () => {
   const db = new SyntheticRelayDb();
+  db.bindPush(CAP_A, sha256Hex(AUTH_A));
   db.pushOp("register", CAP_A, AUTH_A, VALID_TOKEN);
-  for (let i = 0; i < 21; i++) {
+
+  const mids = Array.from({ length: 30 }, (_, i) => {
     const mid = `${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`;
     db.addEnvelope(CAP_A, mid);
-  }
+    return mid;
+  });
+
+  let fcmSent = 0;
   const deps = {
     rpc: db.asRpcClient(),
     getServiceAccount: () => FAKE_SA,
     getAccessTokenFn: async () => "fake_access_token",
-    fetchFn: (async () => Response.json({ name: "ok" })) as typeof fetch,
+    fetchFn: (async () => {
+      fcmSent++;
+      return Response.json({ name: "ok" });
+    }) as typeof fetch,
   };
-  for (let i = 0; i < 20; i++) {
-    const mid = `${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`;
-    const r = await handlePushNotify(makeReq({ cap: CAP_A, mid }), deps);
-    assert.equal(r.status, 200);
-  }
-  const limited = await handlePushNotify(
-    makeReq({ cap: CAP_A, mid: "00000020-1111-4111-8111-111111111111" }),
-    deps,
+
+  const responses = await Promise.all(
+    mids.map((mid) => handlePushNotify(makeReq({ cap: CAP_A, mid }), deps)),
   );
-  assert.equal(limited.status, 429);
+  const okCount = responses.filter((r) => r.status === 200).length;
+  const rateLimitedCount = responses.filter((r) => r.status === 429).length;
+  assert.equal(okCount, 20);
+  assert.equal(rateLimitedCount, 10);
+  assert.equal(fcmSent, 20);
+  assert.equal(db.attempts.length, 20);
 
   assert.equal(parseServiceAccount(undefined), null);
   assert.equal(parseServiceAccount("{}"), null);
