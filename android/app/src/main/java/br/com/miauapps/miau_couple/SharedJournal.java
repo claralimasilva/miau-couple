@@ -1111,6 +1111,20 @@ final class SharedJournal {
         return immutable(result);
     }
 
+    // Resolve a reaction only against our own still-published memory. The
+    // personal source key stays on this phone and is never put on the wire.
+    String displaySubject(Change row) {
+        String tag="Duo/Reaction/1/";
+        if(row.category()!=Category.MEMORY||!row.fields().get(0).startsWith(tag))return row.subject();
+        String id=row.fields().get(0).substring(tag.length());
+        SourceBinding binding=sourceBindings.get(id);
+        Slot slot=sent.get(id);
+        if(binding==null||binding.retired()||binding.category()!=Category.MEMORY||
+           !binding.source().startsWith("entry:")||slot==null||slot.change()==null||
+           slot.change().deleted()||!isCurrent(slot.change()))return "";
+        return binding.source();
+    }
+
     List<Change> peerProjection() {
         List<Change> result = new ArrayList<>();
         for (Slot slot : received.values()) {

@@ -1,4 +1,4 @@
-name: Duo - validar presentes
+name: Duo - validar presentes, memórias e agenda
 on:
   push:
     branches: ['qa/duo-presentes-9b3d54c']
@@ -16,8 +16,14 @@ jobs:
         with:
           flutter-version: '3.50.2'
           channel: stable
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
       - run: flutter pub get
       - run: dart format lib test
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub --dart-define=MIAU_COUPLE_OFFICIAL=true
+        if: success() || failure()
+      - run: flutter build apk --debug --no-pub
         if: success() || failure()

@@ -86,10 +86,11 @@ class _SharedPeerPanelState extends State<SharedPeerPanel> {
       final view=await SharedPeerView.load(widget.link,status,widget.category,
         stillUnlocked:()=>current);
       if(!current)return;
+      final records=view.records.where((r)=>!r.isMemoryReaction).toList();
       final filter=widget.listCategory;
       setState(() {
-        rows=widget.recordId!=null?view.records.where((row)=>row.id==widget.recordId).toList(growable:false)
-          :filter==null?view.records:view.records.where((r) {
+        rows=widget.recordId!=null?records.where((row)=>row.id==widget.recordId).toList(growable:false)
+          :filter==null?records:records.where((r) {
           final item=r.payload;
           return item is SharedEntryPayload&&item.listCategory==filter;
         }).toList(growable:false);
