@@ -8,9 +8,11 @@ import 'package:miau_couple/main.dart';
 import 'package:miau_couple/model.dart';
 import 'package:miau_couple/shared_link.dart';
 import 'package:miau_couple/shared_model.dart';
+import 'package:miau_couple/vault.dart';
+import 'package:miau_couple/mood_picker.dart';
 
 import 'lan_ui_test.dart' show TestLan;
-import 'widget_test.dart' show TestVault, date, screen;
+import 'widget_test.dart' show TestVault, date, screen, tap;
 import 'shared_ui_test.dart' show capability, status, revealOnPage, peer, token;
 
 void main() {
@@ -40,6 +42,147 @@ void main() {
     expect(tester.getCenter(cat).dx, closeTo(mine.center.dx, 0.5));
     expect(tester.widget<Text>(find.text('Feliz')).textAlign, TextAlign.center);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'Salvar humor explicitamente readota o dia privado na fila Android, sem histórico',
+    (tester) async {
+      screen(tester, const Size(412, 850));
+      const channel = MethodChannel('test/mood-explicit');
+      const vaultChannel = MethodChannel('br.com.miauapps.miau_couple/vault');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(vaultChannel, null);
+      });
+      var raw =
+          (CoupleData()
+                ..moods[dayKey(date)] = Mood.happy
+                ..moods['2026-12-28'] = Mood.sad)
+              .encode();
+      final changes = <Map<dynamic, dynamic>>[];
+      var localWrites = 0;
+      messenger.setMockMethodCallHandler(vaultChannel, (call) async {
+        if (call.method == 'unlock') return raw;
+        if (call.method == 'lock') return null;
+        if (call.method == 'save') {
+          localWrites++;
+          raw = call.arguments as String;
+          return null;
+        }
+        throw StateError('Unexpected vault action');
+      });
+      final mock = status();
+      mock['grants'] = [
+        for (final g in (mock['grants'] as List).cast<Map<String, Object>>())
+          if (g['category'] == 'MOOD')
+            {
+              ...g,
+              'localAllowed': true,
+              'peerAllowed': true,
+              'localRevision': 1,
+              'peerRevision': 1,
+            }
+          else
+            g,
+      ];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'capabilities':
+            return capability(true);
+          case 'connection':
+            return mock;
+          case 'refreshInbox':
+            return null;
+          case 'takePendingInvite':
+            return null;
+          case 'reserveRecord':
+            return {
+              'id': token,
+              'category': 'MOOD',
+              'source': 'mood:${dayKey(date)}',
+            };
+          case 'recordProof':
+            return {
+              'localConsent': 1,
+              'peerConsent': 1,
+              'localReveal': 0,
+              'peerReveal': 0,
+            };
+          case 'saveAutomatic':
+            final args = call.arguments as Map;
+            expect(args['expected'], raw);
+            final items = (args['changes'] as List).cast<Map>();
+            expect(items.length, 1);
+            changes.add(Map.of(items.single));
+            raw = args['personal'] as String;
+            return {'saved': true, 'pendingIntent': false};
+        }
+        throw StateError('Unexpected shared action ${call.method}');
+      });
+      await tester.pumpWidget(
+        MiauCouple(
+          vault: const AndroidVault(),
+          clock: () => date,
+          lan: TestLan(),
+          shared: const SharedLink(channel: channel),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        changes,
+        isEmpty,
+      ); // opening, loading or consent do not publish history
+      await revealOnPage(tester, find.text('Meu humor'), delta: 130);
+      await tap(tester, find.text('Meu humor'));
+      expect(find.byType(MoodPickerSheet), findsOneWidget);
+      final writesBeforeSave = localWrites;
+      await tap(
+        tester,
+        find.text('Salvar humor'),
+      ); // explicitly save same selection
+      expect(changes.single['kind'], 'PUBLISH_MOOD');
+      expect(changes.single['source'], 'mood:${dayKey(date)}');
+      expect(changes.single['payload'], {'day': dayKey(date), 'mood': 'happy'});
+      expect(CoupleData.decode(raw).moods['2026-12-28'], Mood.sad);
+      expect(localWrites, writesBeforeSave);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('Recebimento de edição do mesmo dia atualiza o card, mesmo com a mesma contagem', (tester) async {
+    screen(tester, const Size(412,850));
+    const channel=MethodChannel('test/mood-receive-revision');
+    final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+    final mock=status();
+    mock['grants']=[for(final g in (mock['grants'] as List).cast<Map<String,Object>>())
+      if(g['category']=='MOOD') {...g,'localAllowed':true,'peerAllowed':true,'localRevision':1,'peerRevision':1,'received':1} else g];
+    int revision=1;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return mock;
+      if(call.method=='records')return {'token':peer,'nextOffset':-1,'records':[{
+        'id':token,'author':peer,'category':'MOOD','revision':revision,'subject':'',
+        'payload':{'day':dayKey(date),'mood':revision==1?'sad':'calm'},
+      }]};
+      throw StateError('Unexpected shared call');
+    });
+    final vault=TestVault()..raw=(CoupleData()..moods[dayKey(date)]=Mood.happy).encode();
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:const SharedLink(channel:channel)));
+    await tester.pumpAndSettle();
+    await revealOnPage(tester,find.text('Meu par'),delta:130);
+    expect(find.text('Triste'),findsOneWidget);
+    revision=2;
+    await tester.pump(const Duration(seconds:2));
+    await tester.pumpAndSettle();
+    expect(find.text('Triste'),findsNothing);
+    expect(find.text('Tranquilo(a)'),findsOneWidget);
+    expect(CoupleData.decode(vault.raw!).moods[dayKey(date)],Mood.happy);
+    expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

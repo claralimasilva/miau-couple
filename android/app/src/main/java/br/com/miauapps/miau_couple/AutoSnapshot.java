@@ -79,6 +79,20 @@ final class AutoSnapshot {
         }
     }
 
+    /** Only the explicit current-day save may publish a previously private
+     * mood. Validate the exact local payload before persisting the intent;
+     * later recovery relies on this durable, consent-fenced intent. */
+    static void verifyMoodPublication(SharedJournal.AutoBatch batch,String today,List<String> actual) {
+        var explicit=batch.changes().stream().filter(c->c.kind()==SharedJournal.AutoKind.PUBLISH_MOOD).toList();
+        if(explicit.isEmpty())return;
+        if(explicit.size()!=1||batch.changes().size()!=1)
+            throw new IllegalArgumentException("Explicit mood must be isolated");
+        var item=explicit.get(0);
+        if(!item.source().equals("mood:"+today)||actual.isEmpty()||
+                !today.equals(actual.get(0))||!actual.equals(item.fields()))
+            throw new IllegalArgumentException("Current mood does not match explicit save");
+    }
+
     /** Answer-only local snapshot evidence. Android parses its already
      * authenticated JSON into these rows; no profile/history goes to LAN.
      * IDs from unselected/unrecognized answers are still historical. */

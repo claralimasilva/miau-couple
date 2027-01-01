@@ -151,6 +151,23 @@ public class MainActivity extends FlutterActivity {
         }
     }
 
+    // All callers enter on the main thread. One disk task at a time; an
+    // arrival racing the task leaves a second request instead of being lost.
+    private boolean inboxRefreshRunning, inboxRefreshRequested;
+    private void requestForegroundSync(){
+        if(!BuildConfig.MIAU_COUPLE_SYNC||!lanForeground||!vault.isUnlocked()||isDestroyed())return;
+        inboxRefreshRequested=true;
+        if(inboxRefreshRunning)return;
+        inboxRefreshRunning=true;
+        inboxRefreshRequested=false;
+        disk.execute(()->{
+            try{lan.refreshBackground();}
+            finally{runOnUiThread(()->{
+                inboxRefreshRunning=false;
+                if(inboxRefreshRequested)requestForegroundSync();
+            });}
+        });
+    }
     private final Runnable checkInbox=new Runnable(){
         @Override public void run(){
             if(!lanForeground||isDestroyed())return;
@@ -159,10 +176,9 @@ public class MainActivity extends FlutterActivity {
                 long count=BackgroundService.arrivals.get();
                 if(seenArrivals!=count){
                     seenArrivals=count;
-                    disk.execute(()->lan.importBackground());
+                    requestForegroundSync();
                 }
             }
-
         }
     };
     private final Runnable arrival=()->runOnUiThread(checkInbox);
@@ -322,7 +338,7 @@ public class MainActivity extends FlutterActivity {
                     throw new IllegalStateException("Shared channel unavailable");
                 if("refreshInbox".equals(call.method)){
                     BackgroundService.wake();
-                    disk.execute(()->lan.importBackground());
+                    requestForegroundSync();
                     result.success(null);
                     return;
                 }
@@ -527,11 +543,11 @@ public class MainActivity extends FlutterActivity {
                             if(BuildConfig.MIAU_COUPLE_SYNC){
                                 getWindow().getDecorView().post(checkInbox);
                                 EventReminders.personal(MainActivity.this,opened);
+                                requestForegroundSync();
                                 disk.execute(()->{
-                                    lan.importBackground();
                                     lan.restoreEventReminders();
                                     EventReminders.google(MainActivity.this,agenda.selected());
-                                    lan.resumeInternet();lan.maybeAutoReconnect();
+                                    lan.maybeAutoReconnect();
                                 });
                             }
                             applyScreenPrivacy();
@@ -657,6 +673,7 @@ public class MainActivity extends FlutterActivity {
             agenda.invalidate();
             if(vault.isUnlocked()&&agenda.selected()>=0){watchAgenda(true);agendaHandler.post(changed);}
             BackgroundService.onArrival=arrival;
+            requestForegroundSync();
             getWindow().getDecorView().post(checkInbox);
             if (BuildConfig.MIAU_COUPLE_OFFICIAL) {
                 try {

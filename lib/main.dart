@@ -224,6 +224,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
   Future<bool> save(
     void Function(CoupleData) update, {
     bool inlineError = false,
+    String? explicitMoodDay,
   }) async {
     final current = data;
     if (current == null || saving) return false;
@@ -234,7 +235,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
     try {
       final personal=candidate.encode();
       final expected=savedRaw;
-      bool pendingIntent=false,localOnly=false;
+      bool pendingIntent=false,localOnly=false,moodQueued=false;
       // Only the Android encrypted AtomicFile implementation can combine
       // a personal save with a write-ahead sharing intent. Test/other vault
       // implementations retain the local contract.
@@ -247,7 +248,9 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
           if((await link.capabilities()).enabled&&stillCurrent()) {
             state=await link.connection();
             if(state.ready&&stillCurrent()) {
-              final diff=automaticDiff(current,candidate,state,widget.clock?.call()??DateTime.now());
+              final currentTime=widget.clock?.call()??DateTime.now();
+              final diff=explicitMoodDay==null?automaticDiff(current,candidate,state,currentTime):
+                  explicitMoodPublication(candidate,state,explicitMoodDay,currentTime);
               changes=await prepareAutomaticItems(link,state,diff,current:stillCurrent);
             }
           }
@@ -263,6 +266,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
           // second local write. Native may have committed the encrypted intent.
           pendingIntent=await link.saveAutomatic(state,newSharedBatchId(),expected,personal,changes,
             stillCurrent:stillCurrent);
+          moodQueued=explicitMoodDay!=null;
         } else {
           await widget.vault.save(personal);
         }
@@ -277,6 +281,9 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
       });
       if(pendingIntent)notify('Salvo no aparelho. A fila compartilhada será recuperada ao abrir o vínculo.');
       else if(localOnly)notify('Salvo neste aparelho. A autorização compartilhada não pôde ser confirmada.');
+      else if(explicitMoodDay!=null)notify(moodQueued
+          ? 'Humor salvo. O compartilhamento está autorizado.'
+          : 'Humor salvo neste aparelho.');
       return true;
     } catch (_) {
       if (mounted && revision == generation && !inlineError) {
@@ -371,6 +378,7 @@ class _MiauCoupleState extends State<MiauCouple> with WidgetsBindingObserver {
               data: current,
               saving: saving,
               save: save,
+              saveMood: (update, day) => save(update, explicitMoodDay: day),
               lock: lock,
               vault: widget.vault,
               lan:

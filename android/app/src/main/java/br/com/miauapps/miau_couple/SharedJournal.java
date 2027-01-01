@@ -759,7 +759,7 @@ final class SharedJournal {
     }
 
     enum AutoKind {
-        CREATE, UPDATE, DELETE, WAIT_CREATE, WAIT_UPDATE, WAIT_DELETE;
+        CREATE, UPDATE, DELETE, WAIT_CREATE, WAIT_UPDATE, WAIT_DELETE, PUBLISH_MOOD;
         boolean waiting() {return this==WAIT_CREATE||this==WAIT_UPDATE||this==WAIT_DELETE;}
         boolean deleting() {return this==DELETE||this==WAIT_DELETE;}
         boolean creating() {return this==CREATE||this==WAIT_CREATE;}
@@ -783,6 +783,8 @@ final class SharedJournal {
             if (!source.matches("[A-Za-z0-9._:-]{1,160}")) throw invalid("Local source identity");
             fields=immutable(fields);
             validatePayload(category,subject,kind.deleting(),fields);
+            if(kind==AutoKind.PUBLISH_MOOD&&(category!=Category.MOOD||!source.equals("mood:"+fields.get(0))||!subject.isEmpty()))
+                throw invalid("Explicit mood source");
             Objects.requireNonNull(proof);
             Objects.requireNonNull(waitingBinding);
             if(kind.waiting()) {
@@ -917,7 +919,17 @@ final class SharedJournal {
                 } else privateCount++;
                 continue;
             }
-            if(c.kind()==AutoKind.CREATE) {
+            if(c.kind()==AutoKind.PUBLISH_MOOD) {
+                // The explicit Save action was checked against the current
+                // personal day/payload before the durable intent was written.
+                // No grant transition or ordinary historic UPDATE enters here.
+                Reservation reserved=next.reserveSource(Category.MOOD,c.source(),"");
+                next=reserved.next();
+                SharedJournal proposed=next.shareSource(reserved.binding().id(),Category.MOOD,
+                    c.source(),"",c.fields(),c.proof());
+                if(proposed!=next)queued++;
+                next=proposed;
+            } else if(c.kind()==AutoKind.CREATE) {
                 if(published)throw invalid("Automatic creation already shared");
                 // Retired watermark or earlier private reservation is not
                 // authorization to resurrect an old source. A true new item
