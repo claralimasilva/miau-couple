@@ -244,6 +244,8 @@ class _CoupleShellState extends State<CoupleShell> {
         sharedCapabilityKnown = true;
         sharedEnabled = features.enabled;
       });
+      // Unlock recreates the shell at lastTab without calling go().
+      if (sharedEnabled && agendaVisible) unawaited(agenda.load(month));
       await refreshLan();
       if (mounted && sharedEnabled && widget.vault is AndroidVault) {
         unawaited(checkPendingInvite());
@@ -978,7 +980,7 @@ class _CoupleShellState extends State<CoupleShell> {
   }
 
   void go(int value) => setState(() {
-    if(value==1&&sharedEnabled)unawaited(agenda.load(month));
+    if((value==1||value==4)&&sharedEnabled)unawaited(agenda.load(month));
     if((value==1||value==2)&&sharedCurrent&&widget.vault is AndroidVault&&sharedConnection?.ready==true){
       unawaited(widget.shared!.refreshInbox());
     }
@@ -998,7 +1000,7 @@ class _CoupleShellState extends State<CoupleShell> {
       'Em Nós, confira as datas do relacionamento e conecte o celular do seu par.']),
       1=>('Calendário',['Use as setas para mudar de mês ou toque em Escolher data. O coração grande marca cada mês até o primeiro aniversário e depois cada ano.',
       'Registrar dia marca um dia de intimidade. Para criar um compromisso, use Adicionar evento.',
-      if(sharedEnabled)'Em Agenda Google, escolha uma agenda deste celular. Os compromissos entram automaticamente na lista do mês. Escolha se quer enviar eventos do Google ao seu par ou salvar os do casal no Google.']),
+      if(sharedEnabled)'Em Nós → Agenda Google, escolha uma agenda deste celular. Os compromissos entram automaticamente na lista do mês. Escolha se quer enviar eventos do Google ao seu par ou salvar os do casal no Google.']),
       2=>('Perguntas',['Escolha uma opção ou escreva sua resposta. Depois, salve.',
       'Em 100 perguntas, busque por tema. Para escrever a sua, toque em Criar pergunta. Veja as respostas em Meu histórico.',
       if(sharedEnabled)'Quando a revelação automática está ativa para os dois, a resposta do seu par aparece depois que vocês respondem à mesma pergunta.']),
@@ -1008,6 +1010,7 @@ class _CoupleShellState extends State<CoupleShell> {
       _ when openKind!=null=>('Planos e listas',['Adicione um plano com data para ver a contagem em Nós.', 'Escolha uma categoria para adicionar itens à lista e marque o que já fizeram.']),
       _=>('Nós',['Escolha o tipo de relacionamento e informe as datas para ver as comemorações no calendário.',relationshipMode.description,
       'Em Planos e listas, organize o que querem fazer. Em Presentes desejados, anote ideias de presentes.',
+      if(sharedEnabled)'Abra Agenda Google para escolher a agenda deste celular e ajustar a sincronização em cada direção.',
       if(sharedEnabled)'Em Conexão e privacidade, um celular mostra o QR e o outro faz a leitura pela internet. Comparem o código antes de confirmar. Ali vocês podem revisar o compartilhamento e parar a sincronização.']),
     };
     return PageHelp(title,steps);
@@ -1635,7 +1638,8 @@ class _CoupleShellState extends State<CoupleShell> {
     }
   }
 
-  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);},visible:()=>mounted&&tab==1,clock:widget.clock);
+  bool get agendaVisible => mounted && (tab==1 || tab==4);
+  late final agenda=AgendaController((){if(mounted)setState((){});},(text){if(mounted)widget.notify(text);},visible:()=>agendaVisible,clock:widget.clock);
   List<({String label, String? bodas})> celebrationDetails(DateTime day)=>milestoneDetails(day,relationshipStart,relationshipWedding,relationshipMode);
   String? get calendarScope {
     if(!canShare(SharedCategory.calendar))return null;
@@ -1644,13 +1648,25 @@ class _CoupleShellState extends State<CoupleShell> {
     return '${state.scope!.epoch}/${grant.localRevision}/${grant.peerRevision}';
   }
 
-  Widget agendaPanel()=>Panel(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    Text(agenda.name??'Agenda Google',style:Theme.of(context).textTheme.titleMedium),
-    if(agenda.failed)const Text('Agenda indisponível. Confira o acesso no Android.'),
-    if(agenda.name==null)...[
+  Widget agendaPanel()=>Panel(inset: 6, child: ExpansionTile(
+    leading: const Icon(Icons.calendar_month_outlined),
+    title: const Text('Agenda Google'),
+    subtitle: Text(agenda.failed ? 'Acesso indisponível' :
+      agenda.name!=null ? 'Conectada' :
+      agenda.loaded==null ? 'Verificando conexão…' : 'Não conectada'),
+    childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+    children:[
+    if(agenda.failed)...[
+      const Text('Não foi possível ler a agenda. Confira as permissões do Android e tente novamente.'),
+      TextButton(onPressed:agenda.busy?null:()=>agenda.retry(month),child:const Text('Tentar novamente')),
+    ]else if(agenda.loaded==null && agenda.name==null)
+      const LinearProgressIndicator()
+    else if(agenda.name==null)...[
       const Text('Os compromissos aparecem automaticamente no calendário. Você escolhe se quer compartilhar com seu par.'),
       OutlinedButton.icon(onPressed:agenda.busy?null:()=>agenda.connect(context,month),icon:const Icon(Icons.calendar_month),label:const Text('Conectar Agenda Google')),
     ]else ...[
+      Text(agenda.name!,style:Theme.of(context).textTheme.titleMedium),
       if(!agenda.write)const Text('Somente leitura'),
       if(agenda.write&&calendarScope!=null)SwitchListTile(
         contentPadding:EdgeInsets.zero,
@@ -1682,7 +1698,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(agenda.syncFailed)const Text('Não foi possível sincronizar a agenda. Vamos tentar de novo.'),
     ],
     if(agenda.name!=null||agenda.failed)Wrap(spacing:12,runSpacing:8,children:[
-      TextButton(onPressed:agenda.busy?null:()=>agenda.load(month,force:true),child:const Text('Atualizar agenda')),
+      if(!agenda.failed)TextButton(onPressed:agenda.busy?null:()=>agenda.load(month,force:true),child:const Text('Atualizar agenda')),
       TextButton(onPressed:agenda.busy?null:agenda.disconnect,child:const Text('Desconectar')),
     ]),
   ]));
@@ -1948,7 +1964,7 @@ class _CoupleShellState extends State<CoupleShell> {
       if(sharedEnabled) ...[
         sharedDeliveryStatus(SharedCategory.intimacy),
         peerButton(SharedCategory.intimacy,label:'Todos os dias compartilhados pelo meu par'),
-        const SizedBox(height:12),agendaPanel(),
+
         const Section('Eventos do calendário'),
         sharedDeliveryStatus(SharedCategory.calendar),
         FilledButton.tonalIcon(onPressed:localMutationBlocked?null:()=>editCalendarEvent(),
@@ -2783,6 +2799,7 @@ class _CoupleShellState extends State<CoupleShell> {
           ],
         ),
       ),
+      if(sharedEnabled)...[const SizedBox(height:12),agendaPanel()],
       const Section('Seus dados'),
       Panel(
         child: Column(

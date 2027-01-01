@@ -254,7 +254,11 @@ final class DeviceAgenda {
         if(method.equals("select")){
             long id=((Number)args.get("id")).longValue();
             if(calendars().stream().noneMatch(r->r.get("id").equals(id)))throw new IllegalStateException();
-            prefs.edit().clear().putLong("calendar",id).apply();
+            // Re-selecting the same calendar must preserve both grants.
+            if(id!=selected()){
+                prefs.edit().clear().putLong("calendar",id).apply();
+                invalidate();
+            }
             return null;
         }
         long id=selected();
