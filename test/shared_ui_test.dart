@@ -346,6 +346,48 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Memória mostra curtida e comentário do par sem cartões extras',(tester) async {
+    screen(tester,const Size(360,800));
+    final data=CoupleData()..start='2020-01-01';
+    data.entries.add(Entry(data.newId(),ItemKind.memory,'Nosso passeio','',dayKey(date)));
+    final vault=TestVault()..raw=data.encode();
+    var allowed=true;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return status(memoryReceived:allowed?2:0,memoryRevoked:!allowed);
+      if(call.method=='records'){
+        final firstOnly=call.arguments['limit']==1;
+        return {'token':peer,'nextOffset':firstOnly?1:-1,'records':[
+          for(final like in [true,if(!firstOnly)false]) {
+            'id':like?token:epoch,'author':peer,'category':'MEMORY','revision':1,
+            'subject':'entry:${data.entries.single.id}',
+            'payload':{'title':'$memoryReactionTag$token','note':like?'':'Foi um dia lindo!',
+              'day':'','done':like,'listCategory':'general'},
+          },
+        ]};
+      }
+      throw StateError('Leitura não deve gravar dados');
+    });
+    await tester.pumpWidget(MiauCouple(vault:vault,clock:()=>date,lan:TestLan(),shared:link));
+    await tester.pumpAndSettle();
+    await tap(tester,find.bySemanticsLabel('Memórias'));
+    await tester.pump(const Duration(seconds:1));
+    await tester.pumpAndSettle();
+    final card=find.byKey(ValueKey('entry:${data.entries.single.id}'));
+    for(final text in ['Seu par curtiu esta memória','Foi um dia lindo!']){
+      expect(find.descendant(of:card,matching:find.text(text)),findsOneWidget);
+    }
+    expect(find.textContaining(memoryReactionTag),findsNothing);
+    expect(find.text('Do meu par'),findsNothing);
+    allowed=false;
+    await tester.pump(const Duration(seconds:1));
+    await tester.pumpAndSettle();
+    expect(find.text('Foi um dia lindo!'),findsNothing);
+    expect(CoupleData.decode(vault.raw!).entries.length,1);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('confirmed peer memory is inline, read-only, never local history',(tester) async {
     screen(tester,const Size(320,711),textScale:2);
     final data=CoupleData()..start='2020-01-01';

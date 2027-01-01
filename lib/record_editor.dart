@@ -235,7 +235,9 @@ class _RecordEditorState extends State<RecordEditor> {
           ),
           const SizedBox(height: 12),
           if (!s.google) ...[
-          const Text('Avisar antes do evento (até 5)'),
+          const Text('O Duo avisa 1 dia e 3 horas antes. Para eventos de dia inteiro, o início é à meia-noite.'),
+          const SizedBox(height:8),
+          const Text('Avisos extras na Agenda Google (até 5)'),
           Wrap(
             spacing: 6,
             children: [

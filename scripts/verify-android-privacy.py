@@ -87,7 +87,10 @@ def main():
     require(not sync or args.local_pairing, "Missing pairing checks")
     require(len(services) == int(sync), "Unexpected background service profile")
     if sync:
-        required |= {"android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR",
+        alarms = [r for r in app.findall("receiver") if r.get(ns + "name", "").endswith(".EventReminders")]
+        require(len(alarms) == 1 and alarms[0].get(ns + "exported") == "false",
+                "Expected one non-exported calendar reminder receiver")
+        required |= {"android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.POST_NOTIFICATIONS", "android.permission.READ_CALENDAR",
                      "android.permission.WRITE_CALENDAR", "android.permission.REQUEST_INSTALL_PACKAGES"}
         if package == "br.com.miauapps.miau_couple":
             required |= {"android.permission.WAKE_LOCK", "com.google.android.c2dm.permission.RECEIVE"}

@@ -348,7 +348,7 @@ public final class BackgroundService extends JobService {
                 .putExtra("envelope",id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             var tap=PendingIntent.getActivity(context,902,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             nm.notify(902,new Notification.Builder(context,ALERT)
-                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setSmallIcon(R.drawable.ic_duo_heart)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(tap)
                 .setContentTitle(BuildConfig.MIAU_COUPLE_OFFICIAL ? "Miau Duo" : "Miau Couple").setContentText("Seu par compartilhou uma novidade.")
                 .setAutoCancel(true).build());

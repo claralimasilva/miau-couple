@@ -53,6 +53,22 @@ Map<String, Object> connection({bool allowed = true}) => {
 };
 
 void main() {
+  test('Memory likes and comments follow the active grant and can be undone',(){
+    final current=SharedConnection.decode(connection());
+    final before=CoupleData();
+    final after=CoupleData.decode(before.encode());
+    after.reactions['memory:$epoch:1:1:$network']=RecordReaction(liked:true,comments:[
+      const RecordComment('local-2','Que dia bom!',day),
+    ]);
+    after.reactions['memory:$network']=RecordReaction(liked:true);
+    final sent=automaticDiff(before,after,current,DateTime(2027));
+    expect(sent.length,2);
+    expect(sent.every((item)=>item.selection.payload.fields['title']=='$memoryReactionTag$network'),isTrue);
+    expect(sent.last.selection.payload.fields['note'],'Que dia bom!');
+    expect(automaticDiff(after,before,current,DateTime(2027)).every((item)=>item.kind==AutomaticKind.delete),isTrue);
+    expect(automaticDiff(before,after,SharedConnection.decode(connection(allowed:false)),DateTime(2027)),isEmpty);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('Eventos do par acompanham o mês aberto inclusive na virada do ano',(){
     const events=[

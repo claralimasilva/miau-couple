@@ -281,7 +281,15 @@ class SharedDailyPayload extends SharedPayload {
   @override Map<String,Object> get fields => {'day':day,'questionId':questionId,'poolDigest':poolDigest};
 }
 
+const memoryReactionTag = 'Duo/Reaction/1/';
+
 class SharedRecord {
+  bool get isMemoryReaction {
+    final item=payload;
+    return item is SharedEntryPayload && item.category==SharedCategory.memory &&
+        item.title.startsWith(memoryReactionTag);
+  }
+
   SharedRecord._(this.id,this.author,this.revision,this.subject,this.payload);
   final String id,author,subject;
   final int revision;

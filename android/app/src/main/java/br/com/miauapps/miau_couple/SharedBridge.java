@@ -328,7 +328,7 @@ final class SharedBridge {
         for(int i=offset;i<end;i++) {
             var r=records.get(i);
             out.add(Map.of("id",r.id(),"author",r.sender(),"category",r.category().name(),
-                    "revision",r.revision(),"subject",r.subject(),"payload",typedProjection(r)));
+                    "revision",r.revision(),"subject",j.displaySubject(r),"payload",typedProjection(r)));
         }
         return Map.of("token",revision,"nextOffset",end==records.size()?-1:end,"records",out);
     }
