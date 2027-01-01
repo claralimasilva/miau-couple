@@ -1,4 +1,8 @@
-# Miau Duo 0.1.7
+# Miau Duo 0.1.8
+
+Na tela inicial, os cartões de humor do casal agora ficam com a mesma altura quando estão lado a lado, mesmo quando o nome ou a mensagem ocupa mais linhas.
+
+## Miau Duo 0.1.7
 
 A conexão com a Agenda Google é restaurada ao reabrir o Duo. Os ajustes ficam em Nós → Agenda Google. Eventos importados deixam de ser reenviados ao Google pelo celular do par. Ao criar eventos, escolha horários, local, repetição e avisos pela Agenda Google.
 
