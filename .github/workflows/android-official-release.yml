@@ -4,7 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['releases/miau-duo-0.1.0.md']
+    paths:
+      - 'lib/**'
+      - 'android/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'version.json'
+      - 'releases/miau-duo-0.1.0.md'
 
 permissions:
   contents: read
@@ -14,13 +21,75 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Prepare the next Android version on main
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          python3 -I - <<'PY'
+          import json, pathlib, re, subprocess
+
+          pub = pathlib.Path("pubspec.yaml")
+          manifest = pathlib.Path("version.json")
+          if any(p.is_symlink() or not p.is_file() for p in (pub, manifest)):
+              raise SystemExit("Expected regular release files")
+          source = pub.read_text()
+          pattern = r"^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$"
+          (version, code), = re.findall(pattern, source, re.M)
+          code = int(code)
+          # Reuse an unpublished version (manual bump or retry after failed build).
+          tag = "miau-couple-v" + version
+          if subprocess.check_output(["git", "tag", "--list", tag], text=True).strip():
+              previous = subprocess.check_output(["git", "show", tag + ":pubspec.yaml"], text=True)
+              if re.findall(pattern, previous, re.M) != [(version, str(code))]:
+                  raise SystemExit("Published tag and versionCode disagree")
+              major, minor, patch = version.split(".")
+              version = f"{major}.{minor}.{int(patch) + 1}"
+              code += 1
+              pub.write_text(re.sub(pattern, f"version: {version}+{code}", source, flags=re.M))
+
+          data = json.loads(manifest.read_text())
+          if (data.get("version"), data.get("versionCode")) != (version, code):
+              tag = "miau-couple-v" + version
+              apk = f"Miau-Duo-{version}.apk"
+              data.update(version=version, versionCode=code, tag=tag, apkName=apk,
+                          url=f"https://github.com/claralimasilva/miau-couple/releases/download/{tag}/{apk}",
+                          size=0, sha256="", notes=f"Atualização do Miau Duo {version}.")
+              manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+          PY
+          git add -- pubspec.yaml version.json
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Preparar versão Android do Miau Duo"
+            git push origin HEAD:refs/heads/main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
     if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
       contents: read
     env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       MIAU_COUPLE_OFFICIAL: 'false'
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -31,7 +100,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify release version and protected branch
@@ -40,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
           python3 - <<'PY'
           import os
           import pathlib
@@ -83,7 +152,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
           count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
             jq -s --arg tag "$COUPLE_TAG" '[.[][] | select(.tag_name == $tag)] | length')"
           [[ "$count" == 0 ]]
@@ -184,7 +253,7 @@ jobs:
 
   sign:
     if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: miau-couple-release
@@ -194,6 +263,7 @@ jobs:
       signed_sha: ${{ steps.sign.outputs.sha256 }}
       signed_artifact: ${{ steps.signed_artifact.outputs.artifact-id }}
     env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       EXPECTED_CERT_SHA256: 70dc93969b1fd886fabee1dcf65a6a9fa1664e88c19a46873ea8ac132d832cca
       CONFIGURED_CERT_SHA256: ${{ vars.MIAU_COUPLE_CERT_SHA256 }}
       COUPLE_VERSION: ${{ needs.build.outputs.version }}
@@ -209,7 +279,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
           [[ "${CONFIGURED_CERT_SHA256,,}" == "$EXPECTED_CERT_SHA256" ]]
           [[ "$COUPLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$COUPLE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           [[ "$COUPLE_TAG" == "miau-couple-v$COUPLE_VERSION" && "$EXPECTED_UNSIGNED_SHA" =~ ^[0-9a-f]{64}$ ]]
@@ -364,12 +434,13 @@ jobs:
 
   publish:
     if: github.ref == 'refs/heads/main' && github.repository == 'claralimasilva/miau-couple'
-    needs: [build, sign]
+    needs: [prepare, build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       EXPECTED_CERT_SHA256: 70dc93969b1fd886fabee1dcf65a6a9fa1664e88c19a46873ea8ac132d832cca
       COUPLE_VERSION: ${{ needs.build.outputs.version }}
       COUPLE_VERSION_CODE: ${{ needs.build.outputs.code }}
@@ -427,7 +498,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
           # A failed lookup is accepted only for HTTP 404, not for access,
           # transport or rate-limit errors.
           for tag in "$COUPLE_TAG" "v$COUPLE_VERSION"; do
@@ -442,16 +513,16 @@ jobs:
           count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
             jq -s --arg tag "$COUPLE_TAG" '[.[][] | select(.tag_name == $tag)] | length')"
           [[ "$count" == 0 ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
           # Create-only exact commit reference. No force/update/delete fallback.
           gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
-            -f "ref=refs/tags/$COUPLE_TAG" -f "sha=$GITHUB_SHA" > "$RUNNER_TEMP/couple-tag.json"
-          jq -e --arg ref "refs/tags/$COUPLE_TAG" --arg sha "$GITHUB_SHA" \
+            -f "ref=refs/tags/$COUPLE_TAG" -f "sha=$RELEASE_SHA" > "$RUNNER_TEMP/couple-tag.json"
+          jq -e --arg ref "refs/tags/$COUPLE_TAG" --arg sha "$RELEASE_SHA" \
             '.ref == $ref and .object.type == "commit" and .object.sha == $sha' "$RUNNER_TEMP/couple-tag.json" >/dev/null
           verify_main_and_tag() {
-            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$COUPLE_TAG" |
-              jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+              jq -e --arg sha "$RELEASE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
           }
           verify_main_and_tag
           mkdir -p evidence
@@ -461,7 +532,7 @@ jobs:
             'Instalação separada da versão de teste; nenhum dado do cofre é migrado automaticamente.' \
             'Conecte os celulares por QR. O calendário mostra os eventos do par por mês e permite sincronizar com a Agenda Google.' > "$notes"
           gh release create "$COUPLE_TAG" "$apk" official/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Miau Duo $COUPLE_VERSION" \
+            --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --title "Miau Duo $COUPLE_VERSION" \
             --notes-file "$notes" --draft --verify-tag
           # Listing releases with the authenticated workflow token also
           # exposes drafts; require exactly one matching tag.
