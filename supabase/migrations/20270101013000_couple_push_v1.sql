@@ -1,16 +1,18 @@
 -- Content-free FCM wake-up registry with:
---   1. Recipient ownership binding (`push_bindings`) established ONLY by the
---      authenticated pairing backend (`couple_push_bind_v1`, service_role only).
---      Shared mailbox capability (`cap`) can NEVER authorize first-time `auth`
---      registration, nor hijack a box after token expiry or app reinstall.
---   2. Legacy pairings without a binding simply get `'unbound'` and continue
---      working via periodic JobScheduler sync with zero local data impact.
+--   1. Cryptographic mailbox-ownership proof:
+--        cap = sha256('miau-box-v1:' || auth_hash || box_nonce)
+--      The partner only receives `cap` during TLS exchange and cannot invert
+--      SHA-256 to recover `auth_hash` or `box_nonce`. Even a valid participant
+--      in `couple_relay.invites` CANNOT bind or hijack the partner's box.
+--   2. Legacy pairings without a derived binding keep their existing `relay`
+--      and local data untouched, continuing via periodic JobScheduler sync.
 --   3. Per-box advisory lock serializing claim + hourly attempt budget (`push_attempts`).
 --      Releasing a failed dedup claim (`push_events`) NEVER refunds `push_attempts`,
 --      guaranteeing <= 20 total attempts/hour even under concurrent calls and FCM 5xx.
---   4. Strict RLS + ACLs: `service_role` has NO `USAGE` on `couple_relay` and NO
---      direct access to `envelopes`, `push_bindings`, `push_tokens`, `push_events`,
---      or `push_attempts`.
+--   4. Explicit global storage bounds on every table (`push_bindings`, `push_pair_slots`,
+--      `push_tokens`, `push_events`, `push_attempts`) with expiry pruning before checks.
+--   5. Strict RLS + ACLs: `service_role` has NO `USAGE` on `couple_relay` and NO
+--      direct access to any relay table.
 
 create table if not exists couple_relay.push_bindings (
   box bytea primary key,
@@ -64,13 +66,14 @@ create index if not exists couple_push_attempts_box_time on couple_relay.push_at
 create index if not exists couple_push_attempts_expiry on couple_relay.push_attempts(expires);
 
 -- Recipient-only registration / revocation. Never creates a binding on first use;
--- requires an existing `push_bindings` row created during authenticated pairing.
+-- requires an existing `push_bindings` row created with cryptographic ownership proof.
 create or replace function couple_relay.push_op(op text, cap text, auth text, token text)
 returns text language plpgsql security definer set search_path='' as $$
 declare
   addr bytea;
   secret_hash bytea;
   binding couple_relay.push_bindings%rowtype;
+  has_token boolean;
 begin
   if op is null or cap is null or auth is null
     or octet_length(cap)<>64 or cap !~ '^[a-f0-9]{64}$'
@@ -81,7 +84,6 @@ begin
   addr:=sha256(decode(cap,'hex'));
   secret_hash:=sha256(decode(auth,'hex'));
 
-  -- Serialize per box so expiry cleanup, binding checks and updates are atomic.
   perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
 
   delete from couple_relay.push_tokens where box=addr and expires<=now();
@@ -105,6 +107,15 @@ begin
     return 'invalid';
   end if;
 
+  select exists(select 1 from couple_relay.push_tokens where box=addr) into has_token;
+  if not has_token then
+    perform pg_advisory_xact_lock(4628231081909);
+    delete from couple_relay.push_tokens where expires<=now();
+    if (select count(*) from couple_relay.push_tokens)>=4096 then
+      return 'full';
+    end if;
+  end if;
+
   insert into couple_relay.push_tokens(box, token, updated, expires)
     values(addr, token, now(), now() + interval '30 days')
     on conflict(box) do update
@@ -112,9 +123,10 @@ begin
   return 'ok';
 end $$;
 
--- Drop obsolete 3-arg draft overload if present.
+-- Drop obsolete overloads from prior drafts if present.
 drop function if exists public.couple_push_v1(text, text, text);
 drop function if exists couple_relay.push_op(text, text, text);
+drop function if exists public.couple_push_bind_verified_v1(text, text, text, text);
 
 create or replace function public.couple_push_v1(op text, cap text, auth text, token text)
 returns text language sql security invoker set search_path='' as $$
@@ -126,19 +138,25 @@ grant execute on function couple_relay.push_op(text, text, text, text) to anon;
 revoke all on function public.couple_push_v1(text, text, text, text) from public, authenticated, service_role;
 grant execute on function public.couple_push_v1(text, text, text, text) to anon;
 
--- Backend-only binding RPC (called ONLY after authenticated pairing verification).
--- `auth_hash_hex` is the recipient's pre-hashed 256-bit secret; the plaintext
--- `auth` never crosses the pairing peer channel or backend binding call.
-create or replace function public.couple_push_bind_v1(cap text, auth_hash_hex text)
+-- Backend-only binding RPC (service_role only).
+-- Requires `auth_hash_hex` and `box_nonce_hex` proving ownership of `cap`:
+--   sha256('miau-box-v1:' || auth_hash || box_nonce) = cap
+create or replace function public.couple_push_bind_v1(
+  cap text,
+  auth_hash_hex text,
+  box_nonce_hex text
+)
 returns text language plpgsql security definer set search_path='' as $$
 declare
   addr bytea;
   secret_hash bytea;
+  derived_cap bytea;
   existing couple_relay.push_bindings%rowtype;
 begin
-  if cap is null or auth_hash_hex is null
+  if cap is null or auth_hash_hex is null or box_nonce_hex is null
     or octet_length(cap)<>64 or cap !~ '^[a-f0-9]{64}$'
-    or octet_length(auth_hash_hex)<>64 or auth_hash_hex !~ '^[a-f0-9]{64}$' then
+    or octet_length(auth_hash_hex)<>64 or auth_hash_hex !~ '^[a-f0-9]{64}$'
+    or octet_length(box_nonce_hex)<>64 or box_nonce_hex !~ '^[a-f0-9]{64}$' then
     return 'invalid';
   end if;
   addr:=sha256(decode(cap,'hex'));
@@ -147,38 +165,61 @@ begin
     return 'invalid';
   end if;
 
+  derived_cap:=sha256(
+    convert_to('miau-box-v1:', 'UTF8')
+    || secret_hash
+    || decode(box_nonce_hex, 'hex')
+  );
+  if encode(derived_cap, 'hex') <> cap then
+    return 'proof_mismatch';
+  end if;
+
   perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
   select * into existing from couple_relay.push_bindings where box=addr;
   if found then
     return case when existing.auth_hash = secret_hash then 'ok' else 'conflict' end;
   end if;
+
+  perform pg_advisory_xact_lock(4628231081910);
+  if (select count(*) from couple_relay.push_bindings)>=4096 then
+    return 'full';
+  end if;
+
   insert into couple_relay.push_bindings(box, auth_hash, bound_at)
     values(addr, secret_hash, now());
   return 'ok';
 end $$;
 
--- Backend-only verified binding tied to a live authenticated pairing room.
--- Each participant (host / guest) gets at most one bind slot per invite room.
+-- Drop obsolete 2-arg bind overload if present.
+drop function if exists public.couple_push_bind_v1(text, text);
+
+-- Backend-only verified binding tied to a live authenticated pairing room AND
+-- cryptographic proof that the caller owns `cap` (not merely the partner's box).
 create or replace function public.couple_push_bind_verified_v1(
   pair_cap text,
   pair_actor text,
   cap text,
-  auth_hash_hex text
+  auth_hash_hex text,
+  box_nonce_hex text
 )
 returns text language plpgsql security definer set search_path='' as $$
 declare
   inv_addr bytea;
   actor_hash bytea;
   addr bytea;
+  secret_hash bytea;
+  derived_cap bytea;
   room couple_relay.invites%rowtype;
   host boolean;
   slot couple_relay.push_pair_slots%rowtype;
 begin
-  if pair_cap is null or pair_actor is null or cap is null or auth_hash_hex is null
+  if pair_cap is null or pair_actor is null or cap is null
+    or auth_hash_hex is null or box_nonce_hex is null
     or octet_length(pair_cap)<>64 or pair_cap !~ '^[a-f0-9]{64}$'
     or octet_length(pair_actor)<>64 or pair_actor !~ '^[a-f0-9]{64}$'
     or octet_length(cap)<>64 or cap !~ '^[a-f0-9]{64}$'
     or octet_length(auth_hash_hex)<>64 or auth_hash_hex !~ '^[a-f0-9]{64}$'
+    or octet_length(box_nonce_hex)<>64 or box_nonce_hex !~ '^[a-f0-9]{64}$'
     or pair_cap = pair_actor then
     return 'invalid';
   end if;
@@ -186,6 +227,7 @@ begin
   inv_addr:=sha256(decode(pair_cap,'hex'));
   actor_hash:=sha256(decode(pair_actor,'hex'));
   addr:=sha256(decode(cap,'hex'));
+  secret_hash:=decode(auth_hash_hex,'hex');
 
   select * into room from couple_relay.invites where box=inv_addr for update;
   if not found or room.expires<=now() or room.closed then
@@ -199,6 +241,16 @@ begin
     return 'denied';
   end if;
 
+  -- Verify cryptographic ownership of `cap` BEFORE consuming the participant slot.
+  derived_cap:=sha256(
+    convert_to('miau-box-v1:', 'UTF8')
+    || secret_hash
+    || decode(box_nonce_hex, 'hex')
+  );
+  if encode(derived_cap, 'hex') <> cap then
+    return 'proof_mismatch';
+  end if;
+
   perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
 
   select * into slot from couple_relay.push_pair_slots
@@ -208,14 +260,23 @@ begin
       return 'slot_used';
     end if;
   else
+    perform pg_advisory_xact_lock(4628231081911);
+    delete from couple_relay.push_pair_slots
+      where invite_box in (
+        select box from couple_relay.invites where expires<=now() or closed
+      );
+    if (select count(*) from couple_relay.push_pair_slots)>=512 then
+      return 'full';
+    end if;
     insert into couple_relay.push_pair_slots(invite_box, is_host, box, bound_at)
       values(inv_addr, host, addr, now());
   end if;
 
-  return public.couple_push_bind_v1(cap, auth_hash_hex);
+  return public.couple_push_bind_v1(cap, auth_hash_hex, box_nonce_hex);
 end $$;
 
--- Backend-only atomic claim + hourly attempt budget (max 20 attempts/hour per box).
+-- Backend-only atomic claim + hourly attempt budget (max 20 attempts/hour per box)
+-- + explicit global storage bounds.
 create or replace function public.couple_push_claim_v1(cap text, mid text)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare
@@ -232,7 +293,6 @@ begin
   addr:=sha256(decode(cap,'hex'));
   item:=mid::uuid;
 
-  -- Serialize ALL concurrent claims and budget checks for this box atomically.
   perform pg_advisory_xact_lock(hashtextextended('couple-push:' || cap, 0));
 
   delete from couple_relay.push_tokens where box=addr and expires<=now();
@@ -257,6 +317,13 @@ begin
   if (select count(*) from couple_relay.push_attempts
       where box=addr and attempted_at > now() - interval '1 hour') >= 20 then
     return jsonb_build_object('status', 'rate_limited');
+  end if;
+
+  -- Check global storage bounds before inserting event/attempt rows.
+  perform pg_advisory_xact_lock(4628231081912);
+  if (select count(*) from couple_relay.push_events) >= 16384
+     or (select count(*) from couple_relay.push_attempts) >= 32768 then
+    return jsonb_build_object('status', 'full');
   end if;
 
   insert into couple_relay.push_events(box, id, pushed_at, expires)
@@ -307,11 +374,11 @@ begin
   return 'ok';
 end $$;
 
-revoke all on function public.couple_push_bind_v1(text, text) from public, anon, authenticated;
-grant execute on function public.couple_push_bind_v1(text, text) to service_role;
+revoke all on function public.couple_push_bind_v1(text, text, text) from public, anon, authenticated;
+grant execute on function public.couple_push_bind_v1(text, text, text) to service_role;
 
-revoke all on function public.couple_push_bind_verified_v1(text, text, text, text) from public, anon, authenticated;
-grant execute on function public.couple_push_bind_verified_v1(text, text, text, text) to service_role;
+revoke all on function public.couple_push_bind_verified_v1(text, text, text, text, text) from public, anon, authenticated;
+grant execute on function public.couple_push_bind_verified_v1(text, text, text, text, text) to service_role;
 
 revoke all on function public.couple_push_claim_v1(text, text) from public, anon, authenticated;
 grant execute on function public.couple_push_claim_v1(text, text) to service_role;
@@ -329,6 +396,8 @@ select cron.schedule(
   'couple-push-expiry-v1',
   '*/15 * * * *',
   $$
+    delete from couple_relay.push_pair_slots
+      where invite_box in (select box from couple_relay.invites where expires<=now() or closed);
     delete from couple_relay.push_tokens where expires<=now();
     delete from couple_relay.push_events where expires<=now();
     delete from couple_relay.push_attempts where expires<=now();

@@ -5,7 +5,9 @@ set -euo pipefail
 # couple_push_v1 using an ephemeral Docker container.
 
 CONTAINER="miau-push-pg-test-$$"
+TMPDIR=""
 cleanup() {
+  if [ -n "$TMPDIR" ]; then rm -rf "$TMPDIR"; fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -48,7 +50,7 @@ run_sql < supabase/migrations/20261230212500_couple_pair_v1.sql >/dev/null
 run_sql < supabase/migrations/20261231120000_couple_mail_v1_cleanup.sql >/dev/null
 run_sql < supabase/migrations/20270101013000_couple_push_v1.sql >/dev/null
 
-echo "Verifying ACLs, two-client pairing->bind->register->claim, revocation, expiry, and legacy flow..."
+echo "Verifying ACLs, cryptographic box ownership, partner hijack defense, revocation, expiry, and legacy flow..."
 run_sql <<'SQL'
 do $$
 declare
@@ -57,18 +59,22 @@ declare
   guest_actor text := repeat('3', 64);
   attacker_actor text := repeat('4', 64);
 
-  host_in_cap text := repeat('a', 64);
-  guest_in_cap text := repeat('b', 64);
-  other_cap text := repeat('c', 64);
-  legacy_cap text := repeat('d', 64);
-
   host_auth text := repeat('5', 64);
   guest_auth text := repeat('6', 64);
   attacker_auth text := repeat('7', 64);
 
+  host_nonce text := repeat('8', 64);
+  guest_nonce text := repeat('9', 64);
+  other_nonce text := repeat('e', 64);
+
   host_auth_hash text := encode(sha256(decode(host_auth, 'hex')), 'hex');
   guest_auth_hash text := encode(sha256(decode(guest_auth, 'hex')), 'hex');
   attacker_auth_hash text := encode(sha256(decode(attacker_auth, 'hex')), 'hex');
+
+  host_in_cap text := encode(sha256(convert_to('miau-box-v1:', 'UTF8') || decode(host_auth_hash, 'hex') || decode(host_nonce, 'hex')), 'hex');
+  guest_in_cap text := encode(sha256(convert_to('miau-box-v1:', 'UTF8') || decode(guest_auth_hash, 'hex') || decode(guest_nonce, 'hex')), 'hex');
+  other_cap text := encode(sha256(convert_to('miau-box-v1:', 'UTF8') || decode(host_auth_hash, 'hex') || decode(other_nonce, 'hex')), 'hex');
+  legacy_cap text := repeat('d', 64);
 
   host_tok text := 'host_fcm_token_0123456789abcdef_XYZ';
   guest_tok text := 'guest_fcm_token_0123456789abcdef_XY';
@@ -83,10 +89,10 @@ begin
   if has_schema_privilege('service_role', 'couple_relay', 'USAGE') then
     raise exception 'service_role must NOT have USAGE on couple_relay';
   end if;
-  if has_function_privilege('anon', 'public.couple_push_bind_v1(text,text)', 'EXECUTE') then
+  if has_function_privilege('anon', 'public.couple_push_bind_v1(text,text,text)', 'EXECUTE') then
     raise exception 'anon must NOT execute couple_push_bind_v1';
   end if;
-  if has_function_privilege('anon', 'public.couple_push_bind_verified_v1(text,text,text,text)', 'EXECUTE') then
+  if has_function_privilege('anon', 'public.couple_push_bind_verified_v1(text,text,text,text,text)', 'EXECUTE') then
     raise exception 'anon must NOT execute couple_push_bind_verified_v1';
   end if;
   if has_function_privilege('anon', 'public.couple_push_claim_v1(text,text)', 'EXECUTE') then
@@ -107,26 +113,36 @@ begin
     raise exception 'expected unbound before bind, got %', res;
   end if;
 
-  -- 4. Attacker actor cannot bind; host and guest each bind their own incoming box.
-  if public.couple_push_bind_verified_v1(pair_cap, attacker_actor, host_in_cap, attacker_auth_hash) <> 'denied' then
-    raise exception 'attacker bind should be denied';
+  -- 4. Partner hijacking attempts MUST fail with proof_mismatch even though both
+  --    participants are valid members of the live invite room!
+  if public.couple_push_bind_verified_v1(pair_cap, attacker_actor, host_in_cap, attacker_auth_hash, host_nonce) <> 'denied' then
+    raise exception 'attacker actor bind should be denied';
   end if;
-  if public.couple_push_bind_verified_v1(pair_cap, host_actor, host_in_cap, host_auth_hash) <> 'ok' then
+  if public.couple_push_bind_verified_v1(pair_cap, host_actor, guest_in_cap, host_auth_hash, host_nonce) <> 'proof_mismatch' then
+    raise exception 'host trying to bind guest box MUST fail with proof_mismatch';
+  end if;
+  if public.couple_push_bind_verified_v1(pair_cap, guest_actor, host_in_cap, guest_auth_hash, guest_nonce) <> 'proof_mismatch' then
+    raise exception 'guest trying to bind host box MUST fail with proof_mismatch';
+  end if;
+
+  -- 5. Legitimate host and guest bind their own derived boxes.
+  if public.couple_push_bind_verified_v1(pair_cap, host_actor, host_in_cap, host_auth_hash, host_nonce) <> 'ok' then
     raise exception 'host bind failed';
   end if;
-  if public.couple_push_bind_verified_v1(pair_cap, guest_actor, guest_in_cap, guest_auth_hash) <> 'ok' then
+  if public.couple_push_bind_verified_v1(pair_cap, guest_actor, guest_in_cap, guest_auth_hash, guest_nonce) <> 'ok' then
     raise exception 'guest bind failed';
   end if;
 
-  -- Slot reuse for another box and conflicting auth_hash are rejected.
-  if public.couple_push_bind_verified_v1(pair_cap, host_actor, other_cap, host_auth_hash) <> 'slot_used' then
+  -- Slot reuse for another valid box owned by host is rejected.
+  if public.couple_push_bind_verified_v1(pair_cap, host_actor, other_cap, host_auth_hash, other_nonce) <> 'slot_used' then
     raise exception 'expected slot_used';
   end if;
-  if public.couple_push_bind_verified_v1(pair_cap, host_actor, host_in_cap, attacker_auth_hash) <> 'conflict' then
-    raise exception 'expected conflict';
+  -- Conflicting proof for already-bound box is rejected.
+  if public.couple_push_bind_verified_v1(pair_cap, host_actor, host_in_cap, attacker_auth_hash, host_nonce) <> 'proof_mismatch' then
+    raise exception 'expected proof_mismatch';
   end if;
 
-  -- 5. Both clients register tokens; attacker with wrong auth gets denied.
+  -- 6. Both clients register tokens; attacker with wrong auth gets denied.
   if public.couple_push_v1('register', host_in_cap, host_auth, host_tok) <> 'ok' then
     raise exception 'host token register failed';
   end if;
@@ -140,7 +156,7 @@ begin
     raise exception 'wrong auth clear should be denied';
   end if;
 
-  -- 6. Real MCB1 envelope queued via couple_mail_v1 -> claim -> duplicate.
+  -- 7. Real MCB1 envelope queued via couple_mail_v1 -> claim -> duplicate.
   pkt := decode('4d434231', 'hex')
          || decode(repeat('00', 164), 'hex')
          || convert_to(mid1, 'UTF8')
@@ -157,7 +173,7 @@ begin
     raise exception 'expected duplicate, got %', claim;
   end if;
 
-  -- 7. Revocation + claim returns no_token.
+  -- 8. Revocation + claim returns no_token.
   if public.couple_push_v1('clear', host_in_cap, host_auth, '') <> 'ok' then
     raise exception 'host revoke failed';
   end if;
@@ -171,7 +187,7 @@ begin
     raise exception 'expected no_token after revoke, got %', claim;
   end if;
 
-  -- 8. Expiry preserves binding: attacker still denied, legitimate host re-registers.
+  -- 9. Expiry preserves binding: attacker still denied, legitimate host re-registers.
   perform public.couple_push_v1('register', host_in_cap, host_auth, host_tok);
   update couple_relay.push_tokens set expires = now() - interval '1 minute'
     where box = sha256(decode(host_in_cap, 'hex'));
@@ -182,7 +198,7 @@ begin
     raise exception 'host re-register after token expiry failed';
   end if;
 
-  -- 9. Legacy unbound box: register returns unbound, claim returns no_token, mail still works.
+  -- 10. Legacy unbound box: register returns unbound, claim returns no_token, mail still works.
   pkt := decode('4d434231', 'hex')
          || decode(repeat('00', 164), 'hex')
          || convert_to(mid1, 'UTF8')
@@ -203,10 +219,12 @@ SQL
 
 echo "Queueing 30 envelopes for concurrent real PostgreSQL claim test..."
 run_sql <<'SQL'
--- Reset host attempts/events for clean concurrency measurement on guest_in_cap.
 do $$
 declare
-  cap text := repeat('b', 64);
+  guest_auth text := repeat('6', 64);
+  guest_nonce text := repeat('9', 64);
+  guest_auth_hash text := encode(sha256(decode(guest_auth, 'hex')), 'hex');
+  cap text := encode(sha256(convert_to('miau-box-v1:', 'UTF8') || decode(guest_auth_hash, 'hex') || decode(guest_nonce, 'hex')), 'hex');
   i integer;
   mid text;
   pkt bytea;
@@ -224,14 +242,15 @@ begin
 end $$;
 SQL
 
+GUEST_IN_CAP=$(run_sql -tAc "select encode(sha256(convert_to('miau-box-v1:', 'UTF8') || sha256(decode(repeat('6',64),'hex')) || decode(repeat('9',64),'hex')), 'hex');")
+
 echo "Running 30 simultaneous psql claims against couple_push_claim_v1..."
 TMPDIR=$(mktemp -d)
-trap 'rm -rf "$TMPDIR"; cleanup' EXIT
 for i in $(seq 1 30); do
   MID=$(printf "%08x-1111-4111-8111-111111111111" "$i")
   (
     docker exec "$CONTAINER" psql -tAc \
-      "select public.couple_push_claim_v1(repeat('b',64), '$MID')->>'status';" \
+      "select public.couple_push_claim_v1('$GUEST_IN_CAP', '$MID')->>'status';" \
       -U postgres -d postgres > "$TMPDIR/$i.out"
   ) &
 done
@@ -244,10 +263,10 @@ test "$SEND_COUNT" -eq 20
 test "$RATE_COUNT" -eq 10
 
 echo "Verifying release_push_claim does NOT refund hourly attempt budget..."
-run_sql <<'SQL'
-do $$
+run_sql <<SQL
+do \$\$
 declare
-  cap text := repeat('b', 64);
+  cap text := '$GUEST_IN_CAP';
   mid text := '00000001-1111-4111-8111-111111111111';
   claim jsonb;
 begin
@@ -257,6 +276,86 @@ begin
   claim := public.couple_push_claim_v1(cap, mid);
   if claim->>'status' <> 'rate_limited' then
     raise exception 'expected rate_limited after release (no budget refund), got %', claim;
+  end if;
+end \$\$;
+SQL
+
+echo "Verifying global storage bounds (push_bindings=4096, push_pair_slots=512, push_tokens=4096, push_events=16384, push_attempts=32768)..."
+run_sql <<'SQL'
+do $$
+declare
+  extra_auth text := repeat('f', 64);
+  extra_nonce text := repeat('a', 64);
+  extra_auth_hash text := encode(sha256(decode(extra_auth, 'hex')), 'hex');
+  extra_cap text := encode(sha256(convert_to('miau-box-v1:', 'UTF8') || decode(extra_auth_hash, 'hex') || decode(extra_nonce, 'hex')), 'hex');
+  host_auth text := repeat('5', 64);
+  host_nonce text := repeat('8', 64);
+  host_auth_hash text := encode(sha256(decode(host_auth, 'hex')), 'hex');
+  host_in_cap text := encode(sha256(convert_to('miau-box-v1:', 'UTF8') || decode(host_auth_hash, 'hex') || decode(host_nonce, 'hex')), 'hex');
+  mid_extra text := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  pair2_cap text := repeat('0', 64);
+  pair2_host text := repeat('f', 64);
+  pair2_guest text := repeat('e', 64);
+  pkt bytea;
+begin
+  -- 1. push_bindings & push_tokens global limit (4096).
+  insert into couple_relay.push_bindings(box, auth_hash)
+    select sha256(int4send(g)), sha256(int4send(g + 100000))
+    from generate_series(1, 4096) g
+    on conflict do nothing;
+  if public.couple_push_bind_v1(extra_cap, extra_auth_hash, extra_nonce) <> 'full' then
+    raise exception 'push_bindings global limit did not return full';
+  end if;
+
+  insert into couple_relay.push_tokens(box, token, expires)
+    select sha256(int4send(g)), 'synthetic_tok_' || lpad(g::text, 24, '0'), now() + interval '1 day'
+    from generate_series(1, 4096) g
+    on conflict do nothing;
+  delete from couple_relay.push_tokens where box = sha256(decode(host_in_cap, 'hex'));
+  if public.couple_push_v1('register', host_in_cap, host_auth, 'host_new_token_0123456789abcdef_XYZ') <> 'full' then
+    raise exception 'push_tokens global limit did not return full';
+  end if;
+
+  -- 2. push_pair_slots global limit (512).
+  insert into couple_relay.invites(box, owner_key, guest_key)
+    select sha256(int4send(g + 500000)), sha256(int4send(g)), sha256(int4send(g + 1))
+    from generate_series(1, 512) g
+    on conflict do nothing;
+  insert into couple_relay.push_pair_slots(invite_box, is_host, box)
+    select sha256(int4send(g + 500000)), true, sha256(int4send(g))
+    from generate_series(1, 512) g
+    on conflict do nothing;
+  insert into couple_relay.invites(box, owner_key, guest_key)
+    values (sha256(decode(pair2_cap, 'hex')), sha256(decode(pair2_host, 'hex')), sha256(decode(pair2_guest, 'hex')))
+    on conflict do nothing;
+  if public.couple_push_bind_verified_v1(pair2_cap, pair2_host, extra_cap, extra_auth_hash, extra_nonce) <> 'full' then
+    raise exception 'push_pair_slots global limit did not return full';
+  end if;
+
+  -- 3. push_events global limit (16384).
+  insert into couple_relay.push_tokens(box, token, expires)
+    values (sha256(decode(host_in_cap, 'hex')), 'host_tok_limit_0123456789abcdef_XYZ', now() + interval '1 day')
+    on conflict(box) do update set token=excluded.token, expires=excluded.expires;
+  pkt := decode('4d434231', 'hex')
+         || decode(repeat('00', 164), 'hex')
+         || convert_to(mid_extra, 'UTF8')
+         || decode(repeat('04', 433), 'hex');
+  perform public.couple_mail_v1('put', host_in_cap, mid_extra, replace(encode(pkt, 'base64'), chr(10), ''));
+  insert into couple_relay.push_events(box, id, expires)
+    select sha256(int4send(1)), (lpad(to_hex(g), 8, '0') || '-1111-4111-8111-111111111111')::uuid, now() + interval '1 day'
+    from generate_series(1, 16384) g
+    on conflict do nothing;
+  if (public.couple_push_claim_v1(host_in_cap, mid_extra)->>'status') <> 'full' then
+    raise exception 'push_events global limit did not return full';
+  end if;
+
+  -- 4. push_attempts global limit (32768).
+  delete from couple_relay.push_events;
+  insert into couple_relay.push_attempts(box, attempted_at, expires)
+    select sha256(int4send(1)), now(), now() + interval '1 hour'
+    from generate_series(1, 32768) g;
+  if (public.couple_push_claim_v1(host_in_cap, mid_extra)->>'status') <> 'full' then
+    raise exception 'push_attempts global limit did not return full';
   end if;
 end $$;
 SQL

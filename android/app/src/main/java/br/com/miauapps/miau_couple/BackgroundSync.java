@@ -77,7 +77,11 @@ final class BackgroundSync {
         }else if(!Arrays.equals(binding,old))throw new IOException("Enrollment changed");
         byte[] previous=read("relay");
         byte[] local=previous==null?new byte[32]:Arrays.copyOf(previous,32);
-        if(previous==null)new SecureRandom().nextBytes(local);
+        if(previous==null){
+            byte[] derived=BuildConfig.MIAU_COUPLE_OFFICIAL?BackgroundService.deriveIncomingCap(context):null;
+            if(derived!=null&&derived.length==32)local=derived;
+            else new SecureRandom().nextBytes(local);
+        }
         byte[] tokens=InternetRelay.exchange(in,out,local);
         gate.check();
         // A peer may have lost the final write. Only the confirmed TLS

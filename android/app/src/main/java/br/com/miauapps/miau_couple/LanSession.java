@@ -453,12 +453,14 @@ final class LanSession implements SharedBridge.Session {
             });
             if(BuildConfig.MIAU_COUPLE_OFFICIAL){
                 String incomingCap=sync.incomingCapOrNull();
-                if(incomingCap!=null){
+                byte[] derived=BackgroundService.deriveIncomingCap(context);
+                if(incomingCap!=null&&derived!=null&&incomingCap.equals(LanState.hex(derived,32))){
                     InternetRelay.bindPush(
                         tunnel.room(),
                         tunnel.actor(),
                         incomingCap,
-                        BackgroundService.pushAuthHash(context)
+                        BackgroundService.pushAuthHash(context),
+                        BackgroundService.boxNonce(context)
                     );
                 }
             }

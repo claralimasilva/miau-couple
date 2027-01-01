@@ -48,13 +48,38 @@ public final class BackgroundService extends JobService {
         prefs.edit().putString("push_auth",generated).apply();
         return generated;
     }
+    private static byte[] hexToBytes(String hex){
+        byte[] raw=new byte[hex.length()/2];
+        for(int i=0;i<raw.length;i++)raw[i]=(byte)Integer.parseInt(hex.substring(i*2,i*2+2),16);
+        return raw;
+    }
     static String pushAuthHash(Context context){
         try{
-            String auth=pushAuth(context);
-            byte[] raw=new byte[32];
-            for(int i=0;i<32;i++)raw[i]=(byte)Integer.parseInt(auth.substring(i*2,i*2+2),16);
-            return LanState.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw),32);
+            return LanState.hex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(hexToBytes(pushAuth(context))),32);
         }catch(Exception ignored){return "";}
+    }
+    static String boxNonce(Context context){
+        var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
+        String existing=prefs.getString("box_nonce","");
+        if(existing.matches("[a-f0-9]{64}"))return existing;
+        byte[] bytes=new byte[32];
+        new java.security.SecureRandom().nextBytes(bytes);
+        String generated=LanState.hex(bytes,32);
+        prefs.edit().putString("box_nonce",generated).apply();
+        return generated;
+    }
+    static byte[] deriveIncomingCap(Context context){
+        try{
+            String authHash=pushAuthHash(context);
+            String nonce=boxNonce(context);
+            if(authHash.length()!=64||nonce.length()!=64)return null;
+            var md=java.security.MessageDigest.getInstance("SHA-256");
+            md.update("miau-box-v1:".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            md.update(hexToBytes(authHash));
+            md.update(hexToBytes(nonce));
+            return md.digest();
+        }catch(Exception ignored){return null;}
     }
     static void syncPushToken(Context context,String token){
         if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;
@@ -179,7 +204,7 @@ public final class BackgroundService extends JobService {
         scheduler.cancel(JOB_NOW);
         var deliveryPrefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
         String savedAuth=deliveryPrefs.getString("push_auth","");
-        deliveryPrefs.edit().remove("latest").remove("push_auth").apply();
+        deliveryPrefs.edit().remove("latest").remove("push_auth").remove("box_nonce").apply();
         Session old=active;
         active=null;
         wake();

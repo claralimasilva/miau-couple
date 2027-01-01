@@ -8,7 +8,7 @@ export interface PushRpcClient {
 }
 
 export interface ClaimResult {
-  status: "send" | "no_envelope" | "no_token" | "duplicate" | "rate_limited" | "invalid";
+  status: "send" | "no_envelope" | "no_token" | "duplicate" | "rate_limited" | "full" | "invalid";
   token?: string;
 }
 
@@ -188,6 +188,8 @@ export async function handlePushNotify(
       return Response.json({ ok: true, skipped: true, reason: claim.status });
     case "rate_limited":
       return Response.json({ ok: false, error: "rate_limited" }, { status: 429 });
+    case "full":
+      return Response.json({ ok: false, error: "full" }, { status: 507 });
     case "send":
       break;
     default:

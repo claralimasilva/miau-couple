@@ -18,7 +18,7 @@ Deno.serve((req) => {
 
   const supabase = createClient(supabaseUrl, serviceRoleKey);
   return handlePushBind(req, {
-    async bindVerified(pairCap, pairActor, cap, authHashHex) {
+    async bindVerified(pairCap, pairActor, cap, authHashHex, boxNonceHex) {
       const { data, error } = await supabase.rpc(
         "couple_push_bind_verified_v1",
         {
@@ -26,6 +26,7 @@ Deno.serve((req) => {
           pair_actor: pairActor,
           cap,
           auth_hash_hex: authHashHex,
+          box_nonce_hex: boxNonceHex,
         },
       );
       return { data: typeof data === "string" ? data : null, error };
