@@ -1,4 +1,10 @@
-# Miau Duo 0.1.0
+# Miau Duo 0.1.7
+
+A conexão com a Agenda Google é restaurada ao reabrir o Duo. Os ajustes ficam em Nós → Agenda Google. Eventos importados deixam de ser reenviados ao Google pelo celular do par. Ao criar eventos, escolha horários, local, repetição e avisos pela Agenda Google.
+
+Atualizem os dois celulares para que ambos reconheçam a origem dos eventos. As duplicatas antigas não são removidas automaticamente.
+
+## Miau Duo 0.1.0
 
 Primeira versão para Android 11 ou posterior. Conecte dois celulares por QR, mesmo em redes diferentes.
 

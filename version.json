@@ -1,10 +1,10 @@
 {
-  "version": "0.1.6",
-  "versionCode": 7,
-  "tag": "miau-couple-v0.1.6",
-  "apkName": "Miau-Duo-0.1.6.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.6/Miau-Duo-0.1.6.apk",
+  "version": "0.1.7",
+  "versionCode": 8,
+  "tag": "miau-couple-v0.1.7",
+  "apkName": "Miau-Duo-0.1.7.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.7/Miau-Duo-0.1.7.apk",
   "size": 0,
   "sha256": "",
-  "notes": "Corrige notificações em segundo plano: recebe novidades mesmo se o envio de pacotes pendentes falhar, exibe o aviso genérico na tela de bloqueio (VISIBILITY_PRIVATE) e cria o canal Novidades antecipadamente nos ajustes do Android."
+  "notes": "A conexão com a Agenda Google é restaurada ao reabrir o Duo. Os ajustes ficam em Nós → Agenda Google. Eventos importados deixam de ser reenviados ao Google pelo celular do par. Ao criar eventos, escolha horários, local, repetição e avisos pela Agenda Google."
 }
