@@ -45,6 +45,76 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final dark in [false, true]) {
+    testWidgets(
+      'Novo humor começa vazio e cancelar preserva tudo: dark=$dark',
+      (tester) async {
+        screen(tester, const Size(320, 711), textScale: 2);
+        final day = dayKey(date);
+        final original = CoupleData()
+          ..dark = dark
+          ..setMoodEntry(
+            day,
+            [Mood.sad, Mood.tired],
+            note: 'Motivo anterior',
+            needs: [MoodNeed.hug, MoodNeed.talk],
+          )
+          ..moods['2026-12-28'] = Mood.happy;
+        final vault = TestVault()..raw = original.encode();
+        await tester.pumpWidget(
+          MiauCouple(vault: vault, clock: () => date, lan: TestLan()),
+        );
+        await tester.pumpAndSettle();
+        final before = vault.raw;
+        final writesBefore = vault.saveAttempts;
+        final sheet = find.byType(MoodPickerSheet);
+        final save = find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(FilledButton, 'Salvar humor'),
+        );
+
+        Future<void> openFresh() async {
+          await revealOnPage(tester, find.text('Meu humor'), delta: 130);
+          await tap(tester, find.text('Meu humor'));
+          expect(sheet, findsOneWidget);
+          expect(find.text('0/3'), findsOneWidget);
+          expect(tester.widget<FilledButton>(save).onPressed, isNull);
+          expect(
+            find.descendant(of: sheet, matching: find.byType(InputChip)),
+            findsNothing,
+          );
+          final note = find.descendant(
+            of: sheet,
+            matching: find.byType(TextField),
+          );
+          expect(tester.widget<TextField>(note).controller!.text, isEmpty);
+          final needs = tester.widgetList<FilterChip>(
+            find.descendant(of: sheet, matching: find.byType(FilterChip)),
+          );
+          expect(needs.length, MoodNeed.values.length);
+          expect(needs.every((chip) => !chip.selected), isTrue);
+        }
+
+        await openFresh();
+        await tap(tester, find.text('Feliz'));
+        await tap(tester, find.text('Cancelar'));
+        expect(vault.raw, before);
+        expect(vault.saveAttempts, writesBefore);
+
+        await openFresh();
+        await tap(tester, find.text('Feliz'));
+        expect(vault.raw, before);
+        await tap(tester, save);
+        final saved = CoupleData.decode(vault.raw!);
+        expect(saved.moodsFor(day), [Mood.happy]);
+        expect(saved.moodDetails[day], isNull);
+        expect(saved.moods['2026-12-28'], Mood.happy);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets(
     'Salvar humor explicitamente readota o dia privado na fila Android, sem histórico',
     (tester) async {
@@ -139,6 +209,14 @@ void main() {
       await tap(tester, find.text('Meu humor'));
       expect(find.byType(MoodPickerSheet), findsOneWidget);
       final writesBeforeSave = localWrites;
+      expect(find.text('0/3'), findsOneWidget);
+      await tap(
+        tester,
+        find.descendant(
+          of: find.byType(MoodPickerSheet),
+          matching: find.text('Feliz'),
+        ),
+      );
       await tap(
         tester,
         find.text('Salvar humor'),
@@ -260,8 +338,9 @@ void main() {
       await revealOnPage(tester, privacy, delta: 130);
       final name = find.text('Nome comprido do par');
       expect(name, findsOneWidget);
-      final formatted = MaterialLocalizations.of(tester.element(name))
-          .formatCompactDate(DateTime(2026, 12, 29));
+      final formatted = MaterialLocalizations.of(
+        tester.element(name),
+      ).formatCompactDate(DateTime(2026, 12, 29));
       expect(find.text('Meu par • $formatted'), findsOneWidget);
       Rect panel(Finder label) => tester.getRect(
         find.ancestor(of: label, matching: find.byType(Panel)).first,

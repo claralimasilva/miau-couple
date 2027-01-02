@@ -17,32 +17,19 @@ class MoodSelectionResult {
 }
 
 class MoodPickerSheet extends StatefulWidget {
-  const MoodPickerSheet({
-    super.key,
-    required this.initialMoods,
-    required this.initialNote,
-    required this.initialNeeds,
-  });
-
-  final List<Mood> initialMoods;
-  final String initialNote;
-  final List<MoodNeed> initialNeeds;
+  const MoodPickerSheet({super.key});
 
   @override
   State<MoodPickerSheet> createState() => _MoodPickerSheetState();
 }
 
 class _MoodPickerSheetState extends State<MoodPickerSheet> {
-  late final List<Mood> selectedMoods = List<Mood>.from(widget.initialMoods);
-  late final List<MoodNeed> selectedNeeds = List<MoodNeed>.from(
-    widget.initialNeeds,
-  );
-  late final TextEditingController noteController = TextEditingController(
-    text: widget.initialNote,
-  );
-  late MoodCategory activeCategory = widget.initialMoods.isNotEmpty
-      ? widget.initialMoods.first.category
-      : MoodCategory.love;
+  // A mood check-in describes this moment, not the previous check-in.
+  // Keep saved values in the vault until an explicit new selection is saved.
+  final List<Mood> selectedMoods = [];
+  final List<MoodNeed> selectedNeeds = [];
+  final TextEditingController noteController = TextEditingController();
+  MoodCategory activeCategory = MoodCategory.love;
 
   @override
   void dispose() {
@@ -319,7 +306,9 @@ class _MoodTile extends StatelessWidget {
       child: Opacity(
         opacity: disabled ? 0.45 : 1.0,
         child: Material(
-          color: selected ? colors.primaryContainer : colors.surfaceContainerLow,
+          color: selected
+              ? colors.primaryContainer
+              : colors.surfaceContainerLow,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
             side: BorderSide(

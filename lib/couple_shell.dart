@@ -1733,16 +1733,11 @@ class _CoupleShellState extends State<CoupleShell> {
   Future<void> selectMood() async {
     if(localMutationBlocked)return;
     final day = dayKey(now);
-    final currentDetails = data.moodDetails[day];
     final result = await showModalBottomSheet<MoodSelectionResult>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => MoodPickerSheet(
-        initialMoods: data.moodsFor(day),
-        initialNote: currentDetails?.note ?? '',
-        initialNeeds: currentDetails?.needs ?? const [],
-      ),
+      builder: (_) => const MoodPickerSheet(),
     );
     if (result == null || result.moods.isEmpty || !mounted) return;
     if (!await reserveForLocalSave(SharedCategory.mood, 'mood:$day') ||
