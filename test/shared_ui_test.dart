@@ -132,6 +132,31 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('legacy push repair explains QR renewal without removing pair', (tester) async {
+    screen(tester,const Size(320,711),textScale:2);
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      if(call.method=='capabilities')return capability(true);
+      if(call.method=='connection')return status();
+      throw StateError('No automatic shared mutation');
+    });
+    messenger.setMockMethodCallHandler(transport,(call)async{
+      backgroundCalls.add(call);
+      if(call.method=='status')return 'internetPushRepair';
+      throw StateError('No automatic background mutation');
+    });
+    await tester.pumpWidget(MaterialApp(home:SharedPairPanel(
+      link:link,camera:TestLan(),current:()=>true,
+    )));
+    await tester.pumpAndSettle();
+    final message=find.textContaining('este vínculo precisa atualizar');
+    await revealOnPage(tester,message,delta:130);
+    expect(find.textContaining('Não removam o vínculo'),findsOneWidget);
+    expect(find.text('Parar sincronização'),findsOneWidget);
+    expect(backgroundCalls.every((call)=>call.method=='status'),isTrue);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('native OFF keeps the existing ordinary app and never opens v2', (tester) async {
     screen(tester,const Size(320,711),textScale:2);
     final calls=<String>[];

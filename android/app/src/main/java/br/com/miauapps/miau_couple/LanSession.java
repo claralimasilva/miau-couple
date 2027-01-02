@@ -61,9 +61,10 @@ final class LanSession implements SharedBridge.Session {
     private long setupTicket;
     private boolean importPending,queuePending;
 
-    private void endBackground(){
+    private void endBackground(){endBackground(false);}
+    private void endBackground(boolean forgetPush){
         setupTicket++;
-        BackgroundService.end(context);
+        BackgroundService.end(context,forgetPush);
         queuePending=false;
     }
 
@@ -121,7 +122,7 @@ final class LanSession implements SharedBridge.Session {
         if(queuePending)return "pending";
         if(s.listenerUnavailable)return "network";
         if(s.offline)return "offline";
-        return s.relay==null?"on":"internet";
+        return s.relay==null?"on":BackgroundService.pushStatus(context,s);
     }
     synchronized long startSetup(String epoch,String peer)throws Exception{
         if(localShared(epoch,peer).reconnectPaused()||BackgroundService.active!=null)
@@ -358,7 +359,7 @@ final class LanSession implements SharedBridge.Session {
         LanState previous = vault.readLan();
         String own = previous.sharedRequired() || vault.hasSharedArtifact()
                 ? LanTls.fingerprint(identity().certificate()) : "";
-        if(BuildConfig.MIAU_COUPLE_SYNC)endBackground();
+        if(BuildConfig.MIAU_COUPLE_SYNC)endBackground(true);
         vault.forgetPair(own);
         EventReminders.shared(context,null);
         vault.deleteBackground(previous.epoch());
@@ -479,11 +480,13 @@ final class LanSession implements SharedBridge.Session {
                 phase="starting";code="";confirmation=null;
                 message="Confirmações recebidas. Preparando a sincronização…";
                 journal=localShared();
+                setupTicket++;
+                BackgroundService.suspendForRebind(context);
             }
             var sync=new BackgroundSync(context,vault,journal,identity);
             sync.bindInternet(cert,in,out,()->{
                 synchronized(this){checkShared(generation,journal.epoch(),journal.peer());}
-            });
+            },true);
             if(BuildConfig.MIAU_COUPLE_OFFICIAL){
                 String incomingCap=sync.incomingCapOrNull();
                 byte[] derived=BackgroundService.deriveIncomingCap(context);
@@ -528,6 +531,9 @@ final class LanSession implements SharedBridge.Session {
                             "Os vínculos não correspondem. Confira Conexão e privacidade nos dois celulares.";
                         default -> "Não foi possível concluir o vínculo pela internet. Confira a conexão dos dois celulares e gere outro QR.";
                     };
+                    // If rebind failed, retain the consent and durable queue;
+                    // a repeated confirmed QR converges both routing capabilities.
+                    resumeInternet();
                 }
             }
         }finally{

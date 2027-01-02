@@ -56,10 +56,10 @@ final class BackgroundSync {
     // Called only over the mutually confirmed, pinned QR connection.
     void bindInternet(javax.net.ssl.SSLSocket tls,DataInputStream in,DataOutputStream out,
                       SharedReconnect.Current gate)throws Exception{
-        bindInternet((X509Certificate)tls.getSession().getPeerCertificates()[0],in,out,gate);
+        bindInternet((X509Certificate)tls.getSession().getPeerCertificates()[0],in,out,gate,false);
     }
     void bindInternet(X509Certificate certificate,DataInputStream in,DataOutputStream out,
-                      SharedReconnect.Current gate)throws Exception{
+                      SharedReconnect.Current gate,boolean remoteRepair)throws Exception{
         gate.check();
         if(!scope.recipient().equals(LanTls.fingerprint(certificate)))throw new IOException("Unexpected peer");
         var remote=BackgroundOutbox.exchange(in,out,keys(true).getPublic());
@@ -76,12 +76,8 @@ final class BackgroundSync {
             write(PEER,binding);
         }else if(!Arrays.equals(binding,old))throw new IOException("Enrollment changed");
         byte[] previous=read("relay");
-        byte[] local=previous==null?new byte[32]:Arrays.copyOf(previous,32);
-        if(previous==null){
-            byte[] derived=BuildConfig.MIAU_COUPLE_OFFICIAL?BackgroundService.deriveIncomingCap(context):null;
-            if(derived!=null&&derived.length==32)local=derived;
-            else new SecureRandom().nextBytes(local);
-        }
+        byte[] derived=BuildConfig.MIAU_COUPLE_OFFICIAL?BackgroundService.deriveIncomingCap(context):null;
+        byte[] local=InternetRelay.incomingForPair(previous,derived,remoteRepair&&BuildConfig.MIAU_COUPLE_OFFICIAL);
         byte[] tokens=InternetRelay.exchange(in,out,local);
         gate.check();
         // A peer may have lost the final write. Only the confirmed TLS

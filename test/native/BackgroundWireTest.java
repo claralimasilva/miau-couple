@@ -161,8 +161,8 @@ final class BackgroundWireTest {
                 default: throw new AssertionError();
             }
         };
-        var tx=new InternetRelay(tokens,rpc);
-        var rx=new InternetRelay(reversed,rpc);
+        var tx=new InternetRelay(tokens,rpc,(cap,id)->{});
+        var rx=new InternetRelay(reversed,rpc,(cap,id)->{});
         var stored=new HashSet<String>();
         tx.send(first,stored,()->{},0);
         check(stored.isEmpty() && remote.size()==1);
@@ -180,7 +180,41 @@ final class BackgroundWireTest {
         check(arrivals.get()==1 && relayInbox.pending().size()==1);
         rejects(()->tx.send(first,stored,()->{throw new IOException("Stopped");},250000));
         check(remote.isEmpty());
-        rejects(()->new InternetRelay(new byte[64],rpc));
+        rejects(()->new InternetRelay(new byte[64],rpc,(cap,id)->{}));
+        // An existing random receive capability cannot prove push ownership.
+        // A freshly confirmed remote QR swaps route capabilities, preserving
+        // the signed packet ID, ciphertext, inbox replay proof and journal.
+        var derivedA=new byte[32];var derivedB=new byte[32];
+        new SecureRandom().nextBytes(derivedA);new SecureRandom().nextBytes(derivedB);
+        check(Arrays.equals(InternetRelay.incomingForPair(tokens,derivedA,false),
+            Arrays.copyOf(tokens,32)));
+        check(Arrays.equals(InternetRelay.incomingForPair(tokens,derivedA,true),derivedA));
+        check(Arrays.equals(InternetRelay.incomingForPair(reversed,derivedB,true),derivedB));
+        check(Arrays.equals(InternetRelay.incomingForPair(tokens,null,true),Arrays.copyOf(tokens,32)));
+        rejects(()->InternetRelay.incomingForPair(new byte[63],derivedA,true));
+        rejects(()->InternetRelay.incomingForPair(tokens,new byte[31],true));
+        var freshIncoming=new ByteArrayOutputStream();
+        try(var stream=new DataOutputStream(freshIncoming)){stream.writeInt(0x4d435231);stream.write(derivedB);}
+        var newRoute=InternetRelay.exchange(
+            new DataInputStream(new ByteArrayInputStream(freshIncoming.toByteArray())),
+            new DataOutputStream(new ByteArrayOutputStream()),derivedA);
+        var newReverse=new byte[64];
+        System.arraycopy(newRoute,32,newReverse,0,32);System.arraycopy(newRoute,0,newReverse,32,32);
+        check(Arrays.equals(Arrays.copyOf(newRoute,32),derivedA));
+        check(Arrays.equals(Arrays.copyOfRange(newRoute,32,64),derivedB));
+        var newTx=new InternetRelay(newRoute,rpc,(cap,id)->{});
+        var newRx=new InternetRelay(newReverse,rpc,(cap,id)->{});
+        newTx.send(first,new HashSet<>(),()->{},0);
+        check(newRx.receive(scope,a.certificate(),relayInbox::receive,()->{},arrivals::incrementAndGet));
+        check(arrivals.get()==1 && relayInbox.pending().size()==1);
+        check(remote.isEmpty());
+        check(InternetRelay.registration(200,"\"ok\"")==InternetRelay.Registration.READY);
+        check(InternetRelay.registration(200,"\"unbound\"")==InternetRelay.Registration.REPAIR);
+        check(InternetRelay.registration(200,"\"denied\"")==InternetRelay.Registration.REPAIR);
+        check(InternetRelay.registration(200,"\"full\"")==InternetRelay.Registration.PENDING);
+        check(InternetRelay.registration(401,"\"ok\"")==InternetRelay.Registration.PENDING);
+        check(InternetRelay.registration(200,"{}")==InternetRelay.Registration.PENDING);
+
         var controls=new BackgroundOutbox();
         var changes=controls.prepare(revokedState,b,key.getPublic(),Set.of(),null,true);
         check(changes.size()==1);

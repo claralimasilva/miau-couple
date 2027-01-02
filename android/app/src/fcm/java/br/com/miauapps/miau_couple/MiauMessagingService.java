@@ -33,6 +33,8 @@ public final class MiauMessagingService extends FirebaseMessagingService {
 
     @Override
     public void onMessageReceived(RemoteMessage message) {
-        BackgroundService.scheduleNow(getApplicationContext());
+        if(!"1".equals(message.getData().get("wake")))return;
+        BackgroundService.scheduleNow(getApplicationContext(),
+            message.getPriority()==RemoteMessage.PRIORITY_HIGH);
     }
 }

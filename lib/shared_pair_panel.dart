@@ -125,6 +125,11 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         'network'=>'Não foi possível receber agora. O aplicativo tentará novamente.',
         'storage'=>'O armazenamento seguro da sincronização chegou ao limite. Seus registros estão preservados; não apague nem refaça o vínculo.',
         'internet'=>'Internet ativada.',
+        'internetPushReady'=>'Internet ativada. Cadastro de notificações em tempo real confirmado.',
+        'internetPushPending'=>'Internet ativada. O cadastro das notificações em tempo real ainda não foi confirmado; os avisos podem atrasar.',
+        'internetPushRepair'=>'Internet ativada, mas este vínculo precisa atualizar o cadastro de notificações. Usem Mostrar QR ou link e Ler QR do meu par, com a versão atual nos dois aparelhos. Não removam o vínculo; os registros serão preservados.',
+        'internetNotifDenied'=>'Internet ativada, mas as notificações estão desativadas no Android.',
+
         'localOnly'=>'Gere um novo QR para ativar a internet.',
         'offline'=>'Sem conexão. A fila está salva e o envio será tentado novamente.',
         'pending'=>'Fila salva no aparelho. O Duo tentará novamente ao abrir o aplicativo.',
@@ -132,6 +137,15 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
         'on'=>'Sessão ativa. Abra e desbloqueie o aplicativo para ler as novidades.',
         _=>'Sincronização desativada.',
       }),
+      if(transport=='internetNotifDenied')
+        OutlinedButton(
+          onPressed:busy?null:()=>run(()async{
+            final scope=displayed.scope;
+            if(scope==null)return;
+            await background.invokeMethod<bool>('notificationSettings',scope.fields);
+          }),
+          child:const Text('Ajustes de notificações'),
+        ),
       if(transportError!=null)Text(transportError!,style:TextStyle(color:Theme.of(context).colorScheme.onSurface)),
       if(starting)const LinearProgressIndicator(),
       const SizedBox(height:12),
@@ -710,7 +724,9 @@ class _SharedPairPanelState extends State<SharedPairPanel> {
                   Text('Os códigos são iguais?',style:Theme.of(context).textTheme.titleLarge),
                   SelectableText(displayed.code,textAlign:TextAlign.center,
                     style:const TextStyle(fontSize:27,fontWeight:FontWeight.bold)),
-                  const Text('Compare os códigos. Ao confirmar, vocês ativam a sincronização pela internet e compartilham nome, datas e novos registros de todas as categorias, inclusive os íntimos. O servidor guarda mensagens cifradas por até 48 horas. As respostas aparecem quando os dois responderem. O histórico anterior fica privado.'),
+                  Text(displayed.ready
+                    ? 'Compare os códigos do vínculo atual. A confirmação atualiza a conexão e o cadastro de notificações; mantém as permissões, os registros e o histórico já escolhido.'
+                    : 'Compare os códigos. Ao confirmar, vocês ativam a sincronização pela internet e compartilham nome, datas e novos registros de todas as categorias, inclusive os íntimos. O servidor guarda mensagens cifradas por até 48 horas. As respostas aparecem quando os dois responderem. O histórico anterior fica privado.'),
                   if(displayed.phase=='confirm')
                     FilledButton(onPressed:busy||displayed.displayedProof==null?null:()=>run(
                       ()=>widget.link.confirm(displayed,stillCurrent:()=>current)),
