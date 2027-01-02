@@ -3260,6 +3260,7 @@ class _CoupleShellState extends State<CoupleShell> {
       initial: entry?.title ?? '',
       note: entry?.note ?? '',
       isGift: kind == ItemKind.gift,
+      allowTravelImport: kind == ItemKind.goal && entry == null,
       date: entry?.date ?? (kind == ItemKind.memory ? dayKey(now) : ''),
       withDate: kind == ItemKind.goal || kind == ItemKind.memory,
       commit: (title, note, date) async {
@@ -3415,6 +3416,7 @@ class _CoupleShellState extends State<CoupleShell> {
     EventSchedule? schedule,
     bool withDate = false,
     bool isGift = false,
+    bool allowTravelImport = false,
   }) async {
     ScaffoldMessenger.of(context).clearSnackBars();
     final saved = await showDialog<bool>(
@@ -3432,6 +3434,7 @@ class _CoupleShellState extends State<CoupleShell> {
         schedule:schedule,
         withDate: withDate,
         isGift: isGift,
+        allowTravelImport: allowTravelImport,
         now: now,
         commit: commit,
       ),

@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'event_schedule.dart';
+import 'package:flutter/services.dart' show Clipboard;
+import 'miau_travel_handoff.dart';
 // Keep the existing Material UI on the pinned Flutter 3.50.2 SDK.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -19,6 +21,7 @@ class RecordEditor extends StatefulWidget {
     required this.initial,
     this.note,
     this.isGift = false,
+    this.allowTravelImport = false,
     this.schedule,
     required this.date,
     required this.withDate,
@@ -35,6 +38,7 @@ class RecordEditor extends StatefulWidget {
   final EventSchedule? schedule;
   final String? note;
   final bool isGift;
+  final bool allowTravelImport;
   final String date;
   final bool withDate;
   final DateTime now;
@@ -57,6 +61,8 @@ class _RecordEditorState extends State<RecordEditor> {
   late String date = widget.date;
   bool saving = false;
   bool failed = false;
+  bool pastingTravel = false;
+  String? travelImportError;
   final retryKey = GlobalKey();
 
   static const _quickEmojis = [
@@ -144,6 +150,59 @@ class _RecordEditorState extends State<RecordEditor> {
       builder: (_) => const _EmojiPickerSheet(categories: _emojiCategories),
     );
     if (selected != null && mounted) insertEmoji(selected);
+  }
+
+  Future<void> pasteTravelPlan() async {
+    if (!widget.allowTravelImport || saving || pastingTravel) return;
+    final previousTitle = text.text;
+    final previousNote = note.text;
+    final previousDate = date;
+    setState(() { pastingTravel = true; travelImportError = null; });
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted) return;
+      final handoff = TravelHandoff.decode(data?.text ?? '', TravelHandoffAction.duo);
+      final importedTitle = handoff.fields['title']!;
+      final importedDay = handoff.fields['start']!;
+      final end = handoff.fields['end']!;
+      if (DateTime.parse(importedDay).year > widget.now.year + 20 ||
+          importedTitle.characters.length > widget.limit) {
+        throw const FormatException('Plano fora dos limites do editor.');
+      }
+      final details = [
+        if (handoff.fields['destination'] case final destination?) 'Destino: $destination',
+        'Fim da viagem: $end',
+      ].join('\n');
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          title: const Text('Conferir plano do Miau Viagens'),
+          content: Text('Título: $importedTitle\nInício: $importedDay\n$details\n\n'
+            'Somente preenche este novo plano. Se Planos estiver autorizado '
+            'para os dois, salvar poderá compartilhá-lo automaticamente com seu par. '
+            'O texto copiado não comprova a origem.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Preencher plano')),
+          ],
+        ),
+      );
+      if (!mounted || approved != true) return;
+      if (text.text != previousTitle || note.text != previousNote || date != previousDate) {
+        setState(() => travelImportError = 'O formulário mudou. Cole novamente se desejar.');
+        return;
+      }
+      setState(() {
+        text.text = importedTitle;
+        note.text = details;
+        date = importedDay;
+      });
+    } catch (_) {
+      if (mounted) setState(() => travelImportError = 'Não há um plano compatível do Miau Viagens na área de transferência.');
+    } finally {
+      if (mounted) setState(() => pastingTravel = false);
+    }
   }
 
   Future<void> pickDate() async {
@@ -266,7 +325,7 @@ class _RecordEditorState extends State<RecordEditor> {
 
   bool get tooLong => widget.schedule != null &&
       utf8.encode(widget.schedule!.encode(note.text.trim())).length > 4000;
-  bool get canSave => !saving && text.text.trim().isNotEmpty &&
+  bool get canSave => !saving && !pastingTravel && text.text.trim().isNotEmpty &&
       widget.schedule?.valid != false && !tooLong && !invalidLink && !giftTooLong;
 
   Future<void> submit() async {
@@ -297,7 +356,7 @@ class _RecordEditorState extends State<RecordEditor> {
   Widget build(BuildContext context) {
     final locale = MaterialLocalizations.of(context);
     return PopScope(
-      canPop: !saving,
+      canPop: !saving && !pastingTravel,
       child: Dialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: SingleChildScrollView(
@@ -318,6 +377,16 @@ class _RecordEditorState extends State<RecordEditor> {
                 if (widget.introduction case final String value) ...[
                   Text(value),
                   const SizedBox(height: 10),
+                ],
+                if (widget.allowTravelImport) ...[
+                  OutlinedButton.icon(
+                    onPressed: saving || pastingTravel ? null : pasteTravelPlan,
+                    icon: const Icon(Icons.content_paste),
+                    label: const Text('Colar do Miau Viagens'),
+                  ),
+                  if (travelImportError != null)
+                    Text(travelImportError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                  const SizedBox(height: 8),
                 ],
                 TextField(
                   controller: text,
@@ -445,7 +514,7 @@ class _RecordEditorState extends State<RecordEditor> {
                     runSpacing: 12,
                     children: [
                       TextButton(
-                        onPressed: saving
+                        onPressed: saving || pastingTravel
                             ? null
                             : () => Navigator.pop(context, false),
                         child: const Text('Cancelar'),
