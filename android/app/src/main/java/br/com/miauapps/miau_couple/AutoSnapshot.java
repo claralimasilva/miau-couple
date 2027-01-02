@@ -50,14 +50,31 @@ final class AutoSnapshot {
         return batch.changes().stream().anyMatch(item->item.kind().waiting()||
                 (item.category()==SharedJournal.Category.ANSWER&&item.kind().deleting()));
     }
+    /**
+     * Validate the exact transition before writing personal JSON plus intent.
+     * Existing intent must first be recovered and durably cleared. Compaction
+     * here is only a simulation; the actual journal is not written until the
+     * new authenticated intent is durable.
+     */
+    static void preflight(SharedJournal journal,State previous,SharedJournal.AutoBatch batch) {
+        if(previous!=null&&previous.pending()!=null)
+            throw new IllegalArgumentException("Previous automatic intent is still pending");
+        journal.restrictAutomaticReceipt(batch).applyAutomatic(batch);
+    }
     static Recovery recover(SharedJournal journal,SharedJournal.AutoBatch batch) {
         boolean same=journal.epoch().equals(batch.epoch())&&journal.own().equals(batch.own())&&journal.peer().equals(batch.peer());
         if(!same)return new Recovery(journal,true,false);
-        if(journal.automaticBatchApplied(batch))return new Recovery(journal,false,false);
+        // Check a genuine pending receipt before current proof, and keep it
+        // while the encrypted snapshot still contains that exact intent.
+        // This also migrates old accumulated MCA1 receipts without guessing
+        // which UUID is newest or losing the one required for replay.
+        if(journal.automaticBatchApplied(batch))
+            return new Recovery(journal.restrictAutomaticReceipt(batch),false,false);
         for(var item:batch.changes())if(!journal.automaticProofCurrent(item))
             return new Recovery(journal,true,false);
-        SharedJournal next=journal.applyAutomatic(batch).next();
-        return new Recovery(next,false,next!=journal&&changesAnswerFence(batch));
+        SharedJournal compact=journal.restrictAutomaticReceipt(batch);
+        SharedJournal next=compact.applyAutomatic(batch).next();
+        return new Recovery(next,false,next!=compact&&changesAnswerFence(batch));
     }
 
     /** Minimal current singleton evidence, parsed from the authenticated

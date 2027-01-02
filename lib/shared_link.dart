@@ -70,7 +70,7 @@ class SharedGrant {
     final m=sharedExact(raw,{'category','localAllowed','peerAllowed','localRevision','peerRevision','pending','received'});
     return SharedGrant(SharedCategory.fromWire(m['category']),sharedBool(m,'localAllowed'),
       sharedBool(m,'peerAllowed'),sharedInt(m,'localRevision',0,0x7fffffffffffffff),sharedInt(m,'peerRevision',0,0x7fffffffffffffff),
-      sharedInt(m,'pending',0,1024),sharedInt(m,'received',0,1024));
+      sharedInt(m,'pending',0,sharedRecordLimit),sharedInt(m,'received',0,sharedRecordLimit));
   }
 }
 class SharedConnection {
@@ -157,7 +157,7 @@ class SharedRecordPage {
     final list=m['records'];
     if(list is! List || list.length>limit) throw const FormatException('Página compartilhada inválida');
     final records=[for(final row in list) SharedRecord.decode(row,scope,category)];
-    final next=sharedInt(m,'nextOffset',-1,1024);
+    final next=sharedInt(m,'nextOffset',-1,sharedRecordLimit);
     if(records.map((r)=>r.id).toSet().length!=records.length ||
         (next!=-1&&(records.isEmpty||next!=offset+records.length))) {
       throw const FormatException('Página compartilhada inconsistente');
@@ -551,7 +551,7 @@ class SharedLink {
   }
   Future<SharedRecordPage> records(SharedScope scope,SharedCategory category,
       {int offset=0,int limit=16,String token=''}) async {
-    if(offset<0||offset>1024||limit<1||limit>32||(offset>0&&token.isEmpty)) {
+    if(offset<0||offset>sharedRecordLimit||limit<1||limit>32||(offset>0&&token.isEmpty)) {
       throw const FormatException('Página inválida');
     }
     if(token.isNotEmpty) sharedPin(token);

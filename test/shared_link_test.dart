@@ -102,6 +102,36 @@ void main() {
     expect(()=>SharedRecordPage.decode({...page,'nextOffset':4},scope,SharedCategory.name,1,0),throwsFormatException);
   });
 
+  test('projection accepts page and counts beyond the old 1024-record cap', () async {
+    final scope = SharedScope(epoch, peer);
+    final row = {
+      'id': recordId, 'author': peer, 'category': 'NAME', 'revision': 1,
+      'subject': '', 'payload': {'displayName': 'Outro aparelho'},
+    };
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'capabilities') return {
+        'version': 2, 'enabled': true,
+        'resources': [for (final c in SharedCategory.values) c.wire],
+      };
+      expect(call.method, 'records');
+      expect((call.arguments as Map)['offset'], 1024);
+      return {'token': digest, 'nextOffset': 1025, 'records': [row]};
+    });
+    final page = await link.records(scope, SharedCategory.name,
+        offset: 1024, limit: 1, token: digest);
+    expect(page.nextOffset, 1025);
+    final grant = SharedGrant.decode({
+      'category': 'MOOD', 'localAllowed': true, 'peerAllowed': true,
+      'localRevision': 1, 'peerRevision': 1, 'pending': 1025, 'received': 1025,
+    });
+    expect(grant.received, 1025);
+    expect(() => SharedGrant.decode({
+      'category': 'MOOD', 'localAllowed': true, 'peerAllowed': true,
+      'localRevision': 1, 'peerRevision': 1, 'pending': 0,
+      'received': sharedRecordLimit + 1,
+    }), throwsFormatException);
+  });
+
   test('identity reservation is immutable, stable across restore and never reuses retired UUID',() {
     final scope=SharedScope(epoch,peer);
     final old=SharedIdentityLedger();

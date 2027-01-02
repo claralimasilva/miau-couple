@@ -325,7 +325,115 @@ final class SharedAutomaticTest {
         reject(()->new SharedJournal.AutoChange(SharedJournal.AutoKind.PUBLISH_MOOD,SharedJournal.Category.MEMORY,"mood:"+day,"",List.of("Memory","","","0","general"),explicit.changes().get(0).proof()),"explicit mood kind cannot share another category");
     }
 
+    // Actual legacy MCA1 bytes: one real committed receipt followed by a
+    // full history of distinct receipt IDs, using the old on-disk layout.
+    // Construct the historical portion without quadratic fixture writes.
+    static SharedJournal legacyFull(SharedJournal oneReceipt)throws Exception {
+        byte[] encoded=oneReceipt.encode();
+        int tail=encoded.length-(4+4+4+36+4+64);
+        var view=java.nio.ByteBuffer.wrap(encoded,tail,8);
+        check(view.getInt()==0x4d434131&&view.getInt()==1,"legacy MCA1 fixture shape");
+        var bytes=new java.io.ByteArrayOutputStream();
+        var out=new java.io.DataOutputStream(bytes);
+        out.write(encoded,0,tail+4);
+        out.writeInt(SharedJournal.MAX_AUTO_RECEIPTS);
+        out.write(encoded,tail+8,encoded.length-tail-8);
+        for(int i=1;i<SharedJournal.MAX_AUTO_RECEIPTS;i++){
+            byte[] id=new UUID(0,i).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] digest="a".repeat(64).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            out.writeInt(id.length);out.write(id);
+            out.writeInt(digest.length);out.write(digest);
+        }
+        out.flush();
+        return SharedJournal.decode(bytes.toByteArray(),EPOCH,OWN,PEER);
+    }
+
+    static SharedJournal.AutoBatch conflictingMood(SharedJournal.AutoBatch original,String day){
+        return new SharedJournal.AutoBatch(original.id(),EPOCH,OWN,PEER,List.of(
+            new SharedJournal.AutoChange(SharedJournal.AutoKind.PUBLISH_MOOD,
+                SharedJournal.Category.MOOD,"mood:"+day,"",List.of(day,"love"),
+                original.changes().get(0).proof())));
+    }
+
+    static void boundedIntentReceipts()throws Exception {
+        var c=SharedJournal.Category.MOOD;
+        String day="2027-01-01",source="mood:"+day;
+        var base=allowed(c);
+        var original=batch(base,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",List.of(day,"happy"));
+        var committed=base.applyAutomatic(original).next();
+        var legacy=legacyFull(committed);
+        byte[] legacyBytes=legacy.encode();
+        check(legacy.automaticBatchApplied(original),"legacy pending receipt is present");
+        var pending=AutoSnapshot.decode(AutoSnapshot.encode(
+            new AutoSnapshot.State("{\"moods\":{}}",original)));
+        reject(()->AutoSnapshot.preflight(legacy,pending,original),"preflight cannot replace an uncleared intent");
+        reject(()->AutoSnapshot.recover(legacy,conflictingMood(original,day)),"full legacy conflicting intent fails closed");
+        check(Arrays.equals(legacy.encode(),legacyBytes),"failed conflict preserves full legacy journal");
+
+        // Journal was committed, but snapshot clear was interrupted. The old
+        // receipt needed by the actual pending intent survives migration.
+        var recovery=AutoSnapshot.recover(legacy,pending.pending());
+        var migrated=reopen(recovery.next());
+        check(!recovery.discarded()&&!recovery.fenceSession()&&migrated.automaticBatchApplied(original),
+            "legacy matching pending receipt survives compaction");
+        check(migrated.pending().equals(committed.pending())&&migrated.encode().length==committed.encode().length,
+            "compaction changes only historical receipt bytes");
+        check(AutoSnapshot.recover(migrated,original).next()==migrated,"second crash before clear is idempotent");
+        reject(()->AutoSnapshot.recover(migrated,conflictingMood(original,day)),"compacted receipt still detects conflicting ID");
+
+        var cleared=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State(pending.personal(),null)));
+        var fresh=batch(legacy,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",List.of(day,"sad"));
+        // Old code rejected a new Save at the full receipt limit. A preflight
+        // must now simulate the bounded transition without touching the disk.
+        AutoSnapshot.preflight(legacy,cleared,fresh);
+        check(Arrays.equals(legacy.encode(),legacyBytes),"preflight never commits compaction before the intent");
+        var freshPending=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State(cleared.personal(),fresh)));
+        var freshCommitted=reopen(AutoSnapshot.recover(legacy,freshPending.pending()).next());
+        check(freshCommitted.pending().size()==1&&freshCommitted.pending().get(0).revision()==2&&
+                freshCommitted.pending().get(0).fields().equals(List.of(day,"sad")),
+            "full legacy uncommitted intent advances the exact record once");
+        check(freshCommitted.automaticBatchApplied(fresh)&&!freshCommitted.automaticBatchApplied(original),
+            "only the active receipt is retained");
+        check(AutoSnapshot.recover(freshCommitted,fresh).next()==freshCommitted,
+            "full-history migration remains replay safe before clear");
+
+        // A genuinely pending, already committed intent stays replay-safe
+        // even after revocation, and never reseeds a past publication.
+        var revoked=freshCommitted.allow(c,false).allow(c,true);
+        var replay=AutoSnapshot.recover(revoked,fresh);
+        check(replay.next()==revoked&&!replay.discarded()&&revoked.pending().isEmpty(),
+            "receipt after revocation clears without resending");
+
+        // Exercise a complete production preflight -> encrypted-snapshot
+        // codec -> recovery/receipt -> snapshot clear cycle 4097 times. Use
+        // one existing source so an unrelated model/record cap cannot mask
+        // the lifetime-of-receipts regression.
+        var journal=freshCommitted;
+        var before=new AutoSnapshot.State(freshPending.personal(),null);
+        var previousBatch=fresh;
+        var stableId=journal.pending().get(0).id();
+        int initialSize=journal.encode().length;
+        for(int i=0;i<4097;i++){
+            String mood=i%2==0?"happy":"sad";
+            var change=batch(journal,SharedJournal.AutoKind.PUBLISH_MOOD,c,source,"",List.of(day,mood));
+            AutoSnapshot.preflight(journal,before,change);
+            var intent=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State(before.personal(),change)));
+            journal=reopen(AutoSnapshot.recover(journal,intent.pending()).next());
+            check(journal.automaticBatchApplied(change)&&!journal.automaticBatchApplied(previousBatch),
+                "one active receipt per sequential save");
+            check(journal.pending().size()==1&&journal.pending().get(0).id().equals(stableId)&&
+                    journal.pending().get(0).revision()==i+3L&&journal.pending().get(0).fields().equals(List.of(day,mood)),
+                "every save updates the same shared record");
+            check(journal.encode().length<=initialSize+2,"receipt bytes stay bounded");
+            check(AutoSnapshot.recover(journal,change).next()==journal,"replay after journal commit is exact");
+            before=AutoSnapshot.decode(AutoSnapshot.encode(new AutoSnapshot.State(intent.personal(),null)));
+            check(before.pending()==null,"durable clear permits next save");
+            previousBatch=change;
+        }
+        check(journal.pending().get(0).revision()==4099,"4097 sequential saves complete without receipt limit");
+    }
+
     public static void main(String[] args)throws Exception{
-        phones();crashBoundaries();privacy();waitingAtomic();currentProfileSeed();explicitCurrentMood();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
+        phones();crashBoundaries();privacy();waitingAtomic();currentProfileSeed();explicitCurrentMood();boundedIntentReceipts();System.out.println("Automatic encrypted snapshot/outbox synthetic checks: "+checks+" passed");
     }
 }

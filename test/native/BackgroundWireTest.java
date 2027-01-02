@@ -192,9 +192,113 @@ final class BackgroundWireTest {
         var revokedDisk=new BackgroundTransportTest.Disk();
         var revokedInbox=new BackgroundMailbox(revokedDisk,scope,a.certificate(),true);
         revokedInbox.initialize();revokedInbox.receive(envelope);
-        rejects(()->BackgroundImport.apply(revokedInbox.pending().get(0),scope,a.certificate(),
-            key.getPrivate(),revoked,persist,revokedInbox::applied));
-        check(revokedInbox.pending().size()==1);
+        int receiptCount=receipts.size();
+        BackgroundImport.apply(revokedInbox.pending().get(0),scope,a.certificate(),
+            key.getPrivate(),revoked,persist,revokedInbox::applied);
+        check(revokedInbox.pending().isEmpty()&&revoked.state.peerProjection().isEmpty()
+            &&receipts.size()==receiptCount);
+        // A locked mailbox holding sixteen authentic records from a superseded
+        // grant must release every slot, without creating receipts or content.
+        var staleDisk=new BackgroundTransportTest.Disk();
+        var staleInbox=new BackgroundMailbox(staleDisk,scope,a.certificate(),true);
+        staleInbox.initialize();
+        var oldSender=sender;
+        for(int i=0;i<16;i++){
+            String recordId=UUID.randomUUID().toString();
+            oldSender=oldSender.queue(recordId,category,"",false,
+                List.of(java.time.LocalDate.of(2026,12,1).plusDays(i).toString(),"happy"));
+            var obsoleteRecord=oldSender.pending().stream().filter(c->c.id().equals(recordId)).findFirst().orElseThrow();
+            staleInbox.receive(BackgroundEnvelope.seal(scope,UUID.randomUUID().toString(),
+                BackgroundBatch.encode(oldSender,obsoleteRecord),key.getPublic(),a));
+        }
+        check(staleInbox.pending().size()==16);
+        var replacement=oldSender.allow(category,false).allow(category,true);
+        var replacementReceiver=receiver;
+        for(var c:replacement.consentFrames())replacementReceiver=replacementReceiver.accept(c);
+        var replacementVault=new Journal(replacementReceiver);
+        for(var obsolete:staleInbox.pending())
+            BackgroundImport.apply(obsolete,scope,a.certificate(),key.getPrivate(),
+                replacementVault,persist,staleInbox::applied);
+        check(staleInbox.pending().isEmpty()&&replacementVault.state.peerProjection().isEmpty()
+            &&receipts.size()==receiptCount);
+        replacement=replacement.queue(UUID.randomUUID().toString(),category,"",false,List.of("2027-01-01","happy"));
+        var fresh=replacement.pending().get(0);
+        staleInbox.receive(BackgroundEnvelope.seal(scope,UUID.randomUUID().toString(),
+            BackgroundBatch.encode(replacement,fresh),key.getPublic(),a));
+        BackgroundImport.apply(staleInbox.pending().get(0),scope,a.certificate(),
+            key.getPrivate(),replacementVault,persist,staleInbox::applied);
+        check(staleInbox.pending().isEmpty()&&replacementVault.state.peerProjection().size()==1
+            &&receipts.size()==receiptCount+1);
+
+        // A mood queued before a newer, unrelated answer reveal still applies.
+        var answer=SharedJournal.Category.ANSWER;
+        var moodSender=sender.allow(answer,true);
+        var moodReceiver=receiver.allow(answer,true);
+        for(var c:moodReceiver.consentFrames())moodSender=moodSender.accept(c);
+        for(var c:moodSender.consentFrames())moodReceiver=moodReceiver.accept(c);
+        byte[] oldMood=BackgroundBatch.encode(moodSender,message);
+        String q=SharedJournal.answerSubject("builtin","q-order","Pergunta?");
+        moodSender=moodSender.allowReveal(q,true);
+        for(var r:moodSender.revealFrames())moodReceiver=moodReceiver.accept(r);
+        var oldMoodApplied=BackgroundBatch.apply(moodReceiver,oldMood);
+        check(oldMoodApplied.receipt()!=null&&oldMoodApplied.next().peerProjection().size()==1
+            &&oldMoodApplied.next().remoteRevealVersions().equals(moodReceiver.remoteRevealVersions()));
+        byte[] partial=BackgroundBatch.encode(moodSender,message,List.of());
+        check(BackgroundBatch.apply(moodReceiver,partial).receipt()!=null);
+        var futureReceiver=moodReceiver.allow(answer,false).allow(answer,true);
+        var futureSender=moodSender;
+        for(var c:futureReceiver.consentFrames())futureSender=futureSender.accept(c);
+        futureSender=futureSender.allowReveal(q,true);
+        byte[] future=BackgroundBatch.encode(futureSender,message);
+        var oldReceiver=moodReceiver;
+        rejects(()->BackgroundBatch.apply(oldReceiver,future));
+
+        // A target answer from an old reveal fence must not be projected or
+        // acknowledged, even if the category itself remains mutually allowed.
+        var answeringReceiver=moodReceiver.allowReveal(q,true);
+        var answeringSender=moodSender;
+        for(var r:answeringReceiver.revealFrames())answeringSender=answeringSender.accept(r);
+        String answerId=UUID.randomUUID().toString();
+        answeringSender=answeringSender.queue(answerId,answer,q,false,List.of("Pergunta?","resposta","2027-01-01T00:00:00Z"));
+        var answerChange=answeringSender.pending().stream().filter(c->c.id().equals(answerId)).findFirst().orElseThrow();
+        byte[] oldAnswer=BackgroundBatch.encode(answeringSender,answerChange);
+        var newReveal=answeringReceiver.allowReveal(q,false).allowReveal(q,true);
+        var ignoredAnswer=BackgroundBatch.apply(newReveal,oldAnswer);
+        check(ignoredAnswer.receipt()==null&&ignoredAnswer.next().peerProjection().isEmpty());
+        // A partial snapshot without a reveal required for the target is a
+        // transient dependency, never proof of obsolete authorization.
+        var missingReveal=receiver.allow(answer,true);
+        for(var c:answeringSender.consentFrames())missingReveal=missingReveal.accept(c);
+        missingReveal=missingReveal.allowReveal(q,true);
+        byte[] answerWithoutReveal=BackgroundBatch.encode(answeringSender,answerChange,List.of());
+        var missing=missingReveal;
+        rejects(()->BackgroundBatch.apply(missing,answerWithoutReveal));
+        // Receiver already retired an exact custom question before the peer
+        // receives its edited catalog. Authenticated old answer is consumed.
+        var question=SharedJournal.Category.QUESTION;
+        var customAuthor=moodReceiver.allow(question,true);
+        var customPeer=moodSender.allow(question,true);
+        for(var c:customAuthor.consentFrames())customPeer=customPeer.accept(c);
+        for(var c:customPeer.consentFrames())customAuthor=customAuthor.accept(c);
+        String customId=UUID.randomUUID().toString(), prompt="Custom?";
+        String customSubject=SharedJournal.answerSubject(customAuthor.own(),"local-1",prompt);
+        customAuthor=customAuthor.queue(customId,question,"",false,List.of("local-1",prompt));
+        var customFrame=customAuthor.pending().stream().filter(c->c.id().equals(customId)).findFirst().orElseThrow();
+        var customApplied=customPeer.accept(customFrame);
+        customPeer=customApplied.next();customAuthor=customAuthor.accept(customApplied.receipt());
+        customAuthor=customAuthor.allowReveal(customSubject,true);
+        customPeer=customPeer.allowReveal(customSubject,true);
+        for(var r:customAuthor.revealFrames())customPeer=customPeer.accept(r);
+        for(var r:customPeer.revealFrames())customAuthor=customAuthor.accept(r);
+        String customAnswerId=UUID.randomUUID().toString();
+        customPeer=customPeer.queue(customAnswerId,answer,customSubject,false,List.of(prompt,"Resposta","2027-01-01T00:00:00Z"));
+        var customAnswer=customPeer.pending().stream().filter(c->c.id().equals(customAnswerId)).findFirst().orElseThrow();
+        var oldCustom=BackgroundBatch.encode(customPeer,customAnswer);
+        customAuthor=customAuthor.queue(customId,question,"",false,List.of("local-1","Editada?"));
+        check(customAuthor.retiredAnswerEdition(customSubject));
+        var oldCustomApplied=BackgroundBatch.apply(customAuthor,oldCustom);
+        check(oldCustomApplied.receipt()==null&&oldCustomApplied.next().peerProjection().stream()
+            .noneMatch(c->c.category()==answer&&c.subject().equals(customSubject)));
         System.out.println("Background authenticated wire/import: "+checks+" checks passed");
     }
 }

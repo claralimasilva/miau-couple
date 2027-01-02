@@ -271,7 +271,7 @@ class SharedPeerView {
         if (!ids.add(record.id)) throw const FormatException('Registro repetido');
         rows.add(record);
       }
-      if (rows.length > 1024) throw const FormatException('Limite de registros');
+      if (rows.length > sharedRecordLimit) throw const FormatException('Limite de registros');
       offset = page.nextOffset;
     } while (offset != -1);
     final latest = await link.connection();

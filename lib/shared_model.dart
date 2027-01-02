@@ -1,5 +1,9 @@
 import 'dart:math';
 
+// Native decoder also bounds the encrypted journal to 4 MiB. This
+// conservative count is only a parsing guard, not a lifetime quota.
+const sharedRecordLimit = (4 * 1024 * 1024) ~/ 48;
+
 enum SharedCategory {
   mood, calendar, intimacy, answer, memory, plan, list, gift, dates, name, daily, question;
 
@@ -329,7 +333,7 @@ class SharedIdentityBinding {
 class SharedIdentityLedger {
   SharedIdentityLedger([Iterable<SharedIdentityBinding> initial=const []])
       : bindings=List.unmodifiable(initial) {
-    if(bindings.length>4096) throw const FormatException('Limite de vínculos locais');
+    if(bindings.length>sharedRecordLimit) throw const FormatException('Limite de vínculos locais');
     final ids=<String>{},live=<String>{};
     for(final b in bindings) {
       if(!ids.add(b.network) || (!b.retired && !live.add('${b.scope.epoch}/${b.scope.peer}/${b.category.wire}/${b.source}'))) {
@@ -362,7 +366,7 @@ class SharedIdentityLedger {
   }
   List<Map<String,Object>> toJson()=>[for(final b in bindings)b.toJson()];
   factory SharedIdentityLedger.fromJson(Object? raw) {
-    if(raw is! List || raw.length>4096) throw const FormatException('Mapa local inválido');
+    if(raw is! List || raw.length>sharedRecordLimit) throw const FormatException('Mapa local inválido');
     return SharedIdentityLedger(raw.map(SharedIdentityBinding.fromJson));
   }
 }
