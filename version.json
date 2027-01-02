@@ -1,10 +1,10 @@
 {
-  "version": "0.1.14",
-  "versionCode": 15,
-  "tag": "miau-couple-v0.1.14",
-  "apkName": "Miau-Duo-0.1.14.apk",
-  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.14/Miau-Duo-0.1.14.apk",
+  "version": "0.1.15",
+  "versionCode": 16,
+  "tag": "miau-couple-v0.1.15",
+  "apkName": "Miau-Duo-0.1.15.apk",
+  "url": "https://github.com/claralimasilva/miau-couple/releases/download/miau-couple-v0.1.15/Miau-Duo-0.1.15.apk",
   "size": 0,
   "sha256": "",
-  "notes": "Atualização do Miau Duo 0.1.14."
+  "notes": "Atualização do Miau Duo 0.1.15."
 }
