@@ -20,6 +20,9 @@ public final class BackgroundService extends JobService {
     static final java.util.concurrent.atomic.AtomicLong arrivals=new java.util.concurrent.atomic.AtomicLong();
     private static final int JOB=49302, JOB_NOW=49303;
     private static final ExecutorService pool=Executors.newCachedThreadPool();
+    // Serialize token writes/clears so a pause cannot erase a registration
+    // that belongs to a subsequently resumed session.
+    private static final ExecutorService pushTokens=Executors.newSingleThreadExecutor();
     private static volatile boolean visible;
     private static volatile long until;
     private static volatile long generation;
@@ -28,24 +31,34 @@ public final class BackgroundService extends JobService {
     private static final Object window=new Object();
     static volatile Runnable onArrival;
     static void wake(){synchronized(window){window.notifyAll();}}
-    static void scheduleNow(Context context){
+    static void scheduleNow(Context context,boolean highPriority){
         if(!BuildConfig.MIAU_COUPLE_SYNC)return;
         try{
             Context app=context.getApplicationContext();
+            var scheduler=app.getSystemService(JobScheduler.class);
+            // A content-free high-priority FCM wake is time-sensitive. Use
+            // expedited quota when allowed, otherwise the existing bounded job.
+            if(highPriority&&android.os.Build.VERSION.SDK_INT>=31){
+                try{
+                    var urgent=new JobInfo.Builder(JOB_NOW,new ComponentName(app,BackgroundService.class))
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setExpedited(true).build();
+                    if(scheduler.schedule(urgent)==JobScheduler.RESULT_SUCCESS)return;
+                }catch(RuntimeException unavailable){/* fall back below */}
+            }
             var info=new JobInfo.Builder(JOB_NOW,new ComponentName(app,BackgroundService.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setMinimumLatency(0).setOverrideDeadline(5000).build();
-            app.getSystemService(JobScheduler.class).schedule(info);
+                .build();
+            scheduler.schedule(info);
         }catch(RuntimeException ignored){}
     }
-    static String pushAuth(Context context){
+    static synchronized String pushAuth(Context context){
         var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
         String existing=prefs.getString("push_auth","");
         if(existing.matches("[a-f0-9]{64}"))return existing;
         byte[] bytes=new byte[32];
         new java.security.SecureRandom().nextBytes(bytes);
         String generated=LanState.hex(bytes,32);
-        prefs.edit().putString("push_auth",generated).apply();
+        if(!prefs.edit().putString("push_auth",generated).commit())return "";
         return generated;
     }
     private static byte[] hexToBytes(String hex){
@@ -55,21 +68,23 @@ public final class BackgroundService extends JobService {
     }
     static String pushAuthHash(Context context){
         try{
+            String auth=pushAuth(context);
+            if(auth.length()!=64)return "";
             return LanState.hex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(hexToBytes(pushAuth(context))),32);
+                .digest(hexToBytes(auth)),32);
         }catch(Exception ignored){return "";}
     }
-    static String boxNonce(Context context){
+    static synchronized String boxNonce(Context context){
         var prefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
         String existing=prefs.getString("box_nonce","");
         if(existing.matches("[a-f0-9]{64}"))return existing;
         byte[] bytes=new byte[32];
         new java.security.SecureRandom().nextBytes(bytes);
         String generated=LanState.hex(bytes,32);
-        prefs.edit().putString("box_nonce",generated).apply();
+        if(!prefs.edit().putString("box_nonce",generated).commit())return "";
         return generated;
     }
-    static byte[] deriveIncomingCap(Context context){
+    static synchronized byte[] deriveIncomingCap(Context context){
         try{
             String authHash=pushAuthHash(context);
             String nonce=boxNonce(context);
@@ -162,14 +177,38 @@ public final class BackgroundService extends JobService {
         pushRetry(context).resume();
     }
     static void syncPushToken(Context context,String token){
-        if(!BuildConfig.MIAU_COUPLE_SYNC||token==null||token.isEmpty())return;
+        if(!BuildConfig.MIAU_COUPLE_OFFICIAL||token==null||token.isEmpty())return;
         retryPendingBind(context);
         Session s=active;
-        if(s!=null&&s.relay!=null){
-            String cap=s.relay.incomingCap();
-            String auth=pushAuth(context);
-            pool.execute(()->InternetRelay.registerPushToken(cap,auth,token));
+        if(s==null||s.relay==null)return;
+        String cap=s.relay.incomingCap();
+        byte[] derived=deriveIncomingCap(context);
+        if(derived==null){s.pushRegistration=InternetRelay.Registration.PENDING;return;}
+        if(!cap.equals(LanState.hex(derived,32))){
+            s.pushRegistration=InternetRelay.Registration.REPAIR;return;
         }
+        String auth=pushAuth(context);
+        pushTokens.execute(()->{
+            if(active!=s)return;
+            var registration=InternetRelay.registerPushToken(cap,auth,token);
+            if(active==s)s.pushRegistration=registration;
+        });
+    }
+    static String pushStatus(Context context,Session s){
+        if(!BuildConfig.MIAU_COUPLE_OFFICIAL)return "internet";
+        var nm=context.getSystemService(NotificationManager.class);
+        var channel=nm==null?null:nm.getNotificationChannel(ALERT);
+        if(nm==null||!nm.areNotificationsEnabled()||
+                (channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE))
+            return "internetNotifDenied";
+        byte[] derived=deriveIncomingCap(context);
+        if(derived!=null&&!s.relay.incomingCap().equals(LanState.hex(derived,32)))
+            return "internetPushRepair";
+        return switch(s.pushRegistration){
+            case READY -> "internetPushReady";
+            case REPAIR -> "internetPushRepair";
+            case PENDING -> "internetPushPending";
+        };
     }
     private static boolean awaitWindow(Session session){
         synchronized(window){
@@ -252,6 +291,7 @@ public final class BackgroundService extends JobService {
         volatile Socket sending,receiving;
         volatile ServerSocket listener;
         volatile boolean offline,listenerUnavailable,replayStorageFull;
+        volatile InternetRelay.Registration pushRegistration=InternetRelay.Registration.PENDING;
         Session(Route route,LanTls.Identity identity,BackgroundEnvelope.Scope scope,
                 BackgroundAtomicInbox inbox,PublicKey peerKey){
             this.route=route;this.identity=identity;this.scope=scope;this.inbox=inbox;this.peerKey=peerKey;
@@ -277,7 +317,17 @@ public final class BackgroundService extends JobService {
         if(!epoch.isEmpty())editor.putBoolean(epoch,true);
         editor.apply();
     }
-    static synchronized void end(Context context){
+    static synchronized void suspendForRebind(Context context){
+        invalidate(context);
+        var scheduler=context.getSystemService(JobScheduler.class);
+        scheduler.cancel(JOB);scheduler.cancel(JOB_NOW);
+        clearPendingBind(context);
+        Session old=active;
+        active=null;until=0;
+        if(old!=null)old.retire();
+        wake();
+    }
+    static synchronized void end(Context context,boolean forgetPush){
         remember(context,"");
         invalidate(context);
         var scheduler=context.getSystemService(JobScheduler.class);
@@ -286,7 +336,9 @@ public final class BackgroundService extends JobService {
         clearPendingBind(context);
         var deliveryPrefs=context.getSharedPreferences("delivery",MODE_PRIVATE);
         String savedAuth=deliveryPrefs.getString("push_auth","");
-        deliveryPrefs.edit().remove("latest").remove("push_auth").remove("box_nonce").apply();
+        var edit=deliveryPrefs.edit().remove("latest");
+        if(forgetPush)edit.remove("push_auth").remove("box_nonce");
+        edit.commit();
         Session old=active;
         active=null;
         wake();
@@ -295,8 +347,8 @@ public final class BackgroundService extends JobService {
             old.retire();
             if(old.relay!=null&&!savedAuth.isEmpty()){
                 String cap=old.relay.incomingCap();
+                pushTokens.execute(()->InternetRelay.clearPushToken(cap,savedAuth));
                 pool.execute(()->{
-                    InternetRelay.clearPushToken(cap,savedAuth);
                     try{if(active==null&&generation==endToken)old.relay.withdraw();}catch(Exception ignored){}
                 });
             }else if(old.relay!=null)pool.execute(()->{
@@ -357,8 +409,11 @@ public final class BackgroundService extends JobService {
         }catch(RuntimeException ignored){/* Notification denial never reverses delivery. */}
         return result;
     }
-    @Override public boolean onStartJob(JobParameters params){
+    @Override public synchronized boolean onStartJob(JobParameters params){
         if(!BuildConfig.MIAU_COUPLE_SYNC||visible)return false;
+        // The periodic job and a push may arrive together. Let the current
+        // bounded receive window finish instead of replacing its parameters.
+        if(job!=null&&permitted()){wake();return false;}
         job=params;
         long token=generation;
         until=SystemClock.elapsedRealtime()+20000;
@@ -396,12 +451,15 @@ public final class BackgroundService extends JobService {
             }catch(java.security.GeneralSecurityException|EOFException|IllegalArgumentException permanent){
                 retry=false;
             }catch(Exception unavailable){retry=true;}
-            if(job==params){job=null;jobFinished(params,retry);}
+            synchronized(this){
+                if(job==params){job=null;jobFinished(params,retry);}
+            }
         });
         return true;
     }
-    @Override public boolean onStopJob(JobParameters params){
-        job=null;until=0;wake();return false;
+    @Override public synchronized boolean onStopJob(JobParameters params){
+        if(job==params){job=null;until=0;wake();}
+        return false;
     }
     private static boolean delay(long ms){
         try{Thread.sleep(ms);return true;}catch(InterruptedException stop){return false;}

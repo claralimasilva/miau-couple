@@ -16,19 +16,42 @@ final class InternetRelay {
     // Supabase public project identifier. Mailbox access requires a separate random capability.
     private static final String PUBLISHABLE="sb_publishable_s_rss8MaInl5RhnhbaltRQ_ey0oqBMM";
     interface Rpc { String call(String operation,String capability,String id,String body)throws Exception; }
+    interface Wake { void notify(String capability,String id); }
     private final String incoming,outgoing;
     private final Rpc rpc;
+    private final Wake wake;
     private final Map<String,Long> retryAt=new HashMap<>();
     private Map<String,byte[]> last;
 
     InternetRelay(byte[] binding,Rpc rpc)throws IOException{
+        this(binding,rpc,InternetRelay::notifyPush);
+    }
+    InternetRelay(byte[] binding,Rpc rpc,Wake wake)throws IOException{
         if(binding.length!=64)throw new IOException("Mailbox binding");
         incoming=LanState.hex(Arrays.copyOfRange(binding,0,32),32);
         outgoing=LanState.hex(Arrays.copyOfRange(binding,32,64),32);
         if(incoming.equals(outgoing))throw new IOException("Reflected mailbox");
-        this.rpc=rpc;
+        this.rpc=rpc;this.wake=Objects.requireNonNull(wake);
     }
     String incomingCap(){return incoming;}
+    // Only an explicitly confirmed remote QR can replace a legacy random
+    // mailbox capability with a capability derived from recipient-owned
+    // push credentials. Routing changes, never the journal or encryption key.
+    static byte[] incomingForPair(byte[] previous,byte[] derived,boolean remoteRepair)throws IOException{
+        if(previous!=null&&previous.length!=64)throw new IOException("Mailbox binding");
+        if(derived!=null&&derived.length!=32)throw new IOException("Push proof length");
+        if(derived!=null&&(previous==null||remoteRepair))return derived.clone();
+        if(previous!=null)return Arrays.copyOf(previous,32);
+        byte[] local=new byte[32];new SecureRandom().nextBytes(local);return local;
+    }
+    enum Registration { READY, REPAIR, PENDING }
+    static Registration registration(int code,String body){
+        if(code!=200)return Registration.PENDING;
+        String value=body==null?"":body.trim();
+        if(value.equals("\"ok\""))return Registration.READY;
+        if(value.equals("\"unbound\"")||value.equals("\"denied\""))return Registration.REPAIR;
+        return Registration.PENDING;
+    }
     static byte[] exchange(DataInputStream in,DataOutputStream out,byte[] local)throws Exception{
         if(local.length!=32)throw new IOException("Mailbox length");
         out.writeInt(0x4d435231);out.write(local);out.flush();
@@ -56,11 +79,14 @@ final class InternetRelay {
                 +"\",\"box_nonce\":\""+boxNonce+"\"}");
         }catch(Exception ignored){return 0;}
     }
-    static void registerPushToken(String cap,String auth,String token){
-        if(cap==null||auth==null||token==null||auth.equals(cap)||!token.matches("[A-Za-z0-9_.:-]{32,4096}"))return;
+    static Registration registerPushToken(String cap,String auth,String token){
+        if(cap==null||auth==null||token==null||auth.equals(cap)||
+            !cap.matches("[a-f0-9]{64}")||!auth.matches("[a-f0-9]{64}")||
+            !token.matches("[A-Za-z0-9_.:-]{32,4096}"))return Registration.PENDING;
         try{
-            postJson(URL_PUSH,"{\"op\":\"register\",\"cap\":\""+cap+"\",\"auth\":\""+auth+"\",\"token\":\""+token+"\"}");
-        }catch(Exception ignored){/* Best-effort push registration. */}
+            var reply=postJsonReply(URL_PUSH,"{\"op\":\"register\",\"cap\":\""+cap+"\",\"auth\":\""+auth+"\",\"token\":\""+token+"\"}",true);
+            return registration(reply.code(),reply.body());
+        }catch(Exception ignored){return Registration.PENDING;}
     }
     static void clearPushToken(String cap,String auth){
         if(cap==null||auth==null||auth.equals(cap))return;
@@ -73,7 +99,11 @@ final class InternetRelay {
             postJson(URL_PUSH_NOTIFY,"{\"cap\":\""+cap+"\",\"mid\":\""+mid+"\"}");
         }catch(Exception ignored){/* Delivery already succeeded; periodic sync remains active. */}
     }
+    private record PostReply(int code,String body){}
     private static int postJson(String endpoint,String json)throws Exception{
+        return postJsonReply(endpoint,json,false).code();
+    }
+    private static PostReply postJsonReply(String endpoint,String json,boolean readBody)throws Exception{
         byte[] bytes=json.getBytes(StandardCharsets.US_ASCII);
         HttpsURLConnection connection=(HttpsURLConnection)java.net.URI.create(endpoint).toURL().openConnection();
         try{
@@ -84,7 +114,17 @@ final class InternetRelay {
             connection.setRequestProperty("apikey",PUBLISHABLE);
             connection.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=connection.getOutputStream()){out.write(bytes);}
-            return connection.getResponseCode();
+            int status=connection.getResponseCode();
+            if(!readBody||status!=200)return new PostReply(status,"");
+            try(var in=connection.getInputStream()){
+                var body=new ByteArrayOutputStream();
+                byte[] buf=new byte[128];
+                for(int n;(n=in.read(buf))!=-1;){
+                    if(body.size()+n>256)return new PostReply(status,"");
+                    body.write(buf,0,n);
+                }
+                return new PostReply(status,new String(body.toByteArray(),StandardCharsets.US_ASCII));
+            }
         }finally{connection.disconnect();}
     }
     private static String request(String endpoint,String op,String cap,String id,String body)throws Exception{
@@ -132,7 +172,7 @@ final class InternetRelay {
             if("stored".equals(result))stored.add(id);
             else if("queued".equals(result)){
                 retryAt.put(id,now+120000);
-                if(UUID.fromString(id).version()==4)notifyPush(outgoing,id);
+                if(UUID.fromString(id).version()==4)wake.notify(outgoing,id);
             }
             else throw new IOException("Upload deferred");
         }

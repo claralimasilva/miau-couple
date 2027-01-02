@@ -420,6 +420,12 @@ public class MainActivity extends FlutterActivity {
                     String status=lan.backgroundStatus(epoch,peer,call.method.equals("stop"));
                     switch(call.method){
                         case "status","stop" -> result.success(status);
+                        case "notificationSettings" -> {
+                            var settings=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());
+                            startActivity(settings);
+                            result.success(true);
+                        }
                         case "permission" -> {
                             if(android.os.Build.VERSION.SDK_INT>=33&&
                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
